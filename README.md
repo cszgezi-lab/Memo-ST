@@ -1,4 +1,4 @@
-# Memo · 酒馆版 1.0.52
+# Memo · 酒馆版 1.0.53
 
 安装地址：https://github.com/cszgezi-lab/Memo-ST
 
@@ -73,3 +73,5 @@
 1.0.41：没有重复总结批次时，打开聊天省去一次记忆存档检查。
 
 1.0.40：同一插件会话内重进聊天时复用已验证的记忆存档，保存变化后重新读取。
+
+1.0.53：设置 → API → 总结模型，点击「填入 Google AI Studio 地址」，再填写 AI Studio 的 API Key、选择 Gemini 模型并保存。使用 [Google 的 OpenAI 兼容接口](https://ai.google.dev/gemini-api/docs/openai)。
