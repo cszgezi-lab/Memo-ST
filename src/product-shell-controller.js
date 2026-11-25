@@ -1029,9 +1029,18 @@ export function createProductShellController({
       if(verified.invalidKeys.length||verified.unknownKeys.length)throw Object.assign(new Error('原文已修改或无法核实，未应用校对'),{code:'SOURCE_INVALIDATED',details:{stage:'validate',expected:refs.length,invalidRows:verified.invalidKeys.length+verified.unknownKeys.length}});
       return cleanMessages(verified.messages.map(m=>({...m,sourceRef:{sourceId:m.id,version:m.version,hash:m.hash}})));
     },
-    async sceneMessages(){
+    async sceneMessages({chat,endExclusive}={}){
       if(!state.session)return [];
       const session=state.session,token=currentToken();
+      if(chat){
+        // Generation may start before the chat's latest version is saved.
+        // Only the bound live scene is used for this request, never for writes.
+        const context=()=>host.SillyTavern?.getContext?.()??host.getContext?.();
+        if(stableStringify(await adapterInstance.currentRef())!==session.refKey||
+            !tokenValid(token,session)||context()?.chat!==chat)throw Object.assign(new Error('聊天已变化'),{code:'CHAT_CHANGED'});
+        const start=Math.max(0,endExclusive-4);
+        return cleanMessages(chat.slice(start,endExclusive).map((row,offset)=>normalizeHostMessage(row,start+offset)));
+      }
       const range=await readProductHostRange(session,{count:4});
       if(!tokenValid(token,session)||stableStringify(await adapterInstance.currentRef())!==session.refKey)throw Object.assign(new Error('聊天已变化'),{code:'CHAT_CHANGED'});
       return cleanMessages(range.messages);

@@ -9,13 +9,15 @@ import { rerankDocument } from '../product-recall-policy.js';
 
 /** recall orchestration. Dependencies are limited by service-contracts.js. */
 export function createRecallService(appScope) {
+let lastTurnRecall=null;
+
 function captureRecallSnapshot(){
     if(appScope.currentMemoryMutation())return null;
     return {memoryCards:appScope.state.cards,cards:[...appScope.state.cards,...(appScope.core.settings.knowledgeEnabled?appScope.knowledgeCache.filter(card=>!appScope.state.hidden.includes(card.id)):[])],settings:appScope.core.settings,dictionary:appScope.activeDictionary(),revision:appScope.recallRevision,safetyRevision:appScope.recallSafetyRevision};
   }
 
 function recallChanged({ clear = false, vectors = false, scheduleVectors = true, publicationOnly=false } = {}) {
-    if(!publicationOnly){appScope.recallSafetyRevision++;appScope.committedRecall=null;}
+    if(!publicationOnly){appScope.recallSafetyRevision++;appScope.committedRecall=null;lastTurnRecall=null;}
     appScope.recallRevision++; appScope.state.preview = null; if(clear)appScope.state.actual = null;
     if (clear) appScope.recallCache.clear();
     if (clear || vectors) {appScope.vectorCache.clear();appScope.knowledgeVectorCache.clear();}
@@ -85,7 +87,7 @@ async function preview(query, { online = false, context='',characterContext=cont
     } finally { signal?.removeEventListener('abort',abort);appScope.recallReaders--;op.finish(); }
   }
 
-async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInjection,preparation=injectionTiming(appScope.host.document),recallQuery:sourceQuery,sceneMessages:sourceSceneMessages}={}) {
+async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInjection,preparation=injectionTiming(appScope.host.document),recallQuery:sourceQuery,sceneMessages:sourceSceneMessages,rewriting=false}={}) {
     if (!payload || !Array.isArray(payload.messages) || appScope.injectedPayloads.has(payload)) return;
     const log=appScope.injectionLog,started=Date.now(),initialToken=appScope.epoch;
     let querySource='unknown',request=injectionRequestMetadata(payload,sourceSceneMessages,sourceQuery);
@@ -108,13 +110,22 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
     const recallQuery=sourceQuery??sceneRecallQuery(messages,sceneMessages);
     const {intent:query,context,characterContext}=recallQuery;querySource=recallQuery.source;
     request=injectionRequestMetadata(payload,sceneMessages,recallQuery);
+    const source=sceneMessages.find(message=>message.index===request.triggerFloor);
+    const mainTurn=request.kind==='main'&&['normal','regenerate','swipe','unknown'].includes(request.type);
+    const clock=sceneClockForRequest(messages,sceneMessages,recallQuery,{fallbackDate:(snapshot?.settings??appScope.core.settings).storyDate});
+    const turnKey=source&&mainTurn?sha256({token,revision,index:source.index,hash:source.hash,version:source.version,
+      query,context,characterContext,clock,dossierPeople,dossierProfiles}):null;
+    const previous=rewriting&&turnKey&&lastTurnRecall?.key===turnKey?lastTurnRecall.result:null;
+    if(!rewriting&&mainTurn)lastTurnRecall=null;
     if(!sourceQuery)preparation.mark('sourceMs');
     const diagnosticRun=await appScope.runtimeLog.start('recall');
     try {
       // Retrieval already bounds both optional network stages and retains its
       // local candidates on failure. An outer timeout used to throw that work
       // away, repeat projection/indexing and overwrite the online trace.
-      const result = await preview(query, { online: appScope.core.settings.vectorEnabled || appScope.core.settings.rerankEnabled,context,characterContext,snapshot,clock:sceneClockForRequest(messages,sceneMessages,recallQuery,{fallbackDate:(snapshot?.settings??appScope.core.settings).storyDate}),dossierPeople,dossierProfiles,publish:false });
+      const result = previous
+        ? {...previous,trace:{...previous.trace,timings:{},vector:{status:'skipped'},rerank:{status:'skipped'},deadline:null}}
+        : await preview(query, { online: !rewriting&&(appScope.core.settings.vectorEnabled||appScope.core.settings.rerankEnabled),context,characterContext,snapshot,clock,dossierPeople,dossierProfiles,publish:false });
       preparation.mark('recallMs');
       appScope.assertCurrent(token); if (revision !== appScope.recallSafetyRevision || !appScope.enabled || !appScope.core.settings.injectionEnabled){audit('changed');return;}
       const role = ['system','user'].includes(appScope.core.settings.injectionRole) ? appScope.core.settings.injectionRole : 'system';
@@ -130,6 +141,7 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
       }
       result.trace.budget={...result.trace.budget,externalUnits:estimateUnits(externalText)};
       if(!content){audit('empty',{query,result});return;}
+      if(!rewriting&&turnKey)lastTurnRecall={key:turnKey,result};
       const item = { role, content };
       // The host awaits this event before serializing this same messages array.
       if(appScope.core.settings.injectionPosition === 'start') messages.unshift(item); else messages.splice(Math.max(0,messages.length - 1), 0, item);

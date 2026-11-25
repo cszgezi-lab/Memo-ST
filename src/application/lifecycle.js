@@ -6,6 +6,7 @@ import { HostAdapter } from '../host-adapter.js';
 import { createWorkspace } from '../product-workspace.js';
 import { createInjectionLog } from '../product-injection-log.js';
 import { sceneRecallQuery, auxiliaryInjectionReason, injectionTiming } from '../product-recall-packing.js';
+import { rewriteContext } from '../product-rewrite-context.js';
 import { PROMPT_KEY } from './shared.js';
 
 /** lifecycle orchestration. Dependencies are limited by service-contracts.js. */
@@ -277,8 +278,18 @@ async function open({enable = true, expectedRef, passive=false,rebind=false} = {
         if(appScope.personaWorldbook.foreignRequest(payload)){await appScope.personaWorldbook.finalize(payload,[]);return;}
         const requestEpoch=appScope.epoch;
         if(appScope.state.sourceStatus?.pending)await appScope.refresh({boundOnly:true});
-        let sourceMessages=[];try{sourceMessages=await appScope.core.sceneMessages?.()??[];}catch{/* Use assembled request when the source is unavailable. */}
+        const context=appScope.host.SillyTavern?.getContext?.()??appScope.host.getContext?.();
+        const rewrite=rewriteContext(context,payload);
+        const streaming=context?.streamingProcessor?.isFinished===false&&Array.isArray(context.chat);
+        const liveScene=rewrite??(streaming?{chat:context.chat,endExclusive:context.chat.length}:undefined);
+        let sourceMessages=[];
+        try{sourceMessages=await appScope.core.sceneMessages(liveScene)??[];}
+        catch{/* The ordinary request can still use its assembled messages. */}
         const recallQuery=sceneRecallQuery(payload.messages,sourceMessages);
+        if(rewrite&&recallQuery.source!=='chat_source'){
+          await appScope.personaWorldbook.finalize(payload,[]);
+          return;
+        }
         // Persona selection still needs present actors from the recent scene,
         // but never preset rules pretending to be dialogue. A retried reply is
         // excluded along with its invented or withdrawn character mentions.
@@ -289,7 +300,7 @@ async function open({enable = true, expectedRef, passive=false,rebind=false} = {
         if(!appScope.injectedPayloads.has(payload))try{personaInjection=await appScope.dynamicPersona.inject(payload,{enabled: appScope.enabled,sceneQuery});}catch(error){void appScope.reportError(error,{task:'persona',stage:'prepare'});}
         preparation.mark('personaMs');
         if(requestEpoch!==appScope.epoch){await appScope.personaWorldbook.finalize(payload,[]);return;}
-        await appScope.inject(payload,{dossierPeople:personaInjection?.people??[],dossierProfiles:personaInjection?.profiles??[],personaInjection,preparation,recallQuery,sceneMessages:sourceMessages});
+        await appScope.inject(payload,{dossierPeople:personaInjection?.people??[],dossierProfiles:personaInjection?.profiles??[],personaInjection,preparation,recallQuery,sceneMessages:sourceMessages,rewriting:Boolean(rewrite)});
         }finally{preparation.finish();appScope.injecting--;appScope.providerScheduler.setForeground?.(appScope.foregroundBusy());if(!appScope.foregroundBusy()){wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();}}
       }));
       try{appScope.bindings.push(appScope.hostAdapter.subscribe('WORLDINFO_ENTRIES_LOADED',async payload=>{if(!appScope.enabled)return;try{await appScope.dynamicPersona.ensureSources();await appScope.personaWorldbook.applyLoaded(payload,appScope.dynamicPersona.profiles());}catch(error){void appScope.reportError(error,{task:'persona',stage:'prepare'});}}));}catch{/* Optional capability must not disable automatic summary. */}
