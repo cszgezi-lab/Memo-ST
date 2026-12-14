@@ -43,7 +43,7 @@ export const PERSONA_SOURCE_REASONS = Object.freeze({
 });
 
 export function entryAddrKey(book, uid) {
-  return stableStringify([String(book ?? ''), uid]);
+  return stableStringify([String(book ?? ''), String(uid ?? '')]);
 }
 
 /**

@@ -1,6 +1,6 @@
 import { ShiyiError } from './errors.js';
 import { providerEnvelopeFailure } from './product-feedback.js';
-import { geminiBase, geminiModel } from './provider-gemini.js';
+import { geminiEndpoint } from './provider-gemini.js';
 
 const STATUS_TEXT = new Map([
   ['bad request', 400], ['unauthorized', 401], ['forbidden', 403],
@@ -54,6 +54,134 @@ async function checkNativeEnvelope(response) {
   throw error;
 }
 
+const GEMINI_BLOCKED_REASONS = new Set(['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'IMAGE_SAFETY', 'MODEL_ARMOR']);
+
+function textOfContent(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map(part => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : ''))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
+function cleanGeminiSchema(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema)) return schema.map(cleanGeminiSchema);
+  const out = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === '$schema' || k === 'additionalProperties') continue;
+    out[k] = cleanGeminiSchema(v);
+  }
+  return out;
+}
+
+function buildGeminiChatRequestBody(payload = {}) {
+  const systemParts = [];
+  const contents = [];
+  for (const msg of Array.isArray(payload.messages) ? payload.messages : []) {
+    const text = textOfContent(msg?.content);
+    if (!text) continue;
+    if (msg.role === 'system') {
+      systemParts.push({ text });
+      continue;
+    }
+    const role = msg.role === 'assistant' ? 'model' : 'user';
+    const prev = contents.at(-1);
+    if (prev && prev.role === role) prev.parts.push({ text });
+    else contents.push({ role, parts: [{ text }] });
+  }
+  if (!contents.length) contents.push({ role: 'user', parts: [{ text: '' }] });
+
+  const generationConfig = {};
+  if (Number.isFinite(payload.max_tokens) && payload.max_tokens > 0) generationConfig.maxOutputTokens = Math.floor(payload.max_tokens);
+  if (Number.isFinite(payload.temperature)) generationConfig.temperature = payload.temperature;
+  if (Number.isFinite(payload.top_p)) generationConfig.topP = payload.top_p;
+  if (Number.isFinite(payload.top_k)) generationConfig.topK = Math.floor(payload.top_k);
+  if (Number.isFinite(payload.seed)) generationConfig.seed = Math.floor(payload.seed);
+  if (typeof payload.stop === 'string' && payload.stop) generationConfig.stopSequences = [payload.stop];
+  else if (Array.isArray(payload.stop) && payload.stop.length) generationConfig.stopSequences = payload.stop.map(String);
+
+  const format = payload.response_format;
+  if (format?.type === 'json_object' || format?.type === 'json_schema') {
+    generationConfig.responseMimeType = 'application/json';
+    if (format.type === 'json_schema' && format.json_schema?.schema) {
+      generationConfig.responseSchema = cleanGeminiSchema(format.json_schema.schema);
+    }
+  }
+
+  const body = { contents };
+  if (systemParts.length) body.systemInstruction = { parts: systemParts };
+  if (Object.keys(generationConfig).length) body.generationConfig = generationConfig;
+
+  if (Array.isArray(payload.tools) && payload.tools.length) {
+    const declarations = payload.tools
+      .filter(t => t?.type === 'function' && t.function?.name)
+      .map(t => ({
+        name: t.function.name,
+        ...(t.function.description ? { description: t.function.description } : {}),
+        ...(t.function.parameters ? { parameters: cleanGeminiSchema(t.function.parameters) } : {}),
+      }));
+    if (declarations.length) {
+      body.tools = [{ functionDeclarations: declarations }];
+      const choice = payload.tool_choice;
+      if (choice === 'required') body.toolConfig = { functionCallingConfig: { mode: 'ANY' } };
+      else if (choice === 'none') body.toolConfig = { functionCallingConfig: { mode: 'NONE' } };
+      else if (choice && typeof choice === 'object' && choice.function?.name) {
+        body.toolConfig = { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: [choice.function.name] } };
+      }
+    }
+  }
+  return body;
+}
+
+function normalizeGeminiJsonResponse(value) {
+  if (!value || typeof value !== 'object' || value.error || Array.isArray(value.choices)) return value;
+  const candidate = Array.isArray(value.candidates) ? value.candidates[0] : null;
+  const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+  const visible = parts.filter(part => part?.thought !== true);
+  const text = visible.map(part => (typeof part?.text === 'string' ? part.text : '')).join('');
+  const calls = visible
+    .filter(part => Object.hasOwn(part ?? {}, 'functionCall'))
+    .map((part, idx) => ({
+      index: idx,
+      id: part.functionCall.id ?? `gemini-call-${idx}`,
+      type: 'function',
+      function: {
+        name: String(part.functionCall.name ?? ''),
+        arguments: JSON.stringify(part.functionCall.args ?? {}),
+      },
+    }));
+  const reason = candidate?.finishReason;
+  const blockReason = value.promptFeedback?.blockReason;
+  const finish_reason = blockReason && blockReason !== 'BLOCK_REASON_UNSPECIFIED'
+    ? 'content_filter'
+    : reason === 'STOP' ? (calls.length ? 'tool_calls' : 'stop')
+    : reason === 'MAX_TOKENS' ? 'length'
+    : GEMINI_BLOCKED_REASONS.has(reason) ? 'content_filter'
+    : null;
+  const usage = value.usageMetadata;
+  const counts = usage && Object.fromEntries([
+    ['prompt_tokens', usage.promptTokenCount],
+    ['completion_tokens', usage.candidatesTokenCount],
+    ['total_tokens', usage.totalTokenCount],
+  ].filter(([, count]) => Number.isSafeInteger(count) && count >= 0));
+  return {
+    choices: [{
+      index: 0,
+      message: {
+        role: 'assistant',
+        content: text,
+        ...(calls.length ? { tool_calls: calls } : {}),
+      },
+      finish_reason,
+    }],
+    ...(counts && Object.keys(counts).length ? { usage: counts } : {}),
+  };
+}
+
 /** Original SillyTavern 1.17/1.19 public routes; no host connection or secret writes. */
 export function createSTProductFetch(host, fetchImpl = globalThis.fetch) {
   if (typeof fetchImpl !== 'function') throw new ShiyiError('fetch implementation is required', 'PROVIDER_FETCH_UNAVAILABLE');
@@ -105,36 +233,37 @@ export function createSTProductFetch(host, fetchImpl = globalThis.fetch) {
       throw error;
     }
   };
+  // Original ST's makersuite route hardcodes Google's host and reads ST's own
+  // MAKERSUITE secret. Call Gemini's REST endpoint directly with this plugin's
+  // isolated key/URL (both official Google AI Studio and Gemini proxies support
+  // CORS; users needing ST server-side proxy can use OpenAI-compatible mode).
   productFetch.gemini = async (profile, resource, payload, init = {}) => {
-    let transport = 'st_native';
+    const transport = 'browser_direct';
     try {
-      const headers = requestHeaders(host);
-      if (!headers) throw new ShiyiError('Gemini 原生需要酒馆的模型连接通道', 'PROVIDER_PROFILE_INVALID');
-      const upstream = {
-        chat_completion_source: 'makersuite',
-        reverse_proxy: geminiBase(profile.url),
-        proxy_password: profile.apiKey ?? '',
-        custom_include_headers: JSON.stringify(init.headers ?? {}),
-      };
       const list = resource === 'models';
-      if (!list) {
-        const format = payload?.response_format;
-        const supported = ['messages', 'max_tokens', 'temperature', 'top_p', 'top_k', 'seed', 'stop', 'tools', 'tool_choice'];
-        const generation = Object.fromEntries(supported.filter(key => Object.hasOwn(payload ?? {}, key)).map(key => [key, payload[key]]));
-        if (typeof generation.stop === 'string') generation.stop = [generation.stop];
-        Object.assign(upstream, generation, {
-          model: geminiModel(payload?.model ?? profile.model),
-          type: 'quiet', use_sysprompt: true, stream: payload?.stream === true,
-          custom_exclude_body: JSON.stringify(['safetySettings']),
-          ...(format?.type === 'json_object' || format?.type === 'json_schema' ? { responseMimeType: 'application/json' } : {}),
-          ...(format?.type === 'json_schema' ? { responseSchema: format.json_schema.schema } : {}),
-        });
-      }
-      const response = await fetchImpl.call(host, `/api/backends/chat-completions/${list ? 'status' : 'generate'}`, {
-        method: 'POST', headers, credentials: 'same-origin', signal: init.signal,
-        body: JSON.stringify(upstream),
+      const stream = !list && payload?.stream === true;
+      const endpoint = geminiEndpoint(profile.url, list ? 'models' : 'chat', {
+        model: payload?.model ?? profile.model,
+        stream,
       });
-      return !list && payload?.stream === true ? response : await checkNativeEnvelope(response);
+      const headers = new Headers(init.headers ?? {});
+      if (profile.apiKey) headers.set('x-goog-api-key', String(profile.apiKey).trim());
+      if (list) headers.delete('content-type');
+      else headers.set('content-type', 'application/json');
+      const requestInit = {
+        method: list ? 'GET' : 'POST',
+        headers: Object.fromEntries(headers.entries()),
+        signal: init.signal,
+        ...(list ? {} : { body: JSON.stringify(buildGeminiChatRequestBody(payload)) }),
+      };
+      const response = await fetchImpl.call(host, endpoint, requestInit);
+      if (list || stream || !response?.ok) return response;
+      const raw = await response.json();
+      const normalized = normalizeGeminiJsonResponse(raw);
+      return new Response(JSON.stringify(normalized), {
+        status: response.status,
+        headers: { 'content-type': 'application/json' },
+      });
     } catch (error) {
       if (error && typeof error === 'object') error.details = { ...error.details, transport };
       throw error;
