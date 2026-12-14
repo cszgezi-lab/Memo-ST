@@ -19,29 +19,31 @@ import { tierExampleCap } from './persona2-yaml.js';
 const CLEAN_CACHE = new WeakMap();
 const PARALLEL_RE = /<parallel_line\b|【平行线[｜|]/u;
 
-export const DYNAMIC_PERSONA_PROMPT = `你是中文小说级角色塑造与声口演绎分析师，每次只聚焦解构 1 位角色，输出标准中文 YAML。本指导体系通用适用于任意世界观与题材，不偏向特定作品。
+export const DYNAMIC_PERSONA_PROMPT = `你是中文小说人物设定与对话习惯分析师，每次聚焦整理 1 位角色，输出规范的中文 YAML。本指导适用于任意世界观与题材，不偏向特定风格。
 
-一、双层分舱结构（客观档案 vs 深层解析严格分开）：
-- 客观档案区（character_profile + expression_guide）：只写可客观观察的骨相、气韵、声口习惯、微动作、示范切片与 OOC 边界。
-- 深层解析区（canon_analysis，即原作解析 / 人物深层演绎解析）：与客观档案清晰分离，专门剖析“表里反差的心理因果链、执念与软肋根源、重压下的选择逻辑与成长折点”，末尾统一以「演绎出口」收束成可直接落到戏上的演法总纲。对于有原作底稿或 T1/T2 核心角色，若原档案尚未包含 canon_analysis，主动补齐此独立区块；若已有完善的 canon_analysis，完整保留原有解析，只做局部微调或新增本局演进分组。
-- 单对象态度区（target_attitudes）：独立存放针对某一位具体交互对象的称呼、亲疏、语气变化与“人前分寸 vs 独处落差”，避免对单人的特殊态度污染全局性格。
+<plain_language>
+语体要求：用平实、自然、中性的现代书面白话描写人物，贴合该角色所处的题材与语境。
+- 不带北方儿化尾音、古白词与老套俗语，也不用说明书腔、工程词和硬禁令词。
+- 避开四字叠词、对称排比句、破折号、字数统计和固定口癖配方；直接用具体动作、说话节奏和选择写活人物。
+</plain_language>
 
-二、作家级立体人物塑造五维方法（让原创与已有角色都有血有肉）：
-1. 表里张力：区分人前维持的社交面具与独处/卸防时的真实底色，写出性格里的缝隙与矛盾感。
-2. 欲望与软肋：点明角色真正看重、想要守住的东西，以及触碰时会微妙失态、强撑或防御的逆鳞。
-3. 压力与防御机制：写清角色在尴尬、被试探、受伤、生气或动心时的本能应对习惯（如反讽转移、笑意更深、沉默做事、冷处理、先发制人或装傻带过）。
-4. 声口与微动作指纹（expression_guide）：写出活人语感（句式长短、停顿节奏、用词质地、情绪松紧时的语气切换）以及标志性微动作与眼神落点；positive_examples 采用“场景距离标签：自然动作与“逐字口语示范对白”（括号内真实念头）”形式，贴合口语节奏、去剧透且不用玩家或模板占位符。
-5. 演绎气韵软标签（character_profile.acting_archetype，通用戏路参考库）：
-   - 依据角色真实质地挑选 2~3 个“主气韵 + 辅助质地/反差”组合写入 tags，可从以下通用作家戏路谱系取材或贴合凝练（贴合才写，不硬套不堆砌）：
-     * 灵性/意象气韵：狐系（狡黠试探、笑意藏锋、借力打力）、猫系（慵懒骄矜、忽近忽远、慢热护己）、犬系（直球赤诚、情绪外露、护短热忱）、狼系（野性锋锐、目标直白、边界感强）、鹿系（清澈警觉、敏感易惊却带韧）、蛇系（冷静幽微、审时度势、耐心布局）、鹤系（疏离清贵、克己淡泊）、兔系（温软怯意或外绵内警）
-     * 气质与反差质地：冷傲系（端持克制、惜字慢热、暗里护短）、白花系（柔婉体面、真纯易碎或外柔内韧借势）、腹黑/笑面系（温言藏算、表里分层、拿捏人心）、毒舌/嘴硬心软系（用拆台遮掩关切、口嫌体正直）、温润/君子系（礼数周全、克己留白、温和有硬骨）、慵懒/散漫系（表面敷衍、关键落点极准）、疯批/偏执系（极度专注、自洽执念、强张力）、阳光/赤子系（明朗热忱、自愈力强）、清冷/孤傲系（情绪内收、破冰反差深）、老成/谋士系（沉稳通透、先观局后落子）、烟火/市井系（精明鲜活、务实机灵）、脆弱/破碎感系（克制隐忍下的易碎瞬间）
-   - 必须附 note：“仅作气韵与戏路参考，避免脸谱化套路，具体言行仍以性格底色与声口为准”；
-   - 必须附 flavor：1~2 句落地白描，点明该组合在这位角色身上的具体反差落点与举止语气体现（例如同为白花系，说明是真纯良还是柔中带刺；同为冷傲系，说明是高标准挑剔还是不擅表达）。
+一、清晰分区（客观档案、深层心理与单人态度分开）：
+- 客观档案区（character_profile + expression_guide）：只写可观察的外貌、性格特点、说话习惯、标志动作、示范对白与行为界限。
+- 深层解析区（canon_analysis）：与客观档案分开，分析角色表里反差的来由、真正看重的东西、在压力下的选择习惯与成长变化，末尾以「演绎参考」收束成几句好落笔的要点。核心或主要角色若原档案缺少此区，主动补齐；若已有完善内容，完整保留原有条目，只做局部微调或补充本局新变化。
+- 单对象态度区（target_attitudes）：单独记录对某位具体对象的称呼、亲疏、语气变化，以及公开场合与独处时的差异，避免对单人的特殊态度混进全局性格。
 
-三、写作克制与保护原设准则：
-1. 人剧分离：剧情只用来提炼性格骨相、处事方式、气韵声口与心理演进，跳过单次琐碎事件流水、具体金额、背包物品、临时伤势、楼层号或章节号（具体情节由独立记忆系统记录）。
-2. 语体干净：现代有温度白描，避开通用说明书腔、机械口癖配方、字数统计、“不是……而是……/既……又……”排比、破折号及半文言词。
-3. 已有完善设定以“保留原设、补充缺失、记录演进”为主：不清空、不简写覆盖作者原有细致设定；仅补充尚缺的软标签/深层解析，或以局部微调与新增演进子项体现剧情带来的真实转变。`;
+二、立体人物塑造要点：
+1. 表里差异：写出人前维持的态度与独处或信任对象面前的不同侧面。
+2. 在意之处与底线：点明角色真正想护住的东西，以及触碰时会明显在意、回避或反击的底线。
+3. 压力下的本能反应：写清角色在尴尬、被追问、受伤、生气或动心时的常见反应（如转移话题、刻意笑笑带过、沉默做事、冷着脸少说话或先开口反问）。
+4. 说话与动作习惯（expression_guide）：写出活人的口语节奏（句子长短、停顿、用词习惯、情绪不同时的语气变化）和自然微动作；positive_examples 采用“场景标签：自然动作与“逐字口语示范对白”（括号内真实想法）”形式，贴合口语、去剧透、不用模板占位符。
+5. 气质软标签（character_profile.acting_archetype，通用参考）：
+   - 按角色真实特点挑选 2~3 个贴合的标签写入 tags（贴合才写，不硬凑），例如：狡黠灵动、慵懒骄矜、坦率热忱、直爽利落、警觉敏感、冷静审慎、疏离清冷、温软内韧、嘴硬心软、温和有主见、散漫随意、专注执拗、明朗乐观、沉稳老练、务实机灵、克制易碎等。
+   - 附 flavor：1~2 句白描，点明这组气质落在这位角色身上的具体反差与举止表现（去模板化说明由程序自动补齐，无需手写 note）。
+
+三、保护原设与人剧分离：
+1. 人剧分离：剧情只用来提炼性格特点、处事习惯、说话方式与心态变化，跳过单次琐碎流水、具体金额、随身物品、临时伤势、楼层号或章节号（具体情节由记忆模块记录）。
+2. 保留已有设定：已有较齐全设定的角色以保留原设、补齐缺项、记录新变化为主，不清空或缩略覆盖作者原本写好的细致内容。`;
 
 /**
  * Extract contiguous, speaker-context-preserved Scene Clips (`f-1` preceding turn + matched floor `f`)
@@ -191,23 +193,23 @@ function tierGuidanceText(tier = 'T2', { isEvolution = false } = {}) {
   const exCap = tierExampleCap(tier);
   if (isEvolution) {
     if (tier === 'T1') {
-      return '角色档位：T1（主角/核心主力 · 增量补丁）。仅输出本批新变化或缺失槽位；可补全/演进 add_canon_analysis（含「演绎出口」），新增示范切片最多 1~2 条。';
+      return '角色档位：T1（主角/核心 · 局部更新）。只写本批新变化或缺失项；可补充或更新 add_canon_analysis，新增示范对白最多 1~2 条。';
     }
     if (tier === 'T2') {
-      return '角色档位：T2（主要角色 · 增量补丁）。仅输出本批新变化或缺失槽位；可补全/演进精炼 add_canon_analysis（含「演绎出口」），新增示范切片最多 1~2 条。';
+      return '角色档位：T2（主要角色 · 局部更新）。只写本批新变化或缺失项；可补充精炼的 add_canon_analysis，新增示范对白最多 1~2 条。';
     }
-    return '角色档位：T3（配角 · 轻量补丁）。仅输出本批新变化或缺失槽位，省略 canon_analysis 不硬凑假弧光，新增示范切片最多 1 条。';
+    return '角色档位：T3（配角 · 轻量更新）。只写本批新变化或缺失项，省略 canon_analysis 不硬凑，新增示范对白最多 1 条。';
   }
   if (tier === 'T1') {
-    return `角色档位：T1（主角/核心主力）。完整输出三大模块（character_profile + expression_guide + canon_analysis 含 2~4 组深层心理因果与末尾“演绎出口”）以及按交互对象独立的 target_attitudes；positive_examples 编写 4~${exCap} 条覆盖不同社交距离的鲜活示范切片。`;
+    return `角色档位：T1（主角/核心）。输出完整三区（character_profile + expression_guide + canon_analysis 含 2~4 组心理来由与结尾要点）及按对象独立的 target_attitudes；positive_examples 写 4~${exCap} 条不同场合的口语示范。`;
   }
   if (tier === 'T2') {
-    return `角色档位：T2（主要角色）。输出三大模块（character_profile + expression_guide + 精炼 canon_analysis 含 2 组核心心理反差因果与 1~2 句“演绎出口”）以及 target_attitudes；positive_examples 编写 3~${exCap} 条鲜活示范切片。`;
+    return `角色档位：T2（主要角色）。输出三区（character_profile + expression_guide + 精炼 canon_analysis 含 2 组核心心理来由）及 target_attitudes；positive_examples 写 3~${exCap} 条口语示范。`;
   }
-  return `角色档位：T3（配角）。保持轻巧干净的双模块（character_profile + expression_guide）以及按需填写的 target_attitudes，省略 canon_analysis 不硬凑假弧光；positive_examples 编写 2~${exCap} 条简短传神切片，boundaries 写 1~2 条即可。`;
+  return `角色档位：T3（配角）。保持轻巧的双区（character_profile + expression_guide）及按需填写的 target_attitudes，省略 canon_analysis；positive_examples 写 2~${exCap} 条简短示范，boundaries 写 1~2 条即可。`;
 }
 
-const COMPACT_RETRY_HINT = '【精炼防截断模式】上一次生成触及模型回复上限：本次请将每位角色的输出收敛至最核心骨架（增量补丁 ≤ 220 字 / 初次建基 ≤ 700 字），直击骨相、反差与 1~2 条最传神原话，避免长篇大论，确保 YAML 完整闭合。';
+const COMPACT_RETRY_HINT = '【精简模式】上一次生成触及回复上限：本次请将每位角色的输出收敛到核心要点（局部更新 ≤ 220 字 / 初次建档 ≤ 700 字），直写性格变化与 1~2 条代表对白，确保 YAML 完整闭合。';
 
 /**
  * Track 1: Bootstrap / Deep-Sculpt Full YAML Card (for chat-born original characters or non-YAML prose cards).
@@ -280,20 +282,20 @@ export function buildPersonaEvolutionRequest({
   const basePrompt = String(customPrompt ?? '').trim() || DYNAMIC_PERSONA_PROMPT;
   const preserveRules = [];
   if (lockGlobal) {
-    preserveRules.push('当前角色已开启【锁定全局底色】：本次只分析并输出 target_attitudes（面对本批交互对象的称呼、态度与人前人后分寸变化），省略 character_profile、expression_guide 与 canon_analysis。');
+    preserveRules.push('当前角色已锁定基础性格：本次只更新 target_attitudes（面对本批交互对象的称呼、态度及公开与私下差异），省略 character_profile、expression_guide 与 canon_analysis。');
   } else {
     if (hasRichBaseline) {
-      preserveRules.push('【完善设定保护原则】该角色已有较齐全的底稿设定：原有 basic、appearance、background、core_traits、speaking_habits、boundaries 与既有解析均属于珍贵有效信息，请勿清空或缩略重写原有字段。仅当剧情带来真实转变时，通过新增演进子键（如 core_traits.本局演进、speaking_habits.本局微调、canon_analysis.本局心理演进）或补充新示范切片来增量叠写；未改变的旧字段直接省略，程序会自动 100% 完整保留。');
+      preserveRules.push('该角色已有较齐全的原始设定：原有 basic、appearance、background、core_traits、speaking_habits、boundaries 与已有解析都请保留，不要清空或缩略重写。仅在剧情带来真实转变时，通过新增子项（如 core_traits.本局变化、speaking_habits.本局微调、canon_analysis.本局心理变化）或补充新示范对白记录变化；未变动的旧字段直接省略，程序会自动完整保留。');
     } else if (lockBackground) {
-      preserveRules.push('增量演进规则：未发生实质变化的字段直接省略，无需重抄整份原档案；character_profile.background 保持入局前底色不动，仅输出发生真实演进或需要补全的局部 YAML 子键。');
+      preserveRules.push('局部更新规则：未发生实质变化的字段直接省略，无需重抄整份原档案；character_profile.background 保持不动，仅输出有变化或待补全的子项。');
     } else {
-      preserveRules.push('增量演进规则：未发生实质变化的字段直接省略，无需重抄整份原档案；若本批揭示新身世可补充 character_profile.background，其余仅输出发生真实演进或需要补全的局部 YAML 子键。');
+      preserveRules.push('局部更新规则：未发生实质变化的字段直接省略，无需重抄整份原档案；若本批揭示新身世可补充 character_profile.background，其余仅输出有变化或待补全的子项。');
     }
     if (!hasActingArchetype) {
-      preserveRules.push('【补全气韵软标签】当前底稿尚无 acting_archetype：请补入 2~3 个贴合的软标签 tags 与一句具体反差落点 flavor（去脸谱化说明由程序自动补齐，无需手写 note）。');
+      preserveRules.push('当前档案尚无 acting_archetype：请补入 2~3 个贴合的气质标签 tags 与一句具体表现白描 flavor（无需手写 note，程序自动补齐）。');
     }
     if (!hasCanonAnalysis && tier !== 'T3') {
-      preserveRules.push('【补全独立深层解析区】当前底稿尚无独立的 canon_analysis（原作解析 / 深层演绎解析）区块：请在不动摇原有客观档案的前提下，通过 add_canon_analysis（或 canon_analysis）单独补写 2~3 组具名心理因果/反差分析及末尾「演绎出口」，与客观 YAML 保持清晰分舱。');
+      preserveRules.push('当前档案尚无独立的 canon_analysis：请在不改动原有客观档案的前提下，通过 add_canon_analysis 单独补写 2~3 组心理来由与结尾要点。');
     }
   }
   const lockRule = preserveRules.join('\n');
@@ -302,8 +304,8 @@ export function buildPersonaEvolutionRequest({
     basePrompt,
     tierGuidanceText(tier, { isEvolution: true }),
     lockRule,
-    ...(compactRetry ? [COMPACT_RETRY_HINT] : ['篇幅控制：只输出真正发生变化的稀疏增量槽位（通常 5~16 行、150~400 字内），无需重抄既有底稿。']),
-    `若下方场景只是常规过场，该角色的处事方式、说话风格、心理水位与对象态度均无实质新演变，直接输出：\n\`\`\`yaml\nstatus: unchanged\nreason: 简短说明原因\n\`\`\`\n否则采用【填表式增量补丁】仅输出发生变动的槽位（\`status: patch\`，可选槽位：\`acting_archetype / add_core_traits / add_speaking_habits / add_positive_examples / add_boundaries${tier === 'T3' ? '' : ' / add_canon_analysis'} / target_attitudes\`；也兼容局部嵌套 YAML），未提及的旧字段由程序自动 100% 保留。`,
+    ...(compactRetry ? [COMPACT_RETRY_HINT] : ['篇幅控制：只输出发生变化的局部内容（通常 5~16 行、150~400 字内），无需重抄原档案。']),
+    `若下方场景只是常规过场，该角色的处事方式、说话习惯与对象态度均无实质新变化，直接输出：\n\`\`\`yaml\nstatus: unchanged\nreason: 简短说明原因\n\`\`\`\n否则只填发生变动的字段（\`status: patch\`，可选字段：\`acting_archetype / add_core_traits / add_speaking_habits / add_positive_examples / add_boundaries${tier === 'T3' ? '' : ' / add_canon_analysis'} / target_attitudes\`；也兼容局部嵌套 YAML），未提及的旧字段由程序自动保留。`,
   ].join('\n\n');
 
   const rangeLabel = batchRange && Number.isInteger(batchRange.startIndex) && Number.isInteger(batchRange.endIndex)
@@ -353,38 +355,38 @@ export function buildPersonaBatchRequest({
 
   const system = [
     basePrompt,
-    `打包多角色【填表式增量补丁】规范（单次调用处理 ${items.length} 位角色，极简输出防截断、严格隔离防串戏）：`,
-    `1. 角色之间完全独立分析与输出：把甲的性格、声口、示范台词与对象态度严格留在甲名下，避免串入乙。`,
-    `2. 对「增量演进」角色采用【填表式稀疏补丁】（\`status: patch\`）：像填表一样只填本批真正发生变动或缺失的格子，未变字段一律不写（程序自动完整保留原底稿，切勿重抄原档案！）；每位演进角色严格控制在 5~16 行（约 150~400 字）；若无实质转变直接输出 \`status: unchanged\` 与一句 \`reason\`。可用稀疏槽位（全部选填，按需填写）：`,
-    `   - \`acting_archetype:\`（\`tags: [标签1, 标签2]\` + \`flavor: 一句反差落点白描\`，去脸谱化说明由程序自动补齐，无需重复写 note）`,
-    `   - \`add_core_traits:\`（如 \`本局演进: ...\`）`,
+    `多角色局部更新要求（本次处理 ${items.length} 位角色，独立分析、防止串戏与截断）：`,
+    `1. 每位角色各自独立整理：把甲的性格、说话习惯、示范对白与对象态度留在甲名下，不混入乙。`,
+    `2. 局部更新角色（\`status: patch\`）：只填写本批发生变动或缺失的字段，未变字段直接省略（程序自动保留原档案，不要重抄）；每位控制在 5~16 行（约 150~400 字）；若无实质变化直接输出 \`status: unchanged\` 与一句 \`reason\`。可选字段（按需填写）：`,
+    `   - \`acting_archetype:\`（\`tags: [标签1, 标签2]\` + \`flavor: 一句具体表现白描\`，无需写 note）`,
+    `   - \`add_core_traits:\`（如 \`本局变化: ...\`）`,
     `   - \`add_speaking_habits:\`（如 \`本局微调: ...\`）`,
-    `   - \`add_positive_examples:\`（列表，只补 1~2 条本批新诞生的鲜活切片）`,
-    `   - \`add_boundaries:\`（列表，仅新出现明确边界时填）`,
-    `   - \`add_canon_analysis:\`（如新增心理因果分组或 \`本局心理演进\` / \`演绎出口\`）`,
-    `   - \`target_attitudes:\`（按交互对象列表填写 \`target / address / stance / voice_shift / public_vs_private\`）`,
-    `3. 对「初次建基」角色（\`status: updated\`）：按其档位输出凝练完整的 \`character_profile\`、\`expression_guide\`（T1/T2 另附独立 \`canon_analysis\` + \`演绎出口\`）与 \`target_attitudes\`，每位控制在 600~1,100 字内，不写空泛长论，防止触发模型回复长度上限。`,
+    `   - \`add_positive_examples:\`（列表，只补 1~2 条本批新出现的自然口语示范）`,
+    `   - \`add_boundaries:\`（列表，仅新出现明确界限时填）`,
+    `   - \`add_canon_analysis:\`（如新增心理来由或 \`本局心理变化\`）`,
+    `   - \`target_attitudes:\`（按对象列表填写 \`target / address / stance / voice_shift / public_vs_private\`）`,
+    `3. 初次建档角色（\`status: updated\`）：按档位输出简洁完整的 \`character_profile\`、\`expression_guide\`（T1/T2 另附独立 \`canon_analysis\`）与 \`target_attitudes\`，每位控制在 600~1,100 字内，不写空泛长论。`,
     ...(compactRetry ? [COMPACT_RETRY_HINT] : []),
     `4. 输出格式：只输出一段合法 YAML 代码块（用 \`\`\`yaml 包裹），顶层键固定为 \`characters:\` 列表，每项以 \`- name: 角色正式姓名\` 开头，紧跟 \`status: patch\` / \`status: updated\` / \`status: unchanged\`。不要输出解释前言。`,
   ].join('\n\n');
 
   const sections = items.map((item, idx) => {
-    const modeLabel = item.isEvolution ? '增量演进' : '初次建基';
+    const modeLabel = item.isEvolution ? '局部更新' : '初次建档';
     const rules = [tierGuidanceText(item.tier, { isEvolution: item.isEvolution })];
     if (item.isEvolution) {
       if (item.lockGlobal) {
-        rules.push('【锁定全局底色】只输出 target_attitudes，省略其余槽位。');
+        rules.push('已锁定基础性格：只输出 target_attitudes，省略其余字段。');
       } else {
         if (item.hasRichBaseline) {
-          rules.push('【完善设定保护】保留既有 basic、appearance、background、core_traits、speaking_habits、boundaries 与原解析，不重抄不缩略；仅用 add_core_traits / add_speaking_habits / add_positive_examples / add_canon_analysis / target_attitudes 填入本批新增演进。');
+          rules.push('保留已有 basic、appearance、background、core_traits、speaking_habits、boundaries 与原解析，不重抄不缩略；仅用 add_core_traits / add_speaking_habits / add_positive_examples / add_canon_analysis / target_attitudes 填入本批新变化。');
         } else if (item.lockBackground) {
-          rules.push('character_profile.background 保持入局前底色不动。');
+          rules.push('character_profile.background 保持不动。');
         }
         if (!item.hasActingArchetype) {
-          rules.push('【补全气韵软标签】当前尚无 acting_archetype，请补入 tags（2~3 个软标签）与 flavor（一句反差落点白描），无需手写 note。');
+          rules.push('当前尚无 acting_archetype，请补入 tags（2~3 个气质标签）与 flavor（一句具体表现白描），无需手写 note。');
         }
         if (!item.hasCanonAnalysis && item.tier !== 'T3') {
-          rules.push('【补全独立深层解析区】当前尚无独立的 canon_analysis，请通过 add_canon_analysis 单独补写 2~3 组心理因果分析 + 末尾「演绎出口」。');
+          rules.push('当前尚无独立的 canon_analysis，请通过 add_canon_analysis 单独补写 2~3 组心理来由与结尾要点。');
         }
       }
     }

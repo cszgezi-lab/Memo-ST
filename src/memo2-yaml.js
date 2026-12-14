@@ -4,6 +4,8 @@
  * Zero external dependencies; designed for LLM output resilience.
  */
 
+import { cleanMemo2RenderedBlock } from './memo2-prose-cleaner.js';
+
 const TOP_SECTION_ALIASES = new Map([
   ['事件更新', 'eventUpdates'],
   ['更新事件', 'eventUpdates'],
@@ -32,6 +34,7 @@ const TOP_SECTION_ALIASES = new Map([
   ['人物关系演变', 'relationshipShifts'],
   ['relationshipShifts', 'relationshipShifts'],
   ['长期伏笔', 'longThreads'],
+  ['未了事项', 'longThreads'],
   ['伏笔与约定', 'longThreads'],
   ['长期线索', 'longThreads'],
   ['longThreads', 'longThreads'],
@@ -59,7 +62,7 @@ const EVENT_FIELD_ALIASES = new Map([
   ['地点', 'location'], ['location', 'location'],
   ['参与人', 'participants'], ['参与人物', 'participants'], ['人物', 'participants'], ['participants', 'participants'],
   ['检索线索', 'searchCues'], ['线索', 'searchCues'], ['标签', 'searchCues'], ['关键词', 'searchCues'], ['searchCues', 'searchCues'],
-  ['演变', 'evolution'], ['演变过程', 'evolution'], ['脉络', 'evolution'], ['时间轴', 'evolution'], ['evolution', 'evolution'],
+  ['演变', 'evolution'], ['演变过程', 'evolution'], ['经过要点', 'evolution'], ['前后经过', 'evolution'], ['脉络', 'evolution'], ['时间轴', 'evolution'], ['evolution', 'evolution'],
   ['经过', 'body'], ['完整经过', 'body'], ['详情', 'body'], ['内容', 'body'], ['概述', 'body'], ['现状', 'body'], ['body', 'body'],
   ['关键原话', 'keyDialogues'], ['原话', 'keyDialogues'], ['关键台词', 'keyDialogues'], ['关键对话', 'keyDialogues'], ['keyDialogues', 'keyDialogues'],
   ['知情', 'knownBy'], ['知情人', 'knownBy'], ['知情者', 'knownBy'], ['knownBy', 'knownBy'],
@@ -83,7 +86,7 @@ const SECTION_FIELD_ALIASES = Object.freeze({
     ['定位', 'role'], ['角色定位', 'role'], ['剧情定位', 'role'], ['role', 'role'],
     ['属性', 'attributes'], ['人物属性', 'attributes'], ['核心属性', 'attributes'], ['attributes', 'attributes'],
     ['人设变化', 'personaShift'], ['态度变化', 'personaShift'], ['阶段变化', 'personaShift'], ['人设', 'personaShift'], ['personaShift', 'personaShift'],
-    ['心迹', 'innerLife'], ['角色心迹', 'innerLife'], ['内心', 'innerLife'], ['内心独白', 'innerLife'], ['innerLife', 'innerLife'],
+    ['心迹', 'innerLife'], ['角色心迹', 'innerLife'], ['内心', 'innerLife'], ['内心想法', 'innerLife'], ['内心独白', 'innerLife'], ['innerLife', 'innerLife'],
     ['关键台词', 'keyDialogues'], ['关键原话', 'keyDialogues'], ['台词', 'keyDialogues'], ['原话', 'keyDialogues'], ['keyDialogues', 'keyDialogues'],
     ['楼层', 'floors'], ['依据', 'floors'], ['依据楼层', 'floors'], ['来源楼层', 'floors'], ['floors', 'floors'],
     ['时间', 'time'], ['故事时间', 'time'], ['time', 'time'],
@@ -731,10 +734,11 @@ export function renderRecallYaml({
   rawDetailSnippets = [],
   coldDirectoryLines = [],
   externalState = '',
+  proseCleanEnabled = true,
 } = {}) {
   const blocks = [];
   const metaLines = [
-    '记忆规则: 以下为此前发生过的剧情记录。私密往事与关系变化以“知情”名单为准，未列在名单里的人按不知情处理；各人懂或不懂哪些语言、知道哪些内情与本事深浅也以记录为准，不替角色补全其原本不会的语言或未知之事；标明“公开”的为在场或公开之事。',
+    '记忆说明: 以下仅用于核对已发生事实与知情范围，写作时按正文文风自然叙述，不沿用资料里的概括措辞。私密往事与关系变化以“知情”名单为准，未列在名单里的人按不知情处理；各人会或不会哪些语言、知道哪些实情也以记录为准，不替角色补全未知之事；标明“公开”的为在场或公开之事。',
   ];
   if (sceneTime) metaLines.push(`当前时间参照: ${stripProvenanceFloors(sceneTime)}`);
   if (ambiguities.length) {
@@ -751,7 +755,7 @@ export function renderRecallYaml({
         ['时间', item.time],
         ['地点', item.location],
         ['参与人', item.participants],
-        ['演变过程', item.evolutionSteps],
+        ['经过要点', item.evolutionSteps],
         ['经过', item.body],
         ['关键原话', item.keyDialogues],
         ['知情人', item.knownBy?.length ? item.knownBy : null],
@@ -759,7 +763,7 @@ export function renderRecallYaml({
         ['后续影响', item.aftermath],
       ]) {
         if (!v || (Array.isArray(v) && !v.length)) continue;
-        if ((k === '关键原话' || k === '演变过程') && Array.isArray(v)) {
+        if ((k === '关键原话' || k === '经过要点') && Array.isArray(v)) {
           const cleanList = v.map(q => stripProvenanceFloors(String(q ?? '')).trim()).filter(Boolean);
           if (!cleanList.length) continue;
           lines.push(`    ${k}:`);
@@ -794,14 +798,14 @@ export function renderRecallYaml({
           ['时间', micro.time],
           ['地点', micro.location],
           ['参与人', micro.participants],
-          ['演变过程', micro.evolutionSteps],
+          ['经过要点', micro.evolutionSteps],
           ['经过', micro.body],
           ['关键原话', micro.keyDialogues],
           ['知情人', micro.knownBy?.length ? micro.knownBy : null],
           ['信息差', micro.infoGap],
         ]) {
           if (!v || (Array.isArray(v) && !v.length)) continue;
-          if ((k === '演变过程' || k === '关键原话') && Array.isArray(v)) {
+          if ((k === '经过要点' || k === '关键原话') && Array.isArray(v)) {
             const cleanList = v.map(q => stripProvenanceFloors(String(q ?? '')).trim()).filter(Boolean);
             if (!cleanList.length) continue;
             lines.push(`      ${k}:`);
@@ -823,7 +827,7 @@ export function renderRecallYaml({
       for (const rel of relationships) {
         lines.push(`    - 双方: ${yamlInlineList(rel.pair)}`);
         if (rel.chain) {
-          const rendered = yamlField('演进脉络', rel.chain, 6);
+          const rendered = yamlField('前后经过', rel.chain, 6);
           if (rendered) lines.push(rendered);
         }
         if (rel.latest) {
@@ -864,12 +868,12 @@ export function renderRecallYaml({
         }
       }
       if (personBlocks.length) {
-        lines.push('  人物核心事实:');
+        lines.push('  人物近况:');
         lines.push(...personBlocks);
       }
     }
     if (epistemicGuards.length) {
-      lines.push('  关键信息差红线:');
+      lines.push('  在场人物未知事项:');
       for (const g of epistemicGuards) {
         lines.push(`    - ${stripProvenanceFloors(g.text)}`);
       }
@@ -878,7 +882,7 @@ export function renderRecallYaml({
   }
 
   if (activeThreads.length) {
-    const lines = ['进行中长期伏笔:'];
+    const lines = ['未了事项:'];
     for (const thread of activeThreads) {
       const cleanTitle = stripProvenanceFloors(thread.title);
       const cleanContent = stripProvenanceFloors(thread.content || '');
@@ -899,7 +903,7 @@ export function renderRecallYaml({
   }
 
   if (coldItems.length) {
-    const lines = ['远期关联事件:'];
+    const lines = ['早先相关事件:'];
     for (const item of coldItems) {
       lines.push(`  - 标题: ${stripProvenanceFloors(item.title || '历史事件')}`);
       for (const [k, v] of [
@@ -907,16 +911,16 @@ export function renderRecallYaml({
         ['时间', item.time],
         ['地点', item.location],
         ['参与人', item.participants],
-        ['演变过程', item.evolutionSteps],
+        ['经过要点', item.evolutionSteps],
         ['经过', item.body],
         ['知情人', item.knownBy?.length ? item.knownBy : null],
         ['信息差', item.infoGap],
       ]) {
         if (!v || (Array.isArray(v) && !v.length)) continue;
-        if (k === '演变过程' && Array.isArray(v)) {
+        if (k === '经过要点' && Array.isArray(v)) {
           const cleanList = v.map(q => stripProvenanceFloors(String(q ?? '')).trim()).filter(Boolean);
           if (!cleanList.length) continue;
-          lines.push('    演变过程:');
+          lines.push('    经过要点:');
           for (const q of cleanList) lines.push(`      - ${q}`);
         } else {
           const rendered = yamlField(k, v, 4);
@@ -943,7 +947,7 @@ export function renderRecallYaml({
       .map(line => stripProvenanceFloors(String(line ?? '')).trim())
       .filter(Boolean);
     if (cleanLines.length) {
-      const lines = ['远期速查:'];
+      const lines = ['早先事件简目:'];
       for (const line of cleanLines) {
         lines.push(`  - ${line}`);
       }
@@ -952,10 +956,11 @@ export function renderRecallYaml({
   }
 
   if (externalState) {
-    blocks.push(`外部只读状态: ${stripProvenanceFloors(externalState)}`);
+    blocks.push(`当前状态参照: ${stripProvenanceFloors(externalState)}`);
   }
 
-  return blocks.filter(Boolean).join('\n\n');
+  const rawOutput = blocks.filter(Boolean).join('\n\n');
+  return cleanMemo2RenderedBlock(rawOutput, { enabled: proseCleanEnabled !== false });
 }
 
 /**

@@ -1164,6 +1164,7 @@ async function runFocusSummary({ startIndex, endIndex, topic = '', pinned = fals
         model: c.profile.model,
         existingEventIndex,
         replaceId,
+        proseCleanEnabled: appScope.core.settings.proseCleanEnabled !== false,
       });
       const saved = replaceId
         ? await appScope.editFocusArchive(replaceId, entry)

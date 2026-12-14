@@ -18,6 +18,7 @@ import { foldName, personaIdentity } from './persona-identity.js';
 import { characterMemoryWeight } from './persona-casting.js';
 import { extractSceneSignals } from './product-recall-packing.js';
 import { renderPersonaGlobalYaml, renderPersonaDeltaYaml, renderTargetAttitudesBlock } from './persona2-yaml.js';
+import { cleanMemo2RenderedBlock } from './memo2-prose-cleaner.js';
 
 export function buildPersonaInjection({
   profiles = [],
@@ -35,6 +36,7 @@ export function buildPersonaInjection({
   // (profile) => true for verbatim canon adoptions that were never evolved
   isPristine = () => false,
   maxOnStage = 3,
+  proseCleanEnabled = true,
 } = {}) {
   const activeProfiles = (profiles ?? []).filter(p => p && !p.deleted);
   // Identity is the same across turns until profiles/dictionary change; callers cache it.
@@ -182,7 +184,7 @@ export function buildPersonaInjection({
                   }))
             : String(p.text ?? '').trim().slice(0, perCharCap);
           if (globalYaml) {
-            const note = mode === 'companion' ? '（本局演进后的表现增量；原卡底设照常生效，变动处以此为准）' : '';
+            const note = mode === 'companion' ? '（本局变化补充；原设定照常保留，有变动处以这里为准）' : '';
             const block = `### ${p.name}${note}\n${globalYaml}`;
             supplementalGlobals.push(block);
             globalCharsUsed += block.length + 2;
@@ -222,12 +224,18 @@ export function buildPersonaInjection({
     }
   }
 
-  const globalBlockText = supplementalGlobals.length
-    ? `【在场角色动态 YAML 档案】\n${supplementalGlobals.join('\n\n')}`
+  const rawGlobalBlockText = supplementalGlobals.length
+    ? `【在场人物近况参考】\n${supplementalGlobals.join('\n\n')}`
+    : '';
+  const globalBlockText = rawGlobalBlockText
+    ? cleanMemo2RenderedBlock(rawGlobalBlockText, { enabled: proseCleanEnabled !== false })
     : '';
 
-  const nearEndText = nearEndTargetBlocks.length
-    ? `【在场角色互动表现与分寸】\n仅针对本轮在场对象生效；未列出的对象保持常态外壳。\n${nearEndTargetBlocks.join('\n')}`
+  const rawNearEndText = nearEndTargetBlocks.length
+    ? `【在场人物相处近况】\n仅对应当前同场对象，不套用到未在场的人。\n${nearEndTargetBlocks.join('\n')}`
+    : '';
+  const nearEndText = rawNearEndText
+    ? cleanMemo2RenderedBlock(rawNearEndText, { enabled: proseCleanEnabled !== false })
     : '';
 
   return {

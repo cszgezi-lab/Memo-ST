@@ -369,7 +369,7 @@ function normalizeStringList(val) {
   return [];
 }
 
-const DEFAULT_ARCHETYPE_NOTE = '仅作气韵与戏路参考，避免脸谱化套路，具体言行仍以性格底色与声口为准';
+const DEFAULT_ARCHETYPE_NOTE = '仅作气质参考，不套固定模板，具体言行以人物性格与说话习惯为准';
 
 export function normalizeActingArchetype(raw) {
   if (!raw) return null;
@@ -464,7 +464,7 @@ function normalizePersonaDoc(doc) {
     p.core_traits = { ...(p.core_traits && typeof p.core_traits === 'object' ? p.core_traits : {}), ...clone(addCore) };
   } else if (typeof addCore === 'string' && addCore.trim()) {
     const p = ensureProfile();
-    p.core_traits = { ...(p.core_traits && typeof p.core_traits === 'object' ? p.core_traits : {}), 本局演进: addCore.trim() };
+    p.core_traits = { ...(p.core_traits && typeof p.core_traits === 'object' ? p.core_traits : {}), 本局变化: addCore.trim() };
   }
   const addMotivation = doc.add_motivation ?? doc.motivation_patch ?? doc.动机演进;
   if (typeof addMotivation === 'string' && addMotivation.trim()) {
@@ -503,7 +503,7 @@ function normalizePersonaDoc(doc) {
   if (addCanon && typeof addCanon === 'object' && !Array.isArray(addCanon)) {
     Object.assign(ensureCanon(), clone(addCanon));
   } else if (typeof addCanon === 'string' && addCanon.trim()) {
-    ensureCanon().本局心理演进 = addCanon.trim();
+    ensureCanon().本局心理变化 = addCanon.trim();
   }
   // Support sister handcrafted YAML cards (`character_info:` + `character_personality:`)
   if (!exprRaw && personalityRaw && typeof personalityRaw === 'object' && !Array.isArray(personalityRaw)) {
@@ -1013,7 +1013,7 @@ export function renderTargetAttitudesBlock(characterName, targets = [], { multiP
       if (t.address) lines.push(`      称呼: ${clamp(t.address, 48)}`);
       if (t.attitude_and_register) lines.push(`      语域与态度: ${clamp(t.attitude_and_register, 220)}`);
       if (t.public_vs_private && multiPerson) {
-        lines.push(`      多人同场分寸: ${clamp(t.public_vs_private, 140)}`);
+        lines.push(`      人前与私下: ${clamp(t.public_vs_private, 140)}`);
       }
     }
   }

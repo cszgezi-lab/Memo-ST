@@ -153,7 +153,7 @@ export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtracti
 }
 
 const CONTRACT_RULE_RE=/<(?:output_contract|native_thinking_guidance|post_history_instructions|writing_style_contract|system_instructions|jailbreak)\b|【输出协议】|输出协议\s*[:：]/i;
-const MEMO_OWN_BLOCK_RE=/【在场角色(?:动态 YAML 档案|互动表现与分寸)】|(?:^|\n)(?:近期事件|阶段脉络|远期速查|重点精记|关系演变)\s*:/u;
+const MEMO_OWN_BLOCK_RE=/【在场(?:角色(?:动态 YAML 档案|互动表现与分寸)|人物(?:近况参考|相处近况))】|(?:^|\n)(?:记忆说明|近期事件|阶段脉络|远期速查|早先事件简目|未了事项|在场人物未知事项|重点精记|重点事件|关系演变)\s*:/u;
 
 /**
  * Find the universal near-end insertion index right BEFORE the final real user turn

@@ -4,6 +4,7 @@
  */
 
 import { sha256, clone } from './utils.js';
+import { cleanMemo2Prose } from './memo2-prose-cleaner.js';
 import { activeModules, moduleField, checkValue } from './product-custom-modules.js';
 import { parseFloorSpan, parseInlineList } from './memo2-yaml.js';
 import { sourceFloors, narrativeText, recordTitle } from './product-narrative.js';
@@ -393,7 +394,7 @@ function compactAnchorRefs(refs, sourceMessages, {
  * Convert parsed Memo 2.0/2.2 Event-Centric YAML into a valid standard DraftBundle
  * compatible with MemoryRepository, validateDraftBundle, batch management & archives.
  */
-export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages = [], customModules = [], starredFloors = [], existingEventIndex = null, existingFacts = [] } = {}) {
+export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages = [], customModules = [], starredFloors = [], existingEventIndex = null, existingFacts = [], proseCleanEnabled = true } = {}) {
   if (parsed?._format === 'legacy_json' && parsed.rawBundle) {
     return clone(parsed.rawBundle);
   }
@@ -818,6 +819,24 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
       importance: 7,
       sourceRefs: diyCompact.refs,
     });
+  }
+
+  if (proseCleanEnabled !== false) {
+    const cleanField = (obj, keys) => {
+      if (!obj || typeof obj !== 'object') return;
+      for (const k of keys) {
+        if (typeof obj[k] === 'string' && obj[k]) obj[k] = cleanMemo2Prose(obj[k], { enabled: true, preserveQuotes: true });
+        else if (Array.isArray(obj[k])) obj[k] = obj[k].map(v => (typeof v === 'string' ? cleanMemo2Prose(v, { enabled: true, preserveQuotes: true }) : v));
+      }
+    };
+    for (const ev of events) cleanField(ev, ['title', 'summary', 'description', 'evolutionSteps', 'infoGap', 'aftermath']);
+    for (const aw of awarenessChanges) cleanField(aw, ['knowledge', 'fact', 'content', 'summary']);
+    for (const f of entityFactChanges) cleanField(f, ['to', 'value', 'fact', 'summary']);
+    for (const r of relationshipChanges) cleanField(r, ['stage', 'change', 'summary', 'description']);
+    for (const p of personaChanges) cleanField(p, ['change', 'summary', 'description', 'thought', 'content']);
+    for (const c of commitmentChanges) cleanField(c, ['title', 'content', 'summary', 'description']);
+    for (const h of performanceHints) cleanField(h, ['hint', 'content', 'summary', 'context']);
+    for (const s of summaryView) cleanField(s, ['summary', 'description', 'text']);
   }
 
   return {

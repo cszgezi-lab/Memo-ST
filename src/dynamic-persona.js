@@ -898,7 +898,7 @@ export function createDynamicPersona({
           ...(dictionary()?.entries ?? []).filter(e => e?.kind === '人物' && !e.disabled).map(e => e.name),
           ...data.profiles.filter(p => !p.deleted).map(p => p.name),
         ].filter(Boolean);
-        const { data: gatedYaml, report } = auditAndCleanPersonaYaml(parsed, { characterName: canonName, knownNames });
+        const { data: gatedYaml, report } = auditAndCleanPersonaYaml(parsed, { characterName: canonName, knownNames, proseCleanEnabled: settings().proseCleanEnabled !== false });
         if (!gatedYaml) throw personaValidationError('gate_rejected', { character: canonName });
 
         const mergedYaml = base?.yaml
@@ -1594,7 +1594,7 @@ export function createDynamicPersona({
               continue;
             }
 
-            const { data: gatedYaml, report } = auditAndCleanPersonaYaml(parsed, { characterName: item.name, knownNames });
+            const { data: gatedYaml, report } = auditAndCleanPersonaYaml(parsed, { characterName: item.name, knownNames, proseCleanEnabled: settings().proseCleanEnabled !== false });
             if (!gatedYaml) continue;
             const mergedYaml = item.base?.yaml
               ? mergePersonaYamlPatch(item.base.yaml, gatedYaml, {
@@ -2626,6 +2626,7 @@ export function createDynamicPersona({
       canonPresent,
       isPristine: isPristineCanonProfile,
       maxOnStage: 3,
+      proseCleanEnabled: settings().proseCleanEnabled !== false,
     });
 
     const insertedTexts = [];

@@ -7,6 +7,7 @@
 import { makeId, clone } from './utils.js';
 import { parseMemo2Yaml, parseInlineList } from './memo2-yaml.js';
 import { MEMO2_FOCUS_SYSTEM_PROMPT, extractCleanNarrativeText } from './memo2-summary.js';
+import { cleanMemo2Prose } from './memo2-prose-cleaner.js';
 import { foldName } from './persona-identity.js';
 
 export const FOCUS_ARCHIVE_STORE_KEY = 'focus-archives-v1';
@@ -207,10 +208,11 @@ export function buildFocusSummaryRequest({
   };
 }
 
-export function parseFocusSummaryResponse(rawText, { startIndex = null, endIndex = null, starredFloors = [], topic = '', pinned = false, model = '', existingEventIndex = null, replaceId = null } = {}) {
+export function parseFocusSummaryResponse(rawText, { startIndex = null, endIndex = null, starredFloors = [], topic = '', pinned = false, model = '', existingEventIndex = null, replaceId = null, proseCleanEnabled = true } = {}) {
   const parsed = parseMemo2Yaml(rawText);
   const src = parsed.focusArchive ?? parsed.eventUpdates?.[0] ?? parsed.microSummaries?.[0] ?? parsed.macroSummary;
   if (!src) throw new Error('重点事件返回中未包含可解析的 YAML 内容');
+  const clean = s => cleanMemo2Prose(String(s ?? ''), { enabled: proseCleanEnabled !== false, preserveQuotes: true });
   let targetMeta = null;
   if (src.targetEvent && existingEventIndex) {
     const raw = String(src.targetEvent).trim();
@@ -222,12 +224,12 @@ export function parseFocusSummaryResponse(rawText, { startIndex = null, endIndex
     }
   }
   const evolutionSteps = Array.isArray(src.evolution)
-    ? src.evolution.map(s => String(s ?? '').trim()).filter(Boolean)
-    : (typeof src.evolution === 'string' && src.evolution.trim() ? src.evolution.split(/\n+/).map(s => s.replace(/^[-•*]\s*/, '').trim()).filter(Boolean) : []);
+    ? src.evolution.map(s => clean(String(s ?? '').trim())).filter(Boolean)
+    : (typeof src.evolution === 'string' && src.evolution.trim() ? src.evolution.split(/\n+/).map(s => clean(s.replace(/^[-•*]\s*/, '').trim())).filter(Boolean) : []);
   return normalizeFocusArchive({
     ...(replaceId ? { id: replaceId } : {}),
     ...(targetMeta?.id ? { updatesEventId: targetMeta.id, eventKey: targetMeta.eventKey, targetEventTitle: targetMeta.title } : {}),
-    title: src.title || targetMeta?.title || topic || '重点事件',
+    title: clean(src.title || targetMeta?.title || topic || '重点事件'),
     topic,
     eventStatus: src.status || '进行中',
     startIndex,
@@ -238,11 +240,11 @@ export function parseFocusSummaryResponse(rawText, { startIndex = null, endIndex
     participants: src.participants ?? targetMeta?.participants ?? [],
     searchCues: src.searchCues ?? [],
     evolutionSteps,
-    body: src.body || src.summary || '',
+    body: clean(src.body || src.summary || ''),
     keyDialogues: src.keyDialogues ?? [],
     knownBy: src.knownBy ?? src.participants ?? targetMeta?.knownBy ?? [],
-    infoGap: src.infoGap || '',
-    aftermath: src.aftermath || '',
+    infoGap: clean(src.infoGap || ''),
+    aftermath: clean(src.aftermath || ''),
     pinned,
     model,
   });

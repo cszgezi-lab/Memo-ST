@@ -27,6 +27,7 @@ const DEFINITIONS = [
   {key:'starRenderTailCount',label:'楼层标记挂载最近楼数',defaultValue:12,type:'integer',min:5,max:40,consumers:['FloorStarButtons']},
   {key:'directoryInjectionEnabled',label:'远期事件速查',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2']},
   {key:'rawDetailSniperEnabled',label:'往期原文补漏',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2']},
+  {key:'proseCleanEnabled',label:'记忆与人设去八股',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2','memo2ToDraftBundle','buildPersonaInjection']},
   {key:'directoryBudgetUnits',label:'远期速查预算',defaultValue:1200,type:'integer',min:300,max:4000,consumers:['recallMemoryMemo2']},
   {key:'focusSummaryFollowSummary',label:'重点沿用日常总结连接',defaultValue:true,type:'boolean',consumers:['ProductApplication.focusSummary']},
   {key:'focusSummaryEndpoint',label:'重点 API 地址',defaultValue:'',type:'string',maxLength:2048,consumers:['ProductApplication.focusSummary']},

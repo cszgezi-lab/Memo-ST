@@ -1,4 +1,4 @@
-const VERSION = '2.5.10';
+const VERSION = '2.5.11';
 const identities = new Map();
 
 function name(value, kind) {

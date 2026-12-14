@@ -1506,6 +1506,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     activeThreads: chosenThreads,
     coldItems: chosenCold,
     coldDirectoryLines: coldDirectory.lines,
+    proseCleanEnabled: settings.proseCleanEnabled !== false,
   };
   let yamlText = renderRecallYaml(baseRenderArgs);
 

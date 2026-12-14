@@ -9,6 +9,7 @@
 
 import { foldName } from './persona-identity.js';
 import { clone } from './utils.js';
+import { cleanMemo2Prose } from './memo2-prose-cleaner.js';
 
 const META_TOKEN_RE = /\{\{\s*(?:user|char)\s*\}\}|<!--\s*dw-part:[^>]*-->|<!--\s*dw-author-phase-material\s*-->/giu;
 const FLOOR_CHAPTER_LEAK_RE = /(?:(?:来源[:：]?\s*)?第\s*\d+\s*[楼層章回节批]|\[第\s*\d+(?:\s*[-–—~]\s*\d+)?\s*[楼層]\]|(?<![\u4e00-\u9fffA-Za-z0-9])#\d{1,5}(?![\u4e00-\u9fffA-Za-z0-9]))/gu;
@@ -26,21 +27,13 @@ const INVENTORY_FIELD_KEYS = new Set(['随身物件', '随身物品', '携带物
 const GENERIC_NON_TARGET_RE = /^(?:陌生人|外人|熟人|旁人|众人|他人|世人|敌人|对手|亲友|长辈|晚辈|同僚|同窗|客人|来客|常人|自己|旁观者|所有人|任何人|大多数人|普通人|身边人|在意的人|重要的人|心上人)$/u;
 const SINGLE_TARGET_CLAUSE_RE = /(?:唯独|只|尤其)?(?:面对|对着|在|对)([\u4e00-\u9fff]{2,3}?)(?=总是|一向|格外|容易|说话|态度|语气|神色|眼神|面前|时|会|便|则|却|才|都|也|常|向来|十分|极为|非常|极其|明显|悄悄|暗中|私下|仍|已|的|，|,)[^。！？；;\n]{0,18}(?:软化|放软|温柔|卸防|纵容|冷硬|敷衍|偏爱|亲昵|留一盏|悄(?:悄)?留|关照|格外戒备|彻底冷淡)/u;
 const POLLUTED_TERMS = [
-  [/——/gu, '，'],
-  [/方才/gu, '刚才'],
-  [/诸人/gu, '众人'],
-  [/诸事/gu, '杂事'],
-  [/攥紧/gu, '握紧'],
-  [/慢半拍/gu, '略顿片刻'],
-  [/干干净净/gu, '彻底'],
-  [/半分(?!钟)/gu, '丝毫'],
   [/\b(?:ok|okay)(?:吧|啦|啊|呀)?[，,、]?\s*/giu, ''],
   [/玩家/gu, '对方'],
 ];
 
 const LITERARY_REVIEW_RE = /(?:声韵|余味|厚度|层次感|圆润舒展|微妙反差)/gu;
 
-function sanitizeProseLine(text, report) {
+function sanitizeProseLine(text, report, { proseCleanEnabled = true } = {}) {
   if (typeof text !== 'string') return text;
   let out = text;
 
@@ -55,6 +48,12 @@ function sanitizeProseLine(text, report) {
   const beforeInv = out;
   out = out.replace(INVENTORY_NUMERIC_RE, '');
   if (out !== beforeInv) report.fixes.push('inventory_or_numeric_fact_stripped');
+
+  if (proseCleanEnabled !== false) {
+    const beforeProse = out;
+    out = cleanMemo2Prose(out, { enabled: true, preserveQuotes: true });
+    if (out !== beforeProse) report.fixes.push('polluted_origin_cleaned');
+  }
 
   for (const [re, repl] of POLLUTED_TERMS) {
     if (re.test(out)) {
@@ -94,10 +93,10 @@ function sanitizeProseLine(text, report) {
   return out;
 }
 
-function walkClean(node, report, { skipQuotes = false } = {}) {
-  if (typeof node === 'string') return sanitizeProseLine(node, report);
+function walkClean(node, report, { skipQuotes = false, proseCleanEnabled = true } = {}) {
+  if (typeof node === 'string') return sanitizeProseLine(node, report, { proseCleanEnabled });
   if (Array.isArray(node)) {
-    return node.map(item => walkClean(item, report, { skipQuotes })).filter(item => item !== '' && item !== null && item !== undefined);
+    return node.map(item => walkClean(item, report, { skipQuotes, proseCleanEnabled })).filter(item => item !== '' && item !== null && item !== undefined);
   }
   if (node && typeof node === 'object') {
     const out = {};
@@ -110,7 +109,7 @@ function walkClean(node, report, { skipQuotes = false } = {}) {
         report.fixes.push('inventory_or_numeric_fact_stripped');
         continue;
       }
-      const cleanedVal = walkClean(v, report, { skipQuotes: skipQuotes || k === 'positive_examples' || k === 'voice_examples' });
+      const cleanedVal = walkClean(v, report, { skipQuotes: skipQuotes || k === 'positive_examples' || k === 'voice_examples', proseCleanEnabled });
       if (cleanedVal === '' || (Array.isArray(cleanedVal) && !cleanedVal.length && k !== 'target_attitudes')) continue;
       out[k] = cleanedVal;
     }
@@ -214,6 +213,7 @@ export function auditAndCleanPersonaYaml(parsedDoc, {
   characterName = '',
   knownNames = [],
   preserveCanonVerbatim = false,
+  proseCleanEnabled = true,
 } = {}) {
   if (!parsedDoc || typeof parsedDoc !== 'object') {
     return { data: null, report: { fixes: [], warnings: ['empty_document'], bleedLifted: [], clean: false } };
@@ -227,7 +227,7 @@ export function auditAndCleanPersonaYaml(parsedDoc, {
     return { data: clone(parsedDoc), report };
   }
 
-  const cleaned = walkClean(parsedDoc, report);
+  const cleaned = walkClean(parsedDoc, report, { proseCleanEnabled });
 
   // Gather native pre-story relationship names so family anchors (e.g. blood sister) aren't falsely lifted
   const nativeRelNames = new Set();

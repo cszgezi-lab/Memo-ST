@@ -457,10 +457,11 @@ function compactRecoveryContext(request, targetUnits, providerPayload) {
 
 /** P1 one-request-per-segment orchestration with atomic bundle commits. */
 export class SummaryEngine {
-  constructor({ model, supplementModel=null, staged=false, verified=false, memo2Enabled=false, autoStripRpgBlocks=true, customModules=[], starredFloors=[], dictionary=null, castingOverrides={}, excludedTags='', isolateIds=false, packRequests=false, repository, maxInputUnits = 12000, maxSourceUnits = null, requestSafetyUnits = null, outputReserveUnits = null, maxRelevantRecords = 64, requireFloorSummaries = false, stageCrossBatchMerges = false, recoveryEnabled=false, summaryArmor=null, preferBuffered=false, preferStreaming=false, now = () => Date.now() } = {}) {
+  constructor({ model, supplementModel=null, staged=false, verified=false, memo2Enabled=false, autoStripRpgBlocks=true, proseCleanEnabled=true, customModules=[], starredFloors=[], dictionary=null, castingOverrides={}, excludedTags='', isolateIds=false, packRequests=false, repository, maxInputUnits = 12000, maxSourceUnits = null, requestSafetyUnits = null, outputReserveUnits = null, maxRelevantRecords = 64, requireFloorSummaries = false, stageCrossBatchMerges = false, recoveryEnabled=false, summaryArmor=null, preferBuffered=false, preferStreaming=false, now = () => Date.now() } = {}) {
     this.summaryArmor=normalizeSummaryArmor(summaryArmor);
     this.memo2Enabled = Boolean(memo2Enabled) && !staged && !verified;
     this.autoStripRpgBlocks = autoStripRpgBlocks !== false;
+    this.proseCleanEnabled = proseCleanEnabled !== false;
     this.customModules = Array.isArray(customModules) ? customModules : [];
     this.starredFloors = Array.isArray(starredFloors) ? starredFloors : [];
     this.dictionary = dictionary ?? null;
@@ -626,12 +627,13 @@ export class SummaryEngine {
             customRuleText && !customRuleText.startsWith('保存有来源的事实和细节') ? `补充记录偏好：${customRuleText}` : '',
           ].filter(Boolean).join('\n\n');
           const user = [
-            '## 既有事件与状态快照（请先对照已有事件，延续剧情走「事件更新」覆盖演进，新事件走「新增事件」）',
+            '## 已有事件与当前状态（请先对照已有事件，延续的走「事件更新」，新的走「新增事件」）',
             stateSnapshot,
             '## 本批待整理剧情正文',
             sourceText,
             ...(starGuidance ? ['## 重点关注提示', starGuidance] : []),
             ...(starSalienceBlock ? ['## 重点关注楼层（请优先精读并保留关键细节与原话）', starSalienceBlock] : []),
+            '提示：叙述字段用平实中性的现代白话记事，洗去原文里的叠词、套话与儿化尾音；引号内原话照录。',
           ].join('\n\n');
           return { system, user, sourceText, existingEventIndex };
         })(),
@@ -1077,7 +1079,7 @@ export class SummaryEngine {
               }catch{/* not JSON envelope */}
             }
             const parsedMemo2=parseMemo2Yaml(text);
-            return memo2ToDraftBundle(parsedMemo2,{sourceMessages:child.sourceMessages,bridgeMessages:child.bridgeMessages,customModules:this.customModules,starredFloors:this.starredFloors,existingEventIndex:request.memo2Payload?.existingEventIndex??null,existingFacts:context.authoritativeRecords?.entityFactChanges??[]});
+            return memo2ToDraftBundle(parsedMemo2,{sourceMessages:child.sourceMessages,bridgeMessages:child.bridgeMessages,customModules:this.customModules,starredFloors:this.starredFloors,existingEventIndex:request.memo2Payload?.existingEventIndex??null,existingFacts:context.authoritativeRecords?.entityFactChanges??[],proseCleanEnabled:this.proseCleanEnabled});
           }
           return parseEvidence(answer,{allowRowRecovery:true,allowToolTransport:this.summaryArmor.antiTruncation,onMetadata:metadata=>emit('response',{...baseDetails,...metadata,elapsedMs:this.now()-started}),onNormalize:details=>details.skippedRecords?reportSkipped(details):emit('normalize',{...baseDetails,...details},details.duplicateEmptyModules?'warning':'success')});
         };
