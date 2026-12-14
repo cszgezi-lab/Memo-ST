@@ -96,16 +96,19 @@ async function writeAndCopy(host, bridge, blob, name, uri, state, timeoutMs) {
       // TT returns the destination URI only after its synchronous channel copy
       // finishes. A blank, mismatched or promise-like answer is not a receipt.
       if (typeof copied !== 'string' || copied.trim() !== uri) throw new Error('copy receipt missing');
-      check(); stage = 'export_target_verify';
-      // A URI alone does not prove that the selected document contains bytes.
-      // TT already exposes a ContentResolver read bridge for imports. Read only
-      // this selected URI back into this operation's cache and compare the data.
-      const verifyName = name === '_shiyi-target-readback.bin' ? '_shiyi-target-readback-2.bin' : '_shiyi-target-readback.bin';
-      const verifyPath = await pathApi.join(directory, verifyName); check();
-      if (verifyPath !== `${directory}/${verifyName}`) throw new Error('invalid verification path');
-      const readback = host.TauriTavernAndroidImportArchiveBridge.stageContentUriToFile(uri, verifyPath); check();
-      if (typeof readback !== 'string' || readback.trim() !== verifyPath) throw new Error('target readback receipt missing');
-      await verifyNativeExportFile({ invoke, filePath: verifyPath, blob, check }); check();
+      check();
+      // Optional target readback: only run when this TT build also exposes the
+      // import archive bridge. The staged file was already verified byte-for-byte
+      // before copyFileToContentUri confirmed the destination URI receipt.
+      if (typeof host?.TauriTavernAndroidImportArchiveBridge?.stageContentUriToFile === 'function') {
+        stage = 'export_target_verify';
+        const verifyName = name === '_shiyi-target-readback.bin' ? '_shiyi-target-readback-2.bin' : '_shiyi-target-readback.bin';
+        const verifyPath = await pathApi.join(directory, verifyName); check();
+        if (verifyPath !== `${directory}/${verifyName}`) throw new Error('invalid verification path');
+        const readback = host.TauriTavernAndroidImportArchiveBridge.stageContentUriToFile(uri, verifyPath); check();
+        if (typeof readback !== 'string' || readback.trim() !== verifyPath) throw new Error('target readback receipt missing');
+        await verifyNativeExportFile({ invoke, filePath: verifyPath, blob, check }); check();
+      }
       return { mode: 'android-document-picker', savedPath: '', uri, displayName: name,
         status: 'saved', saved: true, exportAttempt: 'picker', saveLocation: '你选择的保存位置' };
     } catch (error) {
@@ -132,11 +135,21 @@ async function writeAndCopy(host, bridge, blob, name, uri, state, timeoutMs) {
   } finally { clearTimeout(timer); }
 }
 
-export async function exportAndroidJson(blob, name, host, timeoutMs = 30000) {
+export function hasAndroidDocumentPicker(host) {
   const bridge = host?.[BRIDGE], pathApi = host?.__TAURI__?.path;
-  if (!bridge || typeof bridge.requestCreateDocumentPicker !== 'function' || typeof bridge.copyFileToContentUri !== 'function'
-      || typeof host?.TauriTavernAndroidImportArchiveBridge?.stageContentUriToFile !== 'function'
-      || typeof pathApi?.appCacheDir !== 'function' || typeof pathApi?.join !== 'function' || typeof host?.__TAURI__?.core?.invoke !== 'function') {
+  return Boolean(
+    bridge
+    && typeof bridge.requestCreateDocumentPicker === 'function'
+    && typeof bridge.copyFileToContentUri === 'function'
+    && typeof pathApi?.appCacheDir === 'function'
+    && typeof pathApi?.join === 'function'
+    && typeof host?.__TAURI__?.core?.invoke === 'function'
+  );
+}
+
+export async function exportAndroidJson(blob, name, host, timeoutMs = 30000) {
+  const bridge = host?.[BRIDGE];
+  if (!hasAndroidDocumentPicker(host)) {
     throw failure('export_picker_unavailable', 'export_picker_open', '当前 TT 未提供完整的系统保存接口；未回退到出错的 Downloads 直存。请使用“查看／复制文本”。');
   }
   if (active.has(host)) throw busyError();

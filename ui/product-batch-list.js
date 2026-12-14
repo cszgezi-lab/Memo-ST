@@ -20,6 +20,8 @@ export function plannedBatchPreview(rows=[],{startFloor=1,lastIndex=null,batchSi
 }
 export function paintPlannedBatchPreview(node,state,kind='memory'){
   if(!node)return;
+  // Persona 2.0 runs per character on interaction watermarks; there is no floor-batch forecast to show.
+  if(kind==='persona'){if(node.innerHTML)node.innerHTML='';delete node.dataset.forecastStamp;return;}
   const persona=state.dynamicPersona??{},settings=state.settings??{},isPersona=kind==='persona';
   const formal=isPersona?persona.batches??[]:state.batches??[];
   const candidate=isPersona&&['running','paused','failed'].includes(persona.manualPlan?.status)?persona.manualPlan.items??[]:[];

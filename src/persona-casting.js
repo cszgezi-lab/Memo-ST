@@ -1,12 +1,15 @@
 import {foldName} from './persona-identity.js';
 
 export const PERSONA_GENDERS=Object.freeze({unknown:'性别未注明',female:'女',male:'男',nonbinary:'非二元',other:'其他'});
-export const PERSONA_ROLES=Object.freeze({unknown:'定位未注明',lead:'主角',core:'重要配角',support:'配角',guest:'客串'});
+export const PERSONA_ROLES=Object.freeze({unknown:'自动分析定位',lead:'主角',core:'主要角色',support:'配角',guest:'客串',mob:'龙套'});
+export const PERSONA_ROLE_WEIGHTS=Object.freeze({lead:5,core:4,support:3,unknown:2,guest:2,mob:1});
+// Keep byte-exact with v1..v16 saved dynamic-persona request fingerprints.
 export const PERSONA_CASTING_RULE='可选casting={gender:unknown/female/male/nonbinary/other,role:unknown/lead/core/support/guest,playerControlled:boolean,evidence:{floor,quote}}。只依据原文明确性别、剧情定位或玩家归属，不凭姓名、代词、职业或恋爱对象猜性别/主角；quote须逐字含正式姓名。缺依据不输出。此限制同样适用于text/updates/noteUpdates，不能元数据留unknown却在正文猜写男性/女性、年龄或玩家身份；未知不必填占位。previous.casting.manual中的人工指定不能覆盖。';
 export function personaCasting(value={}){
-  return {gender:Object.hasOwn(PERSONA_GENDERS,value.gender)?value.gender:'unknown',role:Object.hasOwn(PERSONA_ROLES,value.role)?value.role:'unknown',playerControlled:value.playerControlled===true,manual:{...value.manual}};
+  return {gender:Object.hasOwn(PERSONA_GENDERS,value?.gender)?value.gender:'unknown',role:Object.hasOwn(PERSONA_ROLES,value?.role)?value.role:'unknown',playerControlled:value?.playerControlled===true,manual:{...(value?.manual??{})}};
 }
-export function personaAttentionWeight(value){const c=personaCasting(value);return c.playerControlled?1:({lead:4,core:3,support:2,unknown:2,guest:1}[c.role]);}
+export function personaAttentionWeight(value){const c=personaCasting(value);return c.playerControlled?1:({lead:4,core:3,support:2,unknown:2,guest:1,mob:1}[c.role]??2);}
+export function characterMemoryWeight(value){const c=personaCasting(value);return (c.playerControlled||c.role==='lead')?5:(PERSONA_ROLE_WEIGHTS[c.role]??2);}
 // Allocate supplemental memory rows, not story truth. Every represented person
 // receives one before weighted extra slots; raw source and baseline are intact.
 // Row text is length-capped so a single verbose journal row cannot dominate
@@ -30,8 +33,22 @@ export function weightedPersonaMaterials(rows,profiles,limit=24){
 }
 export function editPersonaCasting(prior,patch){
   const next=personaCasting(prior);
+  if(patch?.resetManualRole===true){
+    delete next.manual.role;
+    next.role=Object.hasOwn(PERSONA_ROLES,patch.autoRole)?patch.autoRole:'unknown';
+  }
   for(const key of ['gender','role','playerControlled'])if(Object.hasOwn(patch??{},key)){
     if(key==='gender'&&!Object.hasOwn(PERSONA_GENDERS,patch[key])||key==='role'&&!Object.hasOwn(PERSONA_ROLES,patch[key])||key==='playerControlled'&&typeof patch[key]!=='boolean')throw new Error('角色性别或定位不正确');
+    if(key==='role'&&patch.role==='unknown'){
+      delete next.manual.role;
+      next.role=Object.hasOwn(PERSONA_ROLES,patch.autoRole)&&patch.autoRole!=='unknown'?patch.autoRole:'unknown';
+      continue;
+    }
+    if(key==='gender'&&patch.gender==='unknown'){
+      delete next.manual.gender;
+      next.gender='unknown';
+      continue;
+    }
     next[key]=patch[key];next.manual[key]=true;
   }
   return next;
@@ -70,8 +87,8 @@ export function inferPersonaCasting(prior,spans=[],proposal,messages=[],name='')
     for(const key of ['gender','role','playerControlled'])if(!next.manual[key]){
       if(key==='gender'&&next.gender==='unknown'&&namedGender(evidence.quote)===proposal[key])next[key]=proposal[key];
       if(key==='role'){
-        const v=namedValue(evidence.quote,'女主角|男主角|主角|重要配角|配角|客串');
-        const supported=v?(/主角$/.test(v)?'lead':v==='重要配角'?'core':v==='配角'?'support':'guest'):null;
+        const v=namedValue(evidence.quote,'女主角|男主角|主角|主要角色|重要配角|配角|客串|龙套');
+        const supported=v?(/主角$/.test(v)?'lead':(v==='重要配角'||v==='主要角色')?'core':v==='配角'?'support':v==='龙套'?'mob':'guest'):null;
         if(supported&&supported===proposal[key])next[key]=proposal[key];
       }
       if(key==='playerControlled'&&proposal[key]===true&&/玩家|用户|用戶|player|\{\{user\}\}/i.test(evidence.quote))next[key]=true;
@@ -79,4 +96,14 @@ export function inferPersonaCasting(prior,spans=[],proposal,messages=[],name='')
   }
   return next;
 }
-export function personaCastingLabel(value){const c=personaCasting(value);return [c.role==='lead'&&['male','female'].includes(c.gender)?`${PERSONA_GENDERS[c.gender]}主角`:`${PERSONA_GENDERS[c.gender]} · ${PERSONA_ROLES[c.role]}`,c.playerControlled?'玩家扮演':''].filter(Boolean).join(' · ');}
+export function personaCastingLabel(value,{showWeight=false}={}){
+  const c=personaCasting(value);
+  const weight=characterMemoryWeight(c);
+  let base='';
+  if(c.role==='lead'&&['male','female'].includes(c.gender))base=`${PERSONA_GENDERS[c.gender]}主角`;
+  else if(c.gender!=='unknown'&&c.role!=='unknown')base=`${PERSONA_GENDERS[c.gender]} · ${PERSONA_ROLES[c.role]}`;
+  else if(c.role!=='unknown')base=PERSONA_ROLES[c.role];
+  else if(c.gender!=='unknown')base=`${PERSONA_GENDERS[c.gender]} · ${PERSONA_ROLES.unknown}`;
+  else base=PERSONA_ROLES.unknown;
+  return [base,showWeight&&c.role!=='unknown'?`权重${weight}`:'',c.playerControlled?'玩家扮演':'',c.manual?.role?'手动锁定':''].filter(Boolean).join(' · ');
+}

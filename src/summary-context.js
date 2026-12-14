@@ -22,9 +22,9 @@ export function summaryRecord(record) {
 
 export function summarySources(messages = []) {
   const timeline=sourceTimeline(messages.map(m=>({...m,sourceId:m.id})),messages.map(m=>({...m,sourceId:m.id})));
-  return messages.map(({id,index,text,fragmentId,role,name,isUser}) => {
+  return messages.map(({id,index,text,fragmentId,role,name,speaker,isUser}) => {
     const scene=timeline.find(s=>s.sourceId===id&&s.fragmentId===fragmentId);
-    return {id,index,text,...(fragmentId ? {fragmentId} : {}),role,name,isUser,...(scene?{sceneTime:scene.stamp}:{})};
+    return {id,index,text,...(fragmentId ? {fragmentId} : {}),role,name:name??speaker,...(speaker?{speaker}:{}),isUser,...(scene?{sceneTime:scene.stamp}:{})};
   });
 }
 

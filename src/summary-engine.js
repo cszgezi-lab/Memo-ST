@@ -31,6 +31,9 @@ import {recoverModuleJsonRows} from './summary-json-recovery.js';
 import {discardInvalidDetailRows,discardInvalidFloorEventLinks,withSummaryRowIsolation,admitFloorSourceRows} from './summary-row-isolation.js';
 import {summaryKnowledgeSources,SUMMARY_KNOWLEDGE_EVIDENCE_RULE} from './summary-knowledge-evidence.js';
 import {NARRATIVE_READING_RULE,narrativeCounters,assertNarrativeReadingContent,isNarrativeRegexConfig} from './narrative-reading.js';
+import { parseMemo2Yaml } from './memo2-yaml.js';
+import { memo2ToDraftBundle } from './memo2-schema.js';
+import { MEMO2_SUMMARY_SYSTEM_PROMPT, extractCleanNarrativeText, buildSummaryStateSnapshot, buildExistingEventIndex, formatMemo2BatchSourceMessages } from './memo2-summary.js';
 
 function responseStatus(response) {
   return Number(response?.status ?? response?.statusCode ?? 200);
@@ -139,8 +142,6 @@ function modelEnvelope(request) {
   if (request.kind==='ShiyiSummaryRequest' && !request.summaryStage && value.extractionContext?.outputContract) {
     value.extractionContext = { ...value.extractionContext, outputContract: applySummaryPreset(moduleSummaryContract(value.extractionContext.outputContract),preset) };
     value.extractionContext.outputContract.knowledgeEvidenceTransport=SUMMARY_KNOWLEDGE_EVIDENCE_RULE;
-    value.extractionContext.outputContract.partialKnowledgeExample='部分获知示例（不是剧情）：人物只看到桌上已有成品菜，没看见烹饪。应有known“桌上已有成品菜”，access“只见成品，未见烹饪、配料和制作者”；若原文明说不知道制作者，可另有explicitly_unaware。不能只写不知道谁做菜，而遗漏此人确实看到的成品。把这个原则用于本批实际原文，不复制示例事实。';
-    value.extractionContext.outputContract.knowledgeCueRules='段号p1不是宿主fragmentId，不填入sourceRefs或summaryView.fragmentId；它仅填在acquisitionEvidence的part字段。knowledgeCues只标出原文中可能含获知/明确未知/感知限制的段号，不是判断或完整清单。按原文顺序检查：谁获得了哪项具体信息、哪些内容仍未获知，后来是否出现新的告知或亲见。对只获得部分信息的人，保留已获得的具体部分及access中的限制，不能只写其不知情而抹掉实际获知。明确不知情到后来获知分别记录各自时间/来源，不覆盖历史；没提及者不推定状态。不要因关键词给所有在场者补知情，也不要为减少校对省略有效记录。';
     value.sourceMessages=summaryKnowledgeSources(value.sourceMessages,request.extractionContext?.rules?.narrativeExtraction);
     value.bridgeMessages=summaryKnowledgeSources(value.bridgeMessages,request.extractionContext?.rules?.narrativeExtraction);
     if(request.extractionContext?.rules?.narrativeExtraction||value.sourceMessages?.some(m=>m._reading))value.extractionContext.outputContract.readingRule=NARRATIVE_READING_RULE;
@@ -184,28 +185,20 @@ const FORMAT_RECOVERY_RULE='上次完整返回的正文未形成有效的总结 
 // Numeric-only accounting of the actual dispatch payload. Section sizes are
 // characters inside message content, not tokens. HTTP escaping is separate;
 // neither source text nor preset words are retained by the diagnostic.
-function summarySizeDetails(payload,serialized){
+function summarySizeDetails(payload){
   if(!payload?.messages?.every(m=>typeof m.content==='string'))return {};
-  const messageContentChars=payload.messages.reduce((n,m)=>n+m.content.length,0);
-  const toolSchemaChars=payload.tools?JSON.stringify(payload.tools).length:0;
-  const result={messageContentChars,toolSchemaChars,transportOverheadChars:serialized.length-messageContentChars-toolSchemaChars};
   const user=payload.messages.find(m=>m.role==='user');let envelope;
-  try{envelope=JSON.parse(user?.content);}catch{return result;}
-  if(!Array.isArray(envelope?.sourceMessages))return result;
-  const chars=value=>JSON.stringify(value).length;
+  try{envelope=JSON.parse(user?.content);}catch{return {};}
+  if(!Array.isArray(envelope?.sourceMessages))return {};
   const armorInputChars=payload._armorInputChars??0;
-  const baseSystemChars=payload.messages.filter(m=>m.role==='system').reduce((n,m)=>n+m.content.length,0)-(payload._armorSystemChars??armorInputChars);
-  Object.assign(result,{sentSourceTextChars:envelope.sourceMessages.reduce((n,m)=>n+(typeof m.text==='string'?m.text.length:0),0),
-    sourceSectionChars:chars(envelope.sourceMessages),bridgeSectionChars:chars(envelope.bridgeMessages??[]),
-    historySectionChars:chars(envelope.relevantRecords??{}),schemaSectionChars:chars(envelope.extractionContext?.outputContract??envelope.outputContract??{}),
-    baseSystemChars,armorInputChars});
-  result.otherPromptChars=messageContentChars-result.sourceSectionChars-result.bridgeSectionChars-result.historySectionChars-result.schemaSectionChars-baseSystemChars-armorInputChars;
-  // Unknown repair envelopes can omit sections; never publish misleading sums.
-  if(result.otherPromptChars<0)return {messageContentChars,toolSchemaChars,transportOverheadChars:result.transportOverheadChars};
-  return result;
+  return {
+    sentSourceTextChars:envelope.sourceMessages.reduce((n,m)=>n+(typeof m.text==='string'?m.text.length:0),0),
+    schemaSectionChars:JSON.stringify(envelope.extractionContext?.outputContract??envelope.outputContract??{}).length,
+    ...(armorInputChars?{armorInputChars}:{}),
+  };
 }
 
-function modelInvoker(model,{armor=null,preferBuffered=false,preferStreaming=false}={}) {
+function modelInvoker(model,{armor=null,preferBuffered=false,preferStreaming=false,memo2Enabled=false}={}) {
   if (typeof model === 'function') return model;
   if (typeof model?.summarize === 'function') return model.summarize.bind(model);
   if (typeof model?.generate === 'function') return model.generate.bind(model);
@@ -215,7 +208,31 @@ function modelInvoker(model,{armor=null,preferBuffered=false,preferStreaming=fal
     // serialized payload before invoking an adapter.  The adapter receives no
     // second, independently estimated request.
     invoke.providerPayload = (request) => {
+      if(memo2Enabled && request.kind==='ShiyiSummaryRequest' && !request.summaryStage && request.memo2Payload){
+        let payload={
+          model: model.profile?.model,
+          ...summaryReasoningOptions(model.profile),
+          ...(preferStreaming?{stream:true}:preferBuffered?{stream:false}:summaryTransportOptions(model.profile)),
+          ...(Number.isSafeInteger(request?.effectiveMaxTokens) && request.effectiveMaxTokens > 0
+            ? { max_tokens: request.effectiveMaxTokens }
+            : model.profile?.maxTokens > 0 ? { max_tokens: model.profile.maxTokens } : {}),
+          messages: [
+            { role: 'system', content: request.memo2Payload.system },
+            { role: 'user', content: request.memo2Payload.user },
+          ],
+        };
+        const unarmoredChars=payload.messages.reduce((n,m)=>n+m.content.length,0);
+        const unarmoredSystemChars=payload.messages.filter(m=>m.role==='system').reduce((n,m)=>n+m.content.length,0);
+        payload=applySummaryArmor(payload,armor,{task:'summary',format:'yaml'});
+        Object.defineProperty(payload,'_armorInputChars',{value:payload.messages.reduce((n,m)=>n+m.content.length,0)-unarmoredChars});
+        Object.defineProperty(payload,'_armorSystemChars',{value:payload.messages.filter(m=>m.role==='system').reduce((n,m)=>n+m.content.length,0)-unarmoredSystemChars});
+        Object.defineProperty(payload,'_outputContract',{value:{format:'memo2-yaml-v2'}});
+        Object.defineProperty(payload,'_sourceInputUnits',{value:estimateUnits(request.memo2Payload.sourceText ?? '')});
+        return payload;
+      }
       const envelope=modelEnvelope(request);
+      const baseSystem=request.kind==='ShiyiSummaryRequest'&&!request.summaryStage ? (summaryPresetFromRules(request.extractionContext?.rules)?`${PRESET_TRANSPORT_GUARD}\n${summaryPresetFromRules(request.extractionContext.rules).instructions}`:moduleSummaryInstructions) : request.instructions;
+      const systemContent=(request.kind==='ShiyiSummaryRequest'&&!request.summaryStage?compactSummarySystem(baseSystem,PRESET_TRANSPORT_GUARD):baseSystem)+(request.formatRecovery===true?'\n\n'+FORMAT_RECOVERY_RULE:'');
       let payload={
       model: model.profile?.model,
       ...summaryReasoningOptions(model.profile),
@@ -224,11 +241,10 @@ function modelInvoker(model,{armor=null,preferBuffered=false,preferStreaming=fal
         ? { max_tokens: request.effectiveMaxTokens }
         : model.profile?.maxTokens > 0 ? { max_tokens: model.profile.maxTokens } : {}),
       messages: [
-        { role: 'system', content: (request.kind==='ShiyiSummaryRequest'&&!request.summaryStage ? (summaryPresetFromRules(request.extractionContext?.rules)?`${PRESET_TRANSPORT_GUARD}\n${summaryPresetFromRules(request.extractionContext.rules).instructions}`:moduleSummaryInstructions) : request.instructions)+(request.formatRecovery===true?'\n\n'+FORMAT_RECOVERY_RULE:'') },
+        { role: 'system', content: systemContent },
         { role: 'user', content: JSON.stringify(envelope) },
       ],
       };
-      if(request.kind==='ShiyiSummaryRequest'&&!request.summaryStage)payload.messages[0].content=compactSummarySystem(payload.messages[0].content,PRESET_TRANSPORT_GUARD);
       const unarmoredChars=payload.messages.reduce((n,m)=>n+m.content.length,0);
       const unarmoredSystemChars=payload.messages.filter(m=>m.role==='system').reduce((n,m)=>n+m.content.length,0);
       payload=applySummaryArmor(payload,armor);
@@ -441,9 +457,16 @@ function compactRecoveryContext(request, targetUnits, providerPayload) {
 
 /** P1 one-request-per-segment orchestration with atomic bundle commits. */
 export class SummaryEngine {
-  constructor({ model, supplementModel=null, staged=false, verified=false, isolateIds=false, packRequests=false, repository, maxInputUnits = 12000, maxSourceUnits = null, requestSafetyUnits = null, outputReserveUnits = null, maxRelevantRecords = 64, requireFloorSummaries = false, stageCrossBatchMerges = false, recoveryEnabled=false, summaryArmor=null, preferBuffered=false, preferStreaming=false, now = () => Date.now() } = {}) {
+  constructor({ model, supplementModel=null, staged=false, verified=false, memo2Enabled=false, autoStripRpgBlocks=true, customModules=[], starredFloors=[], dictionary=null, castingOverrides={}, excludedTags='', isolateIds=false, packRequests=false, repository, maxInputUnits = 12000, maxSourceUnits = null, requestSafetyUnits = null, outputReserveUnits = null, maxRelevantRecords = 64, requireFloorSummaries = false, stageCrossBatchMerges = false, recoveryEnabled=false, summaryArmor=null, preferBuffered=false, preferStreaming=false, now = () => Date.now() } = {}) {
     this.summaryArmor=normalizeSummaryArmor(summaryArmor);
-    this.model = modelInvoker(model,{armor:this.summaryArmor,preferBuffered,preferStreaming});
+    this.memo2Enabled = Boolean(memo2Enabled) && !staged && !verified;
+    this.autoStripRpgBlocks = autoStripRpgBlocks !== false;
+    this.customModules = Array.isArray(customModules) ? customModules : [];
+    this.starredFloors = Array.isArray(starredFloors) ? starredFloors : [];
+    this.dictionary = dictionary ?? null;
+    this.castingOverrides = castingOverrides && typeof castingOverrides === 'object' ? castingOverrides : {};
+    this.excludedTags = String(excludedTags ?? '').split(/[,，\s]+/).map(s=>s.trim()).filter(Boolean);
+    this.model = modelInvoker(model,{armor:this.summaryArmor,preferBuffered,preferStreaming,memo2Enabled:this.memo2Enabled});
     this.supplementModel = supplementModel ? modelInvoker(supplementModel,{armor:this.summaryArmor,preferBuffered,preferStreaming}) : this.model;
     this.parseResponseEvidence=(raw,options)=>parseWithResponseEvidence(raw,{...options,secrets:[model?.profile?.apiKey,supplementModel?.profile?.apiKey]});
     this.verified = verified;
@@ -490,9 +513,26 @@ export class SummaryEngine {
     const wireFocusSpec = serializableFocusSpec(child.focusSpec);
     const effectiveRules = child.rules ?? child.focusSpec?.rules ?? child.focusSpec?.focusRules ?? null;
     const writingPreset=summaryPresetFromRules(effectiveRules);
+    const readingConfig = effectiveRules?.narrativeExtraction ?? '';
     const outputContract = clone(SUMMARY_OUTPUT_CONTRACT);
-    const sourceUnits = estimateUnits(JSON.stringify(summarySources(child.sourceMessages)));
-    const bridgeUnits = estimateUnits(JSON.stringify(summarySources(bridgeMessages)));
+    const wireSourceMessages = summarySources(child.sourceMessages);
+    const wireBridgeMessages = summarySources(bridgeMessages);
+    let visibleSources = readingConfig && !this.memo2Enabled ? summaryKnowledgeSources(wireSourceMessages, readingConfig) : wireSourceMessages;
+    let visibleBridge = readingConfig && !this.memo2Enabled ? summaryKnowledgeSources(wireBridgeMessages, readingConfig) : wireBridgeMessages;
+    if (this.memo2Enabled) {
+      const cleanMsg = m => ({
+        ...m,
+        text: extractCleanNarrativeText(m, {
+          narrativeExtraction: readingConfig,
+          autoStripRpgBlocks: this.autoStripRpgBlocks,
+          excludedTags: this.excludedTags,
+        }),
+      });
+      visibleSources = visibleSources.map(cleanMsg);
+      visibleBridge = visibleBridge.map(cleanMsg);
+    }
+    const sourceUnits = estimateUnits(JSON.stringify(visibleSources));
+    const bridgeUnits = estimateUnits(JSON.stringify(visibleBridge));
     const focusRules = { focusSpec: wireFocusSpec, focus: focusForChild.focus, rules: effectiveRules, configVersion: child.configVersion, rulesVersion: child.rulesVersion };
     const focusRulesUnits = estimateUnits(JSON.stringify(writingPreset?{...focusRules,rules:effectiveRules.recordingRules}:focusRules));
     const schemaUnits = writingPreset?estimateUnits(JSON.stringify(applySummaryPreset(moduleSummaryContract(outputContract),writingPreset))+writingPreset.instructions):estimateUnits(JSON.stringify(outputContract));
@@ -507,8 +547,8 @@ export class SummaryEngine {
     const configuredLimit = Math.min(declaredLimit, this.requestSafetyUnits ?? declaredLimit);
     const contentQuota = Math.max(0, configuredLimit - sourceUnits - bridgeUnits - focusRulesUnits - schemaUnits - 1500);
     const context = relevantRecords
-      ? await this._existingContext(child.scope, { sourceMessages: child.sourceMessages, bridgeMessages, budgetUnits: contentQuota, currentOnly, relevantRecords, authoritativeRecords, signal })
-      : await this._existingContext(child.scope, { sourceMessages: child.sourceMessages, bridgeMessages, budgetUnits: contentQuota, currentOnly, authoritativeRecords, signal });
+      ? await this._existingContext(child.scope, { sourceMessages: visibleSources, bridgeMessages: visibleBridge, budgetUnits: contentQuota, currentOnly, relevantRecords, authoritativeRecords, signal })
+      : await this._existingContext(child.scope, { sourceMessages: visibleSources, bridgeMessages: visibleBridge, budgetUnits: contentQuota, currentOnly, authoritativeRecords, signal });
     const committedRevision = typeof this.repository.getCommittedRevision === 'function' ? await this.repository.getCommittedRevision(child.scope) : child.expectedRevision;
     const budget = {
       limitUnits: configuredLimit,
@@ -563,7 +603,39 @@ export class SummaryEngine {
     };
     const request = {
       kind: 'ShiyiSummaryRequest',
-      instructions: writingPreset?`${PRESET_TRANSPORT_GUARD}\n${writingPreset.instructions}\n写作规则采用 rules.summaryPreset.rules；适配器输出结构仍须遵守本次 outputContract。`:makeInstructions(focusForChild, effectiveRules),
+      instructions: this.memo2Enabled
+        ? (writingPreset?.memo2Instructions || MEMO2_SUMMARY_SYSTEM_PROMPT)
+        : (writingPreset?`${PRESET_TRANSPORT_GUARD}\n${writingPreset.instructions}\n写作规则采用 rules.summaryPreset.rules；适配器输出结构仍须遵守本次 outputContract。`:makeInstructions(focusForChild, effectiveRules)),
+      ...(this.memo2Enabled ? {
+        memo2Payload: (() => {
+          const batchFloors = visibleSources.map(m => m?.index).filter(Number.isInteger);
+          const minBatchFloor = batchFloors.length ? Math.min(...batchFloors) : Infinity;
+          const existingEventIndex = currentOnly
+            ? { items: [], byCode: new Map(), byTitle: new Map() }
+            : buildExistingEventIndex(context.authoritativeRecords ?? {}, visibleSources, this.dictionary, { maxFloorExclusive: minBatchFloor, limit: 20 });
+          const stateSnapshot = currentOnly
+            ? '本次为独立本批正文整理，不附带旧状态快照。'
+            : buildSummaryStateSnapshot(context.authoritativeRecords ?? {}, visibleSources, this.customModules, this.dictionary, { starredFloors: this.starredFloors, existingEventIndex, castingOverrides: this.castingOverrides });
+          const customRuleText = typeof effectiveRules === 'string'
+            ? effectiveRules
+            : (typeof effectiveRules?.recordingRules === 'string' ? effectiveRules.recordingRules : '');
+          const { sourceText, starGuidance, starSalienceBlock } = formatMemo2BatchSourceMessages(visibleSources, this.starredFloors);
+          const system = [
+            writingPreset?.memo2Instructions || MEMO2_SUMMARY_SYSTEM_PROMPT,
+            focusForChild.focus ? `本批关注侧重点：${focusForChild.focus}` : '',
+            customRuleText && !customRuleText.startsWith('保存有来源的事实和细节') ? `补充记录偏好：${customRuleText}` : '',
+          ].filter(Boolean).join('\n\n');
+          const user = [
+            '## 既有事件与状态快照（请先对照已有事件，延续剧情走「事件更新」覆盖演进，新事件走「新增事件」）',
+            stateSnapshot,
+            '## 本批待整理剧情正文',
+            sourceText,
+            ...(starGuidance ? ['## 重点关注提示', starGuidance] : []),
+            ...(starSalienceBlock ? ['## 重点关注楼层（请优先精读并保留关键细节与原话）', starSalienceBlock] : []),
+          ].join('\n\n');
+          return { system, user, sourceText, existingEventIndex };
+        })(),
+      } : {}),
       scope: clone(child.scope),
       operationId: child.operationId,
       parentOperationId: batch.operationId,
@@ -596,7 +668,12 @@ export class SummaryEngine {
     // accounting or a claim about tokenizer behavior.
     // Optional previous memories must fit after the complete prompt,
     // not consume the room reserved for schema and source evidence.
-    const wireUnits=()=>estimateModelInputUnits(typeof this.model.providerPayload==='function'?this.model.providerPayload(request):request);
+    let lastMeasuredPayload = null, lastMeasuredUnits = 0;
+    const wireUnits = () => {
+      lastMeasuredPayload = typeof this.model.providerPayload === 'function' ? this.model.providerPayload(request) : null;
+      lastMeasuredUnits = estimateModelInputUnits(lastMeasuredPayload ?? request);
+      return lastMeasuredUnits;
+    };
     while(wireUnits()>configuredLimit){
       const entries=Object.entries(request.relevantRecords).filter(([,rows])=>Array.isArray(rows)&&rows.length);
       if(!entries.length)break;
@@ -617,8 +694,7 @@ export class SummaryEngine {
     }
     if (typeof this.model.providerPayload === 'function') {
       budget.measurement = 'model_visible_prompt_estimate_units';
-      const providerPayload = this.model.providerPayload(request);
-      const providerPayloadUnits = estimateModelInputUnits(providerPayload);
+      const providerPayloadUnits = lastMeasuredPayload ? lastMeasuredUnits : estimateModelInputUnits(this.model.providerPayload(request));
       // Keep the diagnostic local-only. It must not become an enumerable
       // field in the measured/final provider payload.
       defineModelAlias(budget, 'providerPayloadUnits', providerPayloadUnits);
@@ -806,10 +882,11 @@ export class SummaryEngine {
           providerPayload=model.providerPayload?.(request)??null;units=estimateModelInputUnits(providerPayload??request);
         }
         if(units>requestLimit)throw new ShiyiError('本次模型输入超过设置的输入预算；已返回结果保留，尚未发送该请求','INPUT_BUDGET_EXCEEDED',{...baseDetails,reason:'input_budget_exceeded',stage:'prepare',inputLimit:requestLimit,inputUnits:units});
-        const wireContract=providerPayload?._outputContract??request.extractionContext?.outputContract;
         if(providerPayload?._readingReport)emit('reading',providerPayload._readingReport,providerPayload._readingReport.readingFallbacks?'warning':'info');
         const serializedProvider=providerPayload?JSON.stringify(providerPayload):null;
-        emit('request',{...baseDetails,...(serializedProvider===null?{}:{requestChars:serializedProvider.length,requestBytes:new TextEncoder().encode(serializedProvider).length,...summarySizeDetails(providerPayload,serializedProvider)}),summaryStage:request.summaryStage,modelRole:request.summaryRole??'summary',streaming:providerPayload?.stream===true,sourceInputUnits:providerPayload?._sourceInputUnits??estimateUnits(JSON.stringify(request.sourceMessages??[])),historyInputUnits:estimateUnits(JSON.stringify(request.relevantRecords??{})),schemaInputUnits:estimateUnits(JSON.stringify(wireContract??request.outputContract??{})),bridgeInputUnits:estimateUnits(JSON.stringify(request.bridgeMessages??[])),inputUnits:units,maxTokens:providerPayload?.max_tokens??0,recoveryCalls});
+        const readingReport=providerPayload?._readingReport;
+        const compactReading=readingReport?{readingOriginalChars:readingReport.readingOriginalChars,readingOutputChars:readingReport.readingOutputChars,...(readingReport.readingFilteredChars?{readingFilteredChars:readingReport.readingFilteredChars}:{}),...(readingReport.readingFallbacks?{readingFallbacks:readingReport.readingFallbacks}:{})}:{};
+        emit('request',{...baseDetails,...compactReading,...(serializedProvider===null?{}:{requestChars:serializedProvider.length,...summarySizeDetails(providerPayload)}),summaryStage:request.summaryStage,modelRole:request.summaryRole??'summary',streaming:providerPayload?.stream===true,inputUnits:units,maxTokens:providerPayload?.max_tokens??0,...(recoveryCalls?{recoveryCalls}:{})});
         const started=this.now();state.requests++;childCalls++;
         try{
           try{return await model(request,{signal,requestId:baseDetails.requestId,purpose,bypassForeground:true,...(parallel??{})});}
@@ -973,7 +1050,37 @@ export class SummaryEngine {
         }
         throwIfAborted(signal);
         phase='response';
-        const parseResponse=answer=>parseEvidence(answer,{allowRowRecovery:true,allowToolTransport:this.summaryArmor.antiTruncation,onMetadata:metadata=>emit('response',{...baseDetails,...metadata,elapsedMs:this.now()-started}),onNormalize:details=>details.skippedRecords?reportSkipped(details):emit('normalize',{...baseDetails,...details},details.duplicateEmptyModules?'warning':'success')});
+        const parseResponse=async answer=>{
+          if(this.memo2Enabled){
+            let text='';
+            const toolDirect = (answer && typeof answer === 'object' && answer.choices)
+              ? summaryToolContent(answer, { enabled: this.summaryArmor.antiTruncation })
+              : null;
+            if(typeof toolDirect === 'string') text = toolDirect;
+            else if(typeof answer==='string')text=answer;
+            else if(typeof answer?.body==='string')text=answer.body;
+            else if(answer?.choices?.[0]?.message?.content)text=String(answer.choices[0].message.content);
+            else if(answer?.candidates?.[0]?.content?.parts)text=answer.candidates[0].content.parts.map(p=>p?.text??'').join('');
+            else if(typeof answer?.text==='function')text=await answer.text();
+            else if(answer && typeof answer==='object'){
+              if(Array.isArray(answer.events) && (Array.isArray(answer.summaryView) || answer.coverage))return answer;
+              text=JSON.stringify(answer);
+            }
+            const trimmed=text.trim();
+            if(trimmed.startsWith('{')){
+              try{
+                const env=JSON.parse(trimmed);
+                const unwrapped = summaryToolContent(env, { enabled: this.summaryArmor.antiTruncation });
+                if(typeof unwrapped==='string')text=unwrapped;
+                else if(typeof env?.choices?.[0]?.message?.content==='string')text=env.choices[0].message.content;
+                else if(Array.isArray(env?.candidates?.[0]?.content?.parts))text=env.candidates[0].content.parts.map(p=>p?.text??'').join('');
+              }catch{/* not JSON envelope */}
+            }
+            const parsedMemo2=parseMemo2Yaml(text);
+            return memo2ToDraftBundle(parsedMemo2,{sourceMessages:child.sourceMessages,bridgeMessages:child.bridgeMessages,customModules:this.customModules,starredFloors:this.starredFloors,existingEventIndex:request.memo2Payload?.existingEventIndex??null,existingFacts:context.authoritativeRecords?.entityFactChanges??[]});
+          }
+          return parseEvidence(answer,{allowRowRecovery:true,allowToolTransport:this.summaryArmor.antiTruncation,onMetadata:metadata=>emit('response',{...baseDetails,...metadata,elapsedMs:this.now()-started}),onNormalize:details=>details.skippedRecords?reportSkipped(details):emit('normalize',{...baseDetails,...details},details.duplicateEmptyModules?'warning':'success')});
+        };
         let parsed=await parseResponse(raw);
         if(prior?.manualRetryRequired||cachedInvalidTool){
           const patch={manualRetryRequired:false};this.repository.retainPrivateResponse?.(child.scope,child.operationId,patch);
@@ -1082,7 +1189,7 @@ export class SummaryEngine {
           sourceFloorIndices: [...child.sourceMessages,...child.bridgeMessages].map(m=>({sourceId:m.id,fragmentId:m.fragmentId,index:m.index})),
           sourceTexts: [...child.sourceMessages,...child.bridgeMessages].map(m=>({sourceId:m.id,fragmentId:m.fragmentId,text:m.text})),
           readingConfig:child.rules?.narrativeExtraction,
-          requireKnowledgeEvidence:typeof this.model.providerPayload==='function'&&!this.staged&&!this.verified,
+          requireKnowledgeEvidence:typeof this.model.providerPayload==='function'&&!this.staged&&!this.verified&&!this.memo2Enabled,
           sourceRevision: child.sourceRevision,
           configVersion: child.configVersion,
           rulesVersion: child.rulesVersion,
@@ -1105,7 +1212,7 @@ export class SummaryEngine {
           }
           state.partialSummary={savedFloors:present.map(m=>m.index),missingFloors:missing.map(m=>m.index),invalidRows:admitted.skippedFloors};
           emit('records_skipped',{...baseDetails,skippedRecords:0,skippedFloors:admitted.skippedFloors,expected:child.sourceMessages.length,covered:present.length},'warning');
-        }else if(this.requireFloorSummaries){
+        }else if(this.requireFloorSummaries && !this.memo2Enabled){
           phase='floors';
           let details,repairedNow=false;
           try{details=requireIndependentFloorSummaries(bundle,child.sourceMessages);}

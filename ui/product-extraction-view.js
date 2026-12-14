@@ -1,24 +1,58 @@
 import {esc,field} from '../src/product-settings-ui.js';
-import {normalizeNarrativeConfig,getNarrativeConfig,defaultNarrativeRegexConfig} from '../src/narrative-extraction.js';
+import {normalizeNarrativeConfig,getNarrativeConfig,defaultNarrativeRegexConfig,parseXmlTagNames,buildXmlTagRegex,extractXmlRuleTags} from '../src/narrative-extraction.js';
 import {failureText} from '../src/product-feedback.js';
 import {validateNarrativeConfigEdit} from '../src/product-settings.js';
 
 export const NARRATIVE_REGEX_EXAMPLES=Object.freeze({
   includeRegex:'/<content\\b[^>]*>([\\s\\S]*?)<\\/content\\s*>/gi',
-  excludeRegex:'/<xml\\b[^>]*>[\\s\\S]*?<\\/xml\\s*>/gi',
+  excludeRegex:'/<(thinking|status_bar|details)\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>/gi',
 });
+
+export const NARRATIVE_REGEX_QUICK_PRESETS=Object.freeze([
+  Object.freeze({
+    id:'common-exclude',
+    label:'排除常见思维链/状态栏',
+    kind:'exclude',
+    tags:Object.freeze([
+      'thinking','think','director_cot','rationality_review','draft','Analysis',
+      'UpdateVariable','status_current_variable','system_dice_pool','check_report',
+      'status_bar','mainline_status','pending_threads','action_choices','details',
+    ]),
+  }),
+  Object.freeze({
+    id:'foreign-lang-exclude',
+    label:'排除多语种标签',
+    kind:'exclude',
+    tags:Object.freeze(['ja','en','de','fr','ru','es','ko']),
+  }),
+  Object.freeze({
+    id:'content-include',
+    label:'仅提取 <content> 正文',
+    kind:'include',
+    tags:Object.freeze(['content']),
+  }),
+]);
 
 export function extractionHTML({embedded=false}={}){
   return `<section data-view="extraction" hidden>
 ${embedded?'':'<header class="memo-section-heading"><h3>标签管理</h3></header>'}
-<p class="memo-help">总结选中楼层时，用正则提取或排除正文；聊天原文与已有档案保留。</p>
+<p class="memo-help">总结选中楼层时，按标签或正则提取/排除正文；聊天原文与已有档案保留。</p>
 <div data-extraction-rules></div>
-<button type="button" data-extraction-add>新增标签</button>
+<div class="memo-actions memo-extraction-toolbar">
+  <button type="button" class="memo-primary" data-extraction-quick>按标签名快速添加</button>
+  <button type="button" data-extraction-add>手写正则</button>
+</div>
+<div class="memo-extraction-presets" data-extraction-presets>
+  <span class="memo-help">快捷模板：</span>
+  <div class="memo-actions">${NARRATIVE_REGEX_QUICK_PRESETS.map(preset=>`<button type="button" data-extraction-preset="${esc(preset.id)}">${esc(preset.label)}</button>`).join('')}</div>
+</div>
 <p data-extraction-legacy class="memo-help" hidden></p>
 <section class="memo-extraction-editor" data-extraction-editor hidden>
-  <h4 data-extraction-editor-title>新增标签</h4><p class="memo-help">保存后用于下次总结选中的楼层。</p>
+  <h4 data-extraction-editor-title>新增标签</h4><p class="memo-help">保存后用于下次总结选中的楼层；多个标签会自动合并为单条高速多标签正则。</p>
   ${field('用途','<select data-extraction-kind><option value="exclude" selected>排除</option><option value="include">提取</option></select>')}
-  ${field('正则表达式','<textarea rows="3" data-extraction-expression spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="memo-extraction-example" placeholder="填写一条完整正则，可写 /表达式/标志"></textarea>')}
+  ${field('标签名（免写正则，逗号/空格/换行分隔）','<textarea rows="2" data-extraction-tags spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="例如：thinking, status_bar, details, ja, en（粘贴 &lt;tag&gt; 也会自动识别）"></textarea>')}
+  <p data-extraction-tags-note class="memo-help" hidden></p>
+  ${field('正则表达式','<textarea rows="3" data-extraction-expression spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="memo-extraction-example" placeholder="填写一条完整正则，支持 /<(a|b|c)\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>/gi"></textarea>')}
   <p id="memo-extraction-example" class="memo-regex-example">示例：<code data-extraction-example></code><small data-extraction-example-help></small></p>
   <p data-extraction-replace-note class="memo-help" hidden>填写新正则替换这条旧规则，其他规则保留。</p>
   <div class="memo-actions"><button type="button" class="memo-primary" data-extraction-save>保存</button><button type="button" data-extraction-cancel>取消</button></div>
@@ -81,9 +115,11 @@ function updatedConfig(base,entry,newRule){
 export function mountExtractionView({panel,app,run}){
   const root=panel.querySelector?.('[data-view="extraction"]'),$=s=>root?.querySelector?.(s);
   if(!root)return {paint(){}};
-  let loaded=null,config=defaultNarrativeRegexConfig(),editing=null,dirty=false,previewSequence=0,sequence=0;
+  let loaded=null,config=defaultNarrativeRegexConfig(),editing=null,dirty=false,previewSequence=0,sequence=0,lastGeneratedExpr='';
   const message=text=>{$('[data-extraction-status]').textContent=text;};
   const expression=()=> $('[data-extraction-expression]');
+  const tagsField=()=> $('[data-extraction-tags]');
+  const setTagsNote=text=>{const note=$('[data-extraction-tags-note]');if(!note)return;note.textContent=text;note.hidden=!text;};
   function clearError(){
     expression().removeAttribute('aria-invalid');expression().setAttribute('aria-describedby','memo-extraction-example');
     const note=$('[data-extraction-error]');note.textContent='';note.hidden=true;
@@ -99,33 +135,102 @@ export function mountExtractionView({panel,app,run}){
   function drawList(){
     const entries=entriesOf(config);
     $('[data-extraction-rules]').innerHTML=entries.length?entries.map(entry=>{
-      const type=`${entry.legacy?'旧':''}${entry.kind==='include'?'提取':'排除'}${entry.rule?.enabled===false?' · 未启用':''}`;
-      const shortened=entry.expression.length>100?`${entry.expression.slice(0,100)}…`:entry.expression;
-      return `<div class="memo-extraction-item" data-extraction-rule="${esc(entry.key)}"><div class="memo-extraction-rule-copy"><strong>${esc(type)}</strong><span title="${esc(entry.expression)}" data-extraction-rule-expression>${esc(shortened)}</span></div><div class="memo-actions"><button type="button" data-extraction-edit="${esc(entry.key)}">编辑</button><button type="button" data-extraction-delete="${esc(entry.key)}">删除</button></div></div>`;
-    }).join(''):'<p class="memo-help" data-extraction-no-rules>还没有标签；默认读取全部安全正文。</p>';
+      const xml=!entry.legacy?extractXmlRuleTags(entry.expression):null;
+      const baseType=`${entry.legacy?'旧':''}${entry.kind==='include'?'提取':'排除'}`;
+      const tagBadge=xml?xml.tags.length>1?` · ${xml.tags.length} 个标签`:` · <${xml.tags[0]}>`:'';
+      const type=`${baseType}${tagBadge}${entry.rule?.enabled===false?' · 未启用':''}`;
+      const preview=xml&&xml.tags.length>1
+        ?`${xml.tags.slice(0,6).join(', ')}${xml.tags.length>6?` …等 ${xml.tags.length} 个标签`:''}`
+        :entry.expression.length>100?`${entry.expression.slice(0,100)}…`:entry.expression;
+      return `<div class="memo-extraction-item" data-extraction-rule="${esc(entry.key)}"><div class="memo-extraction-rule-copy"><strong>${esc(type)}</strong><span title="${esc(entry.expression)}" data-extraction-rule-expression>${esc(preview)}</span></div><div class="memo-actions"><button type="button" data-extraction-edit="${esc(entry.key)}">编辑</button><button type="button" data-extraction-delete="${esc(entry.key)}">删除</button></div></div>`;
+    }).join(''):'<p class="memo-help" data-extraction-no-rules>还没有标签；默认读取全部安全正文。可用下方“按标签名快速添加”或“快捷模板”一键配置。</p>';
     const legacy=legacyOf(config),note=$('[data-extraction-legacy]');note.hidden=!legacy;
     note.textContent=legacy?'旧规则完整保留，未自动转换；编辑只替换选中的一条。':'';
   }
   function showExample(){
     const include=$('[data-extraction-kind]').value==='include';
     $('[data-extraction-example]').textContent=NARRATIVE_REGEX_EXAMPLES[include?'includeRegex':'excludeRegex'];
-    $('[data-extraction-example-help]').textContent=include?'提取 content 里的正文；有捕获组就取组内内容，没有就取整个匹配。':'整个 xml 块一起排除，包含标签和其中的正文。';
+    $('[data-extraction-example-help]').textContent=include?'提取 content 里的正文；有捕获组就取组内内容，没有就取整个匹配。':'支持单标签或多标签（用 | 和 \\1 配对），整个标签块一起排除。';
   }
   function changed(){
     dirty=true;previewSequence++;clearError();
     message('有未保存的修改；预览使用编辑草稿。'+($('[data-extraction-metrics]').textContent?'下方为上次预览，请重新预览。':''));
   }
-  function openEditor(entry=null){
-    editing=entry?{...entry,...(entry.legacy?{replacementId:`rule-${Date.now()}-${++sequence}`}:{})}: {key:null,id:`rule-${Date.now()}-${++sequence}`,kind:'exclude',legacy:false};
-    dirty=false;previewSequence++;clearError();
-    $('[data-extraction-kind]').value=editing.kind;expression().value=entry&&!entry.legacy?entry.expression:'';
-    $('[data-extraction-editor-title]').textContent=entry?'编辑标签':'新增标签';
+  function syncFromTags({markDirty=true}={}){
+    const kind=$('[data-extraction-kind]').value;
+    const {tags,invalid}=parseXmlTagNames(tagsField().value);
+    if(tags.length){
+      const generated=buildXmlTagRegex(tags,{kind});
+      expression().value=generated;lastGeneratedExpr=generated;
+      setTagsNote(invalid.length
+        ?`已生成 ${tags.length} 个标签的${kind==='include'?'提取':'排除'}正则；已忽略无效标签名：${invalid.slice(0,5).join('、')}。`
+        :`已自动生成 ${tags.length} 个标签的${kind==='include'?'提取':'排除'}正则。`);
+    }else{
+      if(expression().value===lastGeneratedExpr)expression().value='';
+      lastGeneratedExpr='';
+      setTagsNote(invalid.length?`未识别到有效标签名（须以字母开头，仅含字母、数字、_、-、:）：${invalid.slice(0,5).join('、')}`:'');
+    }
+    if(markDirty)changed();
+  }
+  function syncFromExpression(){
+    const raw=expression().value,kind=$('[data-extraction-kind]').value;
+    const extracted=extractXmlRuleTags(raw);
+    if(extracted){
+      tagsField().value=extracted.tags.join(', ');
+      lastGeneratedExpr=raw.trim()===buildXmlTagRegex(extracted.tags,{kind})?raw:'';
+      setTagsNote(`已识别为 ${extracted.tags.length} 个 XML 标签；也可直接在上方增删标签名。`);
+    }else{
+      tagsField().value='';lastGeneratedExpr='';setTagsNote('');
+    }
+  }
+  function openEditor(entry=null,{focus='expression',preset=null}={}){
+    editing=entry?{...entry,...(entry.legacy?{replacementId:`rule-${Date.now()}-${++sequence}`}:{})}: {key:null,id:`rule-${Date.now()}-${++sequence}`,kind:preset?.kind??'exclude',legacy:false};
+    dirty=Boolean(preset);previewSequence++;clearError();
+    $('[data-extraction-kind]').value=editing.kind;
+    $('[data-extraction-editor-title]').textContent=entry?'编辑标签':preset?`套用模板：${preset.label}`:focus==='tags'?'按标签名快速添加':'新增标签';
     $('[data-extraction-replace-note]').hidden=!entry?.legacy;
-    $('[data-extraction-editor]').hidden=false;showExample();expression().focus();
-    message(entry?.legacy?'旧规则还未改变；填写新正则后保存才替换这一条。':'填写正则后保存；取消不会改动已保存的标签。');
+    $('[data-extraction-editor]').hidden=false;showExample();
+    if(preset){
+      tagsField().value=preset.tags.join(', ');
+      syncFromTags({markDirty:false});
+      dirty=true;
+      tagsField().focus();
+      message(`已填入“${preset.label}”（共 ${preset.tags.length} 个标签）；可直接点“保存”，或增删标签名并先“预览”。`);
+      return;
+    }
+    expression().value=entry&&!entry.legacy?entry.expression:'';
+    syncFromExpression();
+    (focus==='tags'?tagsField():expression()).focus();
+    message(entry?.legacy?'旧规则还未改变；填写标签名或正则后保存才替换这一条。':focus==='tags'?'填写要过滤的标签名即可自动生成多标签正则；保存后生效。':'填写正则或标签名后保存；取消不会改动已保存的标签。');
+  }
+  function applyQuickPreset(presetId){
+    const preset=NARRATIVE_REGEX_QUICK_PRESETS.find(item=>item.id===presetId);
+    if(!preset)return;
+    const presetExpr=buildXmlTagRegex(preset.tags,{kind:preset.kind});
+    if(editing&&!editing.legacy&&$('[data-extraction-kind]').value===preset.kind){
+      const current=parseXmlTagNames(tagsField().value);
+      if(current.tags.length||!expression().value.trim()){
+        const merged=parseXmlTagNames([...current.tags,...preset.tags].join(', '));
+        const added=merged.tags.length-current.tags.length;
+        tagsField().value=merged.tags.join(', ');
+        syncFromTags({markDirty:true});
+        tagsField().focus();
+        message(added>0
+          ?`已合并“${preset.label}”新增 ${added} 个标签（当前共 ${merged.tags.length} 个）；可直接保存或继续编辑。`
+          :`当前草稿已包含“${preset.label}”的全部标签（共 ${merged.tags.length} 个）。`);
+        return;
+      }
+    }
+    const existing=entriesOf(config).find(entry=>!entry.legacy&&entry.kind===preset.kind&&entry.expression.trim()===presetExpr);
+    if(existing){
+      openEditor(existing,{focus:'tags'});
+      message(`已有相同规则“${preset.label}”，已为你打开编辑；可继续增删标签名后保存。`);
+      return;
+    }
+    openEditor(null,{focus:'tags',preset});
   }
   function closeEditor(){
-    editing=null;dirty=false;previewSequence++;clearError();$('[data-extraction-editor]').hidden=true;
+    editing=null;dirty=false;lastGeneratedExpr='';previewSequence++;clearError();setTagsNote('');$('[data-extraction-editor]').hidden=true;
   }
   function draftRule(){
     return {id:editing.replacementId??editing.id,kind:$('[data-extraction-kind]').value,expression:expression().value};
@@ -154,11 +259,20 @@ export function mountExtractionView({panel,app,run}){
   }
   root.addEventListener('input',e=>{
     if(e.target.matches('[data-extraction-source],[data-extraction-floor]')){previewSequence++;if($('[data-extraction-metrics]').textContent)message('测试原文或楼号已修改；下方为上次预览，请重新预览。');return;}
-    if(e.target.matches('[data-extraction-expression]'))changed();
+    if(e.target.matches('[data-extraction-tags]')){syncFromTags({markDirty:true});return;}
+    if(e.target.matches('[data-extraction-expression]')){syncFromExpression();changed();}
   });
-  root.addEventListener('change',e=>{if(e.target.matches('[data-extraction-kind]')){showExample();changed();}});
+  root.addEventListener('change',e=>{
+    if(e.target.matches('[data-extraction-kind]')){
+      showExample();
+      if(tagsField().value.trim()&&(!expression().value.trim()||expression().value===lastGeneratedExpr))syncFromTags({markDirty:true});
+      else changed();
+    }
+  });
   const actions=new Map();
-  actions.set('[data-extraction-add]',()=>openEditor());
+  actions.set('[data-extraction-quick]',()=>openEditor(null,{focus:'tags'}));
+  actions.set('[data-extraction-add]',()=>openEditor(null,{focus:'expression'}));
+  actions.set('[data-extraction-preset]',target=>applyQuickPreset(target.dataset.extractionPreset));
   actions.set('[data-extraction-edit]',target=>{const entry=entriesOf(config).find(entry=>entry.key===target.dataset.extractionEdit);if(entry)openEditor(entry);});
   actions.set('[data-extraction-cancel]',()=>{closeEditor();message('已取消编辑；保存的标签保留。'+($('[data-extraction-metrics]').textContent?'下方为上次预览，可重新预览已保存的标签。':''));});
   actions.set('[data-extraction-save]',async()=>{

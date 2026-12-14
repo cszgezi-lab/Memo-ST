@@ -182,11 +182,17 @@ export class ProductVectorCache {
     for(const [id,score]of pagedScores){const card=byId.get(id);if(Number.isFinite(score))matches.push({id,score,embeddingSpace:fingerprint,tags:card.tags??[],category:card.category});}
     check();
     const ranked=matches.sort((a,b)=>b.score-a.score||a.id.localeCompare(b.id));
-    const result=new Map(ranked.slice(0,limit).map(item=>[item.id,item]));
+    // Adaptive cosine cutoff: conservative absolute floor (0.22) keeps low-baseline
+    // embeddings (e.g. text-embedding-3) intact while the relative margin prevents
+    // high-baseline embeddings (e.g. bge-m3) from filling lanes with unrelated noise.
+    const topScore=ranked[0]?.score??0;
+    const minScore=ranked.length?Math.max(0.20,topScore-0.22,topScore*0.68):Infinity;
+    const eligible=ranked.filter(item=>item.score>=minScore);
+    const result=new Map(eligible.slice(0,limit).map(item=>[item.id,item]));
     // Reuse one query embedding and one cosine pass for the global and tag
-    // lanes. Filtered candidates can enter even below the global top-k.
-    for(const lane of tagLanes.slice(0,4))for(const item of ranked.filter(x=>x.tags.includes(lane.tag)).slice(0,Math.min(lane.limit,20)))result.set(item.id,item);
-    for(const lane of categoryLanes.slice(0,12))for(const item of ranked.filter(x=>x.category===lane.category).slice(0,Math.min(lane.limit,20)))result.set(item.id,item);
+    // lanes. Filtered candidates must still clear the adaptive relevance floor.
+    for(const lane of tagLanes.slice(0,4))for(const item of eligible.filter(x=>x.tags.includes(lane.tag)).slice(0,Math.min(lane.limit,20)))result.set(item.id,item);
+    for(const lane of categoryLanes.slice(0,12))for(const item of eligible.filter(x=>x.category===lane.category).slice(0,Math.min(lane.limit,20)))result.set(item.id,item);
     return [...result.values()].sort((a,b)=>b.score-a.score||a.id.localeCompare(b.id)).map(({tags,category,...item})=>item);
   }
 }

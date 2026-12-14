@@ -8,8 +8,10 @@ import { validateProductPatch, validateProductEdit } from '../product-settings.j
 import { embeddingVectors } from '../product-vector-indexer.js';
 import { chatConnectionPayload, inspectChatConnection } from '../product-connection-probe.js';
 
-const summaryOnlyKeys=new Set(['providerEndpoint','providerModel','providerAuthMode','providerEndpointMode','summaryRequestMode','summaryStreaming','summaryDeadlineMs','deadlineMs','chatRequestsPerMinute','inputBudgetUnits','outputBudgetUnits','summaryPresets','recordingRules']);
+const summaryOnlyKeys=new Set(['providerEndpoint','providerModel','providerAuthMode','providerEndpointMode','focusSummaryFollowSummary','focusSummaryEndpoint','focusSummaryModel','focusSummaryEndpointMode','focusSummaryAuthMode','focusSummaryOutputTokens','focusSummaryDeadlineMs','summaryRequestMode','summaryStreaming','summaryDeadlineMs','deadlineMs','chatRequestsPerMinute','inputBudgetUnits','outputBudgetUnits','summaryPresets','recordingRules']);
 export const summaryIndependentSettings=settings=>Object.fromEntries(Object.entries(settings).filter(([key])=>!summaryOnlyKeys.has(key)));
+const vectorKeys=new Set(['vectorEnabled','vectorAutoUpdate','embeddingEndpoint','embeddingModel','embeddingEndpointMode','embeddingAuthMode','knowledgeEnabled']);
+export const vectorAffectingSettings=settings=>Object.fromEntries(Object.entries(settings).filter(([key])=>vectorKeys.has(key)));
 
 /** settings orchestration. Dependencies are limited by service-contracts.js. */
 export function createSettingsService(appScope) {
@@ -103,8 +105,21 @@ async function saveSummaryApiPreset(name,patch,{keyValue}={}){
  const key=keyValue!==undefined?String(keyValue):effectiveKeys(valid).summary;
  const result=await summaryPresets.save(name,settings,key);appScope.setMessage('总结 API 连接预设已保存');return result;
 }
-async function loadSummaryApiPreset(id){
- await loadApiSettings();const preset=await summaryPresets.get(id),connection=Object.fromEntries(Object.entries(preset.settings).filter(([k])=>k.startsWith('provider'))),other=Object.fromEntries(Object.entries(preset.settings).filter(([k])=>!k.startsWith('provider')));
+async function loadSummaryApiPreset(id,{kind='summary'}={}){
+ await loadApiSettings();const preset=await summaryPresets.get(id);
+ if(kind==='focusSummary'){
+  const focusPatch={
+   focusSummaryFollowSummary:false,
+   focusSummaryEndpoint:preset.settings.providerEndpoint??'',
+   focusSummaryModel:preset.settings.providerModel??'',
+   focusSummaryEndpointMode:preset.settings.providerEndpointMode??'base',
+   focusSummaryAuthMode:preset.settings.providerAuthMode??'bearer',
+  };
+  await saveApi('focusSummary',focusPatch,{keyValue:preset.key,replaceKey:true});
+  appScope.setMessage('重点模型已切换至连接预设：'+preset.name);
+  return {status:'saved',settings:clone(focusPatch),message:'重点模型已读取连接预设：'+preset.name,level:'success'};
+ }
+ const connection=Object.fromEntries(Object.entries(preset.settings).filter(([k])=>k.startsWith('provider'))),other=Object.fromEntries(Object.entries(preset.settings).filter(([k])=>!k.startsWith('provider')));
  await saveApi('summary',connection,{keyValue:preset.key,replaceKey:true});await saveSettings(other);appScope.setMessage('已切换总结 API 连接预设：'+preset.name);return {status:'saved',settings:clone(preset.settings),message:'已读取连接预设：'+preset.name,level:'success'};
 }
 

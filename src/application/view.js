@@ -3,9 +3,16 @@ import { autoSummaryPlan, hasNewerSavedCoverage } from '../product-auto-summary.
 import { clone } from '../utils.js';
 import { lazyViewState } from '../product-view-scheduling.js';
 import { MEMORY_CATEGORIES } from '../product-batches.js';
+import { mvuContext } from '../product-custom-modules.js';
 
 /** view orchestration. Dependencies are limited by service-contracts.js. */
 export function createViewService(appScope) {
+function hostPlayerName(){
+    try{
+      const name=mvuContext(appScope.host)?.name1;
+      return typeof name==='string'&&name.length<=160?name.trim():'';
+    }catch{return '';}
+  }
 function activeDictionary(){
     const profiles=appScope.state.dynamicPersona?.profiles??[],identityKey=JSON.stringify(profiles.map(p=>[p.name,p.aliases,p.deleted]));
     if(appScope.dictionaryRevision!==appScope.recallRevision||appScope.dictionaryProfiles!==identityKey||!appScope.dictionaryCache){appScope.dictionaryCache=buildDictionary([...(appScope.state.stale?[]:appScope.state.cards.filter(c=>c.category!=='conflicts')),...(appScope.core.settings.knowledgeEnabled?appScope.knowledgeCache.filter(c=>!appScope.state.hidden.includes(c.id)):[])],{aliases:appScope.core.settings.aliases,automatic:appScope.core.settings.dictionaryEnabled,profiles:appScope.state.stale?[]:profiles});appScope.dictionaryRevision=appScope.recallRevision;appScope.dictionaryProfiles=identityKey;}
@@ -56,7 +63,7 @@ function summaryMonitor(op,patch){
     op.monitor=next;appScope.notify();
   }
 
-function publicState() { const automatic=appScope.automaticPlan();return { ...clone(appScope.state),automatic,autoRunning: appScope.autoRunning,taskMonitor:taskMonitor(automatic), merges:appScope.workspace?.isCurrent()&&!appScope.state.stale?clone(appScope.state.merges??[]):[], injectionLog:appScope.workspace?.isCurrent()?appScope.injectionLog?.state:null, dictionary:clone(activeDictionary()), runtimeLog:appScope.runtimeLog.state, enabled: appScope.enabled, chatReady:Boolean(appScope.workspace?.isCurrent())&&!appScope.state.stale, settings: appScope.core.settings, core: appScope.core.state, busy: Boolean(appScope.active)||appScope.apiOperations.size>0, credentialDirty:Object.fromEntries(Object.keys(appScope.keys).map(kind=>[kind,appScope.keyEdited.has(kind)&&Boolean(appScope.keys[kind])])), credentialPresent: Object.fromEntries(Object.entries(appScope.effectiveKeys()).map(([kind,value])=>[kind,Boolean(value)])) }; }
+function publicState() { const automatic=appScope.automaticPlan();return { ...clone(appScope.state),playerName:hostPlayerName(),automatic,autoRunning: appScope.autoRunning,taskMonitor:taskMonitor(automatic), merges:appScope.workspace?.isCurrent()&&!appScope.state.stale?clone(appScope.state.merges??[]):[], injectionLog:appScope.workspace?.isCurrent()?appScope.injectionLog?.state:null, dictionary:clone(activeDictionary()), runtimeLog:appScope.runtimeLog.state, enabled: appScope.enabled, chatReady:Boolean(appScope.workspace?.isCurrent())&&!appScope.state.stale, settings: appScope.core.settings, core: appScope.core.state, busy: Boolean(appScope.active)||appScope.apiOperations.size>0, credentialDirty:Object.fromEntries(Object.keys(appScope.keys).map(kind=>[kind,appScope.keyEdited.has(kind)&&Boolean(appScope.keys[kind])])), credentialPresent: Object.fromEntries(Object.entries(appScope.effectiveKeys()).map(([kind,value])=>[kind,Boolean(value)])) }; }
 
 function viewAutomaticPlan(){
     const settings=appScope.core.settings,options={advanceFromLatest:true,startFloor:appScope.state.autoStartFloor??1,originFloor:appScope.state.autoOriginFloor,batchSize:settings.autoSummaryEvery,keepRecent:settings.autoKeepRecent,lastIndex:appScope.state.autoLastIndex??null};
@@ -65,16 +72,51 @@ function viewAutomaticPlan(){
     return appScope.viewPlanCache.plan;
   }
 
+// Large read-only state collections shared by UI painters without blocking
+// clicks with multi-megabyte synchronous deep clones (2,593+ cards / 735+ dict).
+const SHARED_READONLY_VIEW_KEYS = new Set([
+  'cards', 'batches', 'records', 'rawRecords', 'deletedRecords', 'focusArchives',
+  'starredFloors', 'directoryOverrides',
+  'documents', 'history', 'moduleSnapshots', 'merges', 'preview', 'actual',
+  // Already a fresh published copy from the persona controller (profiles cloned once per change).
+  'dynamicPersona',
+]);
+
 function readViewState(){
-    const readers=Object.fromEntries(Object.entries(appScope.state).map(([key,value])=>[key,()=>clone(value)]));
+    const readers=Object.fromEntries(Object.entries(appScope.state).map(([key,value])=>[
+      key,
+      SHARED_READONLY_VIEW_KEYS.has(key) ? () => value : () => clone(value),
+    ]));
     const cardRevision=appScope.viewIdentity(appScope.state.cards);
-    return lazyViewState({...readers,cardRevision:()=>cardRevision,batchRevision:()=>appScope.viewIdentity(appScope.state.batches),automatic:()=>clone(viewAutomaticPlan()),autoRunning:()=>appScope.autoRunning,taskMonitor:()=>taskMonitor(viewAutomaticPlan()),
+    const batchRevision=appScope.viewIdentity(appScope.state.batches);
+    const focusRevision=appScope.viewIdentity(appScope.state.focusArchives);
+    const starRevision=appScope.viewIdentity(appScope.state.starredFloors);
+    const directoryRevision=appScope.viewIdentity(appScope.state.directoryOverrides);
+    return lazyViewState({...readers,
+      cardRevision:()=>cardRevision,
+      batchRevision:()=>batchRevision,
+      focusRevision:()=>focusRevision,
+      starRevision:()=>starRevision,
+      directoryRevision:()=>directoryRevision,
+      dictRevision:()=>appScope.dictionaryRevision,
+      automatic:()=>viewAutomaticPlan(),
+      autoRunning:()=>appScope.autoRunning,
+      taskMonitor:()=>taskMonitor(viewAutomaticPlan()),
+      playerName:()=>hostPlayerName(),
       // Compare source identities before the people view consumes/clones large fields.
-      peopleRevision:()=>{const settings=appScope.core.settings;return JSON.stringify([cardRevision,appScope.viewIdentity(appScope.state.dynamicPersona),appScope.viewIdentity(activeDictionary()),settings.aliases,settings.dynamicPersonaMvuMode]);},
-      merges:()=>appScope.workspace?.isCurrent()&&!appScope.state.stale?clone(appScope.state.merges??[]):[],injectionLog:()=>appScope.workspace?.isCurrent()?appScope.injectionLog?.state:null,
-      dictionary:()=>clone(activeDictionary()),runtimeLog:()=>appScope.runtimeLog.state,enabled:()=>appScope.enabled,chatReady:()=>Boolean(appScope.workspace?.isCurrent())&&!appScope.state.stale,
-      settings:()=>appScope.core.settings,core:()=>appScope.core.readViewState?.()??appScope.core.state,busy:()=>Boolean(appScope.active)||appScope.apiOperations.size>0,
-      summaryBatches:()=>appScope.state.batches.map(({records,replacement,...batch})=>clone({...batch,...(replacement?{replacement:{...replacement,affected:(replacement.affected??[]).map(({id,startIndex,endIndex})=>({id,startIndex,endIndex}))}}:{})})),
+      // Only the inputs the people view actually reads; per-turn persona status/injection
+      // updates must not rebuild the whole directory.
+      peopleRevision:()=>{const settings=appScope.core.settings,dp=appScope.state.dynamicPersona;return JSON.stringify([cardRevision,appScope.viewIdentity(dp?.profiles),appScope.viewIdentity(dp?.castingOverrides),appScope.viewIdentity(dp?.autoCastings),appScope.viewIdentity(dp?.directiveOverrides),appScope.viewIdentity(activeDictionary()),settings.aliases,settings.dynamicPersonaMvuMode,hostPlayerName()]);},
+      merges:()=>appScope.workspace?.isCurrent()&&!appScope.state.stale?(appScope.state.merges??[]):[],
+      injectionLog:()=>appScope.workspace?.isCurrent()?appScope.injectionLog?.state:null,
+      dictionary:()=>activeDictionary(),
+      runtimeLog:()=>appScope.runtimeLog.state,
+      enabled:()=>appScope.enabled,
+      chatReady:()=>Boolean(appScope.workspace?.isCurrent())&&!appScope.state.stale,
+      settings:()=>appScope.core.settings,
+      core:()=>appScope.core.readViewState?.()??appScope.core.state,
+      busy:()=>Boolean(appScope.active)||appScope.apiOperations.size>0,
+      summaryBatches:()=>appScope.state.batches.map(({records,replacement,...batch})=>({...batch,...(replacement?{replacement:{...replacement,affected:(replacement.affected??[]).map(({id,startIndex,endIndex})=>({id,startIndex,endIndex}))}}:{})})),
       cardCounts:()=>Object.fromEntries(MEMORY_CATEGORIES.map(category=>[category,appScope.state.cards.filter(c=>!c.customModuleId&&c.category===category).length])),
       personCount:()=>new Set(appScope.state.cards.filter(c=>!c.customModuleId&&c.category==='entityFactChanges').map(c=>c.entity??c.entityId).filter(Boolean)).size,
       credentialDirty:()=>Object.fromEntries(Object.keys(appScope.keys).map(kind=>[kind,appScope.keyEdited.has(kind)&&Boolean(appScope.keys[kind])])),

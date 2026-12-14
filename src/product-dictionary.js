@@ -3,7 +3,7 @@
 import {foldName,nameMentionAt} from './name-fold.js';
 const clean = v => typeof v === 'string' ? v.trim() : '';
 const key = v => foldName(clean(v));
-const generic = /^(我|你|他|她|它|的|地|得|了|是|有|在|和|与|及|我们|你们|他们|她们|对方|主角|角色|某人|同学|老师|朋友|i|you|he|she|they)$/i;
+const generic = /^(我|你|他|她|它|的|地|得|了|是|有|在|和|与|及|我们|你们|他们|她们|对方|主角|角色|某人|同学|老师|朋友|行人|高手|少女|少年|青年|男人|女人|男子|女子|老人|小孩|孩子|黑衣人|服务员|路人|众人|所有人|老板|司机|保安|警察|医生|护士|执事|管家|大师|前辈|晚辈|师兄|师姐|熟人|学生|客人|陌生人|本人|自己|玩家|那人|此人|来人|大家|家伙|姑娘|小伙|大叔|阿姨|i|you|he|she|they)$/i;
 export const termKinds = Object.freeze(['人物','地点','组织','物品','术语']);
 export const validTerm = v => clean(v).length >= 1 && clean(v).length <= 80 && /\p{L}/u.test(clean(v)) && !generic.test(clean(v));
 const regexEscape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -113,32 +113,103 @@ export function dictionaryKinds(entries=[]){
   return counts;
 }
 export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}={}) {
-  const words=new Map(),tagSources=new Map();
-  const names=[...new Set(cards.flatMap(c=>normalizeTerms(c.entities).filter(t=>t.kind==='人物').map(t=>t.name)))];
+  const words=new Map(),kindVotes=new Map(),tagSources=new Map();
+  const addVote=(id,kind,weight)=>{
+    if(!id||!termKinds.includes(kind))return;
+    let map=kindVotes.get(id);
+    if(!map){map=new Map();kindVotes.set(id,map);}
+    map.set(kind,(map.get(kind)??0)+weight);
+  };
+  const names=[...new Set(cards.flatMap(c=>[
+    ...normalizeTerms(c.entities).filter(t=>t.kind==='人物').map(t=>t.name),
+    ...(Array.isArray(c.participants)?c.participants:[]),
+    ...(Array.isArray(c.knownBy)?c.knownBy:[]),
+    c.from,c.to,c.subject,c.speaker,
+  ].filter(v=>typeof v==='string'&&validTerm(v)&&v!=='公开')))];
   for(const raw of cards){
     const evidence=[raw.description,raw.text,...(raw.keyDialogues??[]).flatMap(q=>[q.text,q.to,q.speaker])].filter(Boolean).join('\n');
     const card=enrichRetrievalMetadata(raw,evidence,names);
-    // 结构化字段里的地点名也进字典：模型常常只把人物写进 entities，把地点写进
-    // location，导致检索时按地名找不到那批记忆。这里只搬运记录里已经写好、
-    // 且确实出现在本条正文中的地名，不改记录本身。
+    const rolePeople=[
+      ...(Array.isArray(card.participants)?card.participants:[]),
+      ...(Array.isArray(card.knownBy)?card.knownBy:[]),
+      ...(card.category==='relationshipChanges'?[card.from,card.to]:[]),
+      ...(card.category==='awarenessChanges'?[card.person,card.subject]:[]),
+      ...(Array.isArray(card.awareness)?card.awareness.map(a=>a?.person??a?.subject):[]),
+    ].map(clean).filter(v=>validTerm(v)&&v!=='公开'&&v.length<=24);
+    if(automatic)for(const person of new Set(rolePeople)){
+      const id=key(person);
+      addVote(id,'人物',3);
+      if(!words.has(id)){
+        words.set(id,{name:person,kind:'人物',aliases:[],indexWords:[],sources:[],manual:false,disabled:false});
+      }
+      const entry=words.get(id);
+      if(entry.sources.length<12&&!entry.sources.some(s=>s.id===card.id))entry.sources.push({id:card.id,title:card.documentName??card.title??'聊天记忆',kind:card.category==='knowledge'?'资料':'聊天',floors:card.sourceFloors??[]});
+    }
+    if(automatic&&raw?.newAliases&&typeof raw.newAliases==='object'){
+      for(const [canonRaw,aliasList] of Object.entries(raw.newAliases)){
+        const canon=clean(canonRaw);
+        if(!validTerm(canon))continue;
+        const id=key(canon);
+        addVote(id,'人物',3);
+        const prev=words.get(id)??{name:canon,kind:'人物',aliases:[],indexWords:[],sources:[],manual:false,disabled:false};
+        const cleanAliases=(Array.isArray(aliasList)?aliasList:[]).map(clean).filter(a=>validTerm(a)&&key(a)!==id);
+        prev.aliases=[...new Set([...prev.aliases,...cleanAliases])].slice(0,32);
+        words.set(id,prev);
+      }
+    }
     const projected=typeof card.location==='string'?clean(card.location):'';
-    if(projected&&validTerm(projected)&&evidence.includes(projected)&&!card.entities.some(t=>key(t.name)===key(projected))){
+    if(projected&&projected.length<=24&&!/[。！？；（）()「」]/.test(projected)&&validTerm(projected)&&evidence.includes(projected)&&!card.entities.some(t=>key(t.name)===key(projected))){
       card.entities=[...card.entities,{name:projected,kind:'地点',aliases:[],indexWords:[]}];
     }
     if(automatic)for(const term of normalizeTerms(card.entities)){
       const id=key(term.name),previous=words.get(id)??{...term,aliases:[],sources:[],manual:false,disabled:false};
-      previous.aliases=[...new Set([...previous.aliases,...term.aliases,...(term.name!==previous.name?[term.name]:[])])].slice(0,32);
+      addVote(id,term.kind,term.kind==='人物'?2:1);
+      const filteredAliases=term.aliases.filter(a=>validTerm(a)&&key(a)!==id);
+      previous.aliases=[...new Set([...previous.aliases,...filteredAliases,...(term.name!==previous.name?[term.name]:[])])].slice(0,32);
       previous.indexWords=[...new Set([...(previous.indexWords??[]),...term.indexWords])].slice(0,16);
       if(previous.sources.length<12&&!previous.sources.some(s=>s.id===card.id))previous.sources.push({id:card.id,title:card.documentName??card.title??'聊天记忆',kind:card.category==='knowledge'?'资料':'聊天',floors:card.sourceFloors??[]});
       words.set(id,previous);
     }
     for(const tag of normalizeTags(card.tags)){const list=tagSources.get(tag)??new Set();list.add(card.id);tagSources.set(tag,list);}
   }
-  // Reuse saved dossier identity, never infer kinship or expand biography into
-  // search topics. Manual exclusions and shared-alias ambiguity still win.
+  for(const [id,term] of words){
+    const votes=kindVotes.get(id);
+    if(!votes||!votes.size)continue;
+    let bestKind=term.kind,bestScore=-1;
+    const personScore=votes.get('人物')??0;
+    const nonPersonBest=Math.max(0,...[...votes.entries()].filter(([k])=>k!=='人物').map(([,v])=>v));
+    if(personScore>=2&&personScore>=nonPersonBest){
+      bestKind='人物';
+    }else{
+      for(const [k,v] of votes.entries()){
+        if(v>bestScore||(v===bestScore&&k==='人物')){bestKind=k;bestScore=v;}
+      }
+    }
+    term.kind=bestKind;
+  }
   if(automatic)for(const term of normalizeTerms(profiles.filter(p=>!p.deleted).map(p=>({name:p.name,aliases:p.aliases,kind:'人物'})))){
     const id=key(term.name),previous=words.get(id)??{...term,sources:[],manual:false,disabled:false};
     words.set(id,{...previous,kind:'人物',aliases:[...new Set([...previous.aliases,...term.aliases])]});
+  }
+  if(automatic){
+    const surnameOwners=new Map();
+    for(const term of words.values()){
+      if(term.disabled||term.kind!=='人物')continue;
+      if(/^[\u4e00-\u9fff]{3,5}$/u.test(term.name)){
+        const sur=term.name.slice(0,2);
+        if(!validTerm(sur))continue;
+        const surKey=key(sur);
+        if(!surnameOwners.has(surKey))surnameOwners.set(surKey,new Set());
+        surnameOwners.get(surKey).add(key(term.name));
+      }
+    }
+    for(const term of words.values()){
+      if(term.disabled||term.kind!=='人物'||!/^[\u4e00-\u9fff]{3,5}$/u.test(term.name))continue;
+      const sur=term.name.slice(0,2),surKey=key(sur);
+      if(surnameOwners.get(surKey)?.size===1&&!words.has(surKey)&&!term.aliases.some(a=>key(a)===surKey)){
+        term.aliases=[...term.aliases,sur].slice(0,32);
+      }
+    }
   }
   for(const term of manualDictionary(aliases)){const previous=words.get(key(term.name));words.set(key(term.name),{...term,sources:previous?.sources??[],kind:previous?.kind??term.kind});}
   const canonicalProfiles=new Set(profiles.filter(p=>!p.deleted).map(p=>key(p.name)));
@@ -147,7 +218,6 @@ export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}
     const targets=[...words.values()].filter(p=>!p.disabled&&key(p.name)!==id&&(p.manual||profiles.some(profile=>!profile.deleted&&profile.aliasPolicy==='manual'&&key(profile.name)===key(p.name)))&&p.aliases.some(a=>key(a)===id));
     if(targets.length===1){targets[0].sources=[...targets[0].sources,...term.sources].slice(0,12);words.delete(id);}
   }
-  // Shared nicknames are not resolved by popularity or last-write-wins.
   const owners=new Map();
   for(const term of words.values())if(!term.disabled)for(const name of [term.name,...term.aliases]){const set=owners.get(key(name))??new Set();set.add(key(term.name));owners.set(key(name),set);}
   return {entries:[...words.values()].map(term=>({...term,ambiguous:[term.name,...term.aliases].filter(a=>(owners.get(key(a))?.size??0)>1)})).sort((a,b)=>a.name.localeCompare(b.name,'zh-CN')),tags:[...tagSources].map(([name,ids])=>({name,count:ids.size})).sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name,'zh-CN'))};

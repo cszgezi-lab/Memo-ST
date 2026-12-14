@@ -54,21 +54,22 @@ function coverageText(progress, empty, prefix) {
 }
 function candidatePlan(persona) {
   if (unfinished(persona.manualPlan)) return { plan: persona.manualPlan, kind: 'rebuild' };
-  const review = persona.refinement?.manualPlan;
-  if (unfinished(review) || review?.status === 'ready') return { plan: review, kind: 'refinement' };
   return null;
 }
 function candidateProjection(persona) {
   const candidate = candidatePlan(persona);
   if (!candidate) return null;
   const items = itemsOf(candidate.plan.items).filter(row => row.status !== 'deleted');
-  const saved = items.filter(row => row.status === 'saved');
+  const saved = items.filter(row => ['saved', 'skipped'].includes(row.status));
+  const isFloorPlan = candidate.plan.kind === 'floor_batches' || items.every(row => row.kind === 'floor_batch' || !row.name);
   return {
-    ...candidate, items, saved,
+    ...candidate, items, saved, isFloorPlan,
     progress: countProgress(saved.length, items.length),
     failures: items.filter(isFailure).length,
-    current: items.find(row => row.status === 'running') ?? items.find(row => row.status !== 'saved'),
-    text: (candidate.kind === 'refinement' ? '精修候选' : '重建候选') + ' ' + saved.length + '/' + items.length + ' 批已生成 · 尚未应用',
+    current: items.find(row => row.status === 'running') ?? items.find(row => !['saved', 'skipped'].includes(row.status)),
+    text: isFloorPlan
+      ? '顺序批次 ' + saved.length + '/' + items.length + ' 批已完成'
+      : '旧深雕队列 ' + saved.length + '/' + items.length + ' 项已完成',
   };
 }
 function automaticMemoryText(settings, monitor) {
@@ -95,7 +96,8 @@ export function phoneHomeHTML() {
   return '<section data-view="home" class="memo-phone-home memo-home-workbench" aria-label="'+UI_PRODUCT_LABEL+'总览">'+
     '<p class="memo-home-chat-state" data-home-chat-state>打开聊天后查看当前工作台。</p>'+
     '<div class="memo-home-workspace"><section class="memo-home-channels" aria-label="当前任务">'+
-    channelHTML('memory','记忆整理')+channelHTML('persona','动态人设')+'</section></div>'+
+    channelHTML('memory','记忆整理')+
+    channelHTML('persona','动态人设')+'</section></div>'+
     '</section>';
 }
 
@@ -135,11 +137,17 @@ export function paintPhoneHome(panel, s = {}) {
   const nextSize = nextMemory.nextEnd - nextMemory.nextStart + 1;
   const accumulated = Math.max(0, Math.min(nextSize, nextMemory.eligibleEnd - nextMemory.nextStart + 1));
   const remaining = Math.max(0, nextMemory.nextEnd + nextMemory.keepRecent - nextMemory.lastIndex);
-  const personaRange = range(candidate?.current) || range(candidate?.plan) || (personaBusy ? range({ startIndex: persona.plan?.nextStart, endIndex: persona.plan?.nextEnd }) : '');
+  const personaProfilesCount = currentPersonaProfiles(persona.profiles ?? []).length;
+  const candidateLabel = candidate?.current
+    ? (candidate.current.kind === 'floor_batch' || !candidate.current.name
+      ? range(candidate.current)
+      : candidate.current.name + (range(candidate.current) ? ' · ' + range(candidate.current) : ''))
+    : '';
+  const personaRange = candidateLabel || range(candidate?.plan) || ((personaBusy || persona.plan?.ready) ? range({ startIndex: persona.plan?.nextStart, endIndex: persona.plan?.nextEnd }) : '');
   const memoryProgress = memoryTask ? countProgress(memoryTask.completedBatches, memoryTask.totalBatches) : null;
   const personaProgress = candidate?.progress ?? null;
   const memoryState = memoryBusy ? '运行中' : memoryFailures ? memoryFailures + ' 批未完成' : memoryRows.some(isPending) ? '有待处理批次' : '当前空闲';
-  const personaState = personaBusy ? '运行中' : personaFailures ? personaFailures + ' 批未完成' : candidate ? candidate.saved.length ? '候选尚未应用' : candidate.plan.status === 'paused' ? '计划已暂停' : '计划未完成' : persona.paused ? '已暂停' : '当前空闲';
+  const personaState = personaBusy ? '运行中' : personaFailures ? personaFailures + ' 批未完成' : candidate ? candidate.plan.status === 'paused' ? '队列已暂停' : '有待处理批次' : persona.paused ? '已暂停' : '当前空闲';
 
   write('[data-home-chat-state]', s.chatReady ? '当前聊天 · 已连接' : '打开聊天后查看当前工作台。');
   const workflows = [
@@ -155,10 +163,10 @@ export function paintPhoneHome(panel, s = {}) {
       kind: 'persona', state: personaState, busy: personaBusy, failures: personaFailures, progress: personaProgress,
       range: personaRange || '尚无当前批次',
       phase: candidate ? candidate.text : personaBusy ? phaseLabels[personaTask?.phase] ?? '正在更新档案' : personaFailures ? '原档案保留，可查看未完成批次' : '等待下一批任务',
-      coverage: coverageText(formal, '尚无已应用人物批次', '已应用'),
-      note: candidate?.saved.length ? '本次候选尚未应用，当前继续使用正式档案。' : personaBusy ? '正常更新完成后自动保存；正式档案与候选分别显示。' : '',
+      coverage: personaProfilesCount ? `已有 ${personaProfilesCount} 份角色 YAML 档案` + (formal.ranges.length ? ' · ' + coverageText(formal, '', '演进至') : '') : coverageText(formal, '尚无角色 YAML 档案', '已演进'),
+      note: candidate ? '前批演进结果会自动传给后批，已完成角色实时生效。' : personaBusy ? '按楼层批次打包增量更新活跃常驻角色。' : '',
       automatic: !settings.dynamicPersonaEnabled ? '自动人设未开启' : persona.paused ? '自动接续已暂停' : '自动人设已开启',
-      progressLabel: candidate ? '本次候选生成进度' : '本次生成进度',
+      progressLabel: candidate ? '本次批次进度' : '本次生成进度',
     },
   ];
   for (const item of workflows) {

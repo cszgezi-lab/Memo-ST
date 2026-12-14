@@ -1,6 +1,6 @@
 // User-requested failure evidence, kept locally and included in diagnostic export.
 // This bounded buffer observes the existing response; it never reads a request.
-const LIMIT=8192,EDGE=4096;
+const LIMIT=2048,EDGE=1024;
 function redact(text,secrets=[]){
   let value=String(text);
   for(const secret of secrets.filter(s=>typeof s==='string'&&s.length>=4)){

@@ -2,7 +2,7 @@ import {ShiyiError} from './errors.js';
 import {sha256,stableStringify} from './utils.js';
 import {scheduleDeadline} from './request-deadline.js';
 
-export const MAX_PARALLEL_SUMMARY_BATCHES=10;
+export const MAX_PARALLEL_SUMMARY_BATCHES=30;
 
 // Plugin-local, not a hook on the host's chat or global fetch. Never persist
 // the scope (which is a digest of the origin and credential headers).

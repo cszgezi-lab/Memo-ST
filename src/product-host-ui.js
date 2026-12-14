@@ -1,4 +1,4 @@
-import { exportAndroidJson } from './product-android-export.js';
+import { exportAndroidJson, hasAndroidDocumentPicker } from './product-android-export.js';
 import { exportDesktopJson, isDesktopNativeExport } from './product-native-export.js';
 
 /** TT desktop replaces window.confirm with a native command that 2.2 does not
@@ -30,6 +30,21 @@ export function createProductConfirmation({host=globalThis,documentRef=host.docu
   const uiHost={confirm,prompt:typeof host.prompt==='function'?host.prompt.bind(host):undefined,
     get navigator(){return host.navigator;},get toastr(){return host.toastr;}};
   return {host:uiHost,confirm,dispose:()=>cancelPending?.()};
+}
+
+async function triggerMobileShareExport(blob, name, host) {
+  const nav = host?.navigator;
+  if (typeof nav?.share !== 'function' || typeof File !== 'function') return null;
+  const fileName = String(name || 'Memo-导出.json').replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '_').trim() || 'Memo-导出.json';
+  const file = new File([blob], fileName, { type: blob.type || 'application/json' });
+  if (typeof nav.canShare === 'function' && !nav.canShare({ files: [file] })) return null;
+  try {
+    await nav.share({ files: [file], title: fileName });
+    return { mode: 'mobile-web-share', status: 'dispatched', saved: false, dispatch: 'share-unconfirmed' };
+  } catch (error) {
+    if (isCancelError(error)) throw Object.assign(new Error('已取消文件导出'), { code: 'CANCELED', details: { reason: 'canceled', stage: 'export_dispatch', causeError: error } });
+    return null;
+  }
 }
 
 function triggerBrowserExport(blob, name, documentRef) {
@@ -121,8 +136,7 @@ const saveLocationOf = result => normalizeExportResult(result)?.mode === 'androi
  * is broken can still export through the other, so a failed direct save gets one
  * explicit picker attempt instead of only a text fallback. */
 async function withDocumentPickerFallback(blob, name, host, timeoutMs = 30000) {
-  const bridge = host?.[BRIDGE_NAME];
-  if (!bridge || typeof bridge.copyFileToContentUri !== 'function' || typeof bridge.requestCreateDocumentPicker !== 'function') return null;
+  if (!hasAndroidDocumentPicker(host)) return null;
   try { return { result: await exportAndroidJson(blob, name, host, timeoutMs) }; }
   catch (error) { return { error }; }
 }
@@ -180,11 +194,25 @@ export async function exportProductJson(data, name, {
   timeoutMs = 30000,
   preferBrowser = false,
 } = {}) {
-  const text = JSON.stringify(data, null, 2);
+  const text = data?.kind === 'memo-memory-archive' ? JSON.stringify(data) : JSON.stringify(data, null, 2);
   if (typeof text !== 'string' || !text.trim()) throw exportFailure('导出内容不可用，未开始保存；原数据保留。', 'export_payload_invalid', { stage: 'export_prepare' });
   const blob = new Blob([text], { type: 'application/json' });
-  if (preferBrowser === 'picker' && (host?.[BRIDGE_NAME] || host?.__TAURITAVERN__?.api && /android/i.test(host?.navigator?.userAgent ?? ''))) {
-    return exportAndroidJson(blob, name, host, timeoutMs);
+  const isAndroid = Boolean(host?.[BRIDGE_NAME]) || (Boolean(host?.__TAURITAVERN__?.api) && /android/i.test(host?.navigator?.userAgent ?? ''));
+  let priorPickerError = null;
+  if (preferBrowser === 'picker' && hasAndroidDocumentPicker(host)) {
+    try {
+      return await exportAndroidJson(blob, name, host, timeoutMs);
+    } catch (error) {
+      if (isCancelError(error) || error?.details?.reason === 'export_picker_busy') throw error;
+      priorPickerError = error;
+      // If the custom Android picker fails on a device/TT build, fall through
+      // to TT's built-in file-export runtime, mobile share, or browser export.
+      if (!host?.__TAURITAVERN__?.api) {
+        const shared = await triggerMobileShareExport(blob, name, host);
+        if (shared) return { ...shared, nativeAttempt: 'failed', reason: error?.details?.reason ?? 'export_picker_open_failed', stage: 'export_dispatch', exportAttempt: 'share' };
+        throw error;
+      }
+    }
   }
   // Honour an explicit "browser" preference for callers that want the anchor
   // download path; otherwise enter the bridge path (which can also reach the
@@ -198,6 +226,10 @@ export async function exportProductJson(data, name, {
     let downloadBlobWithRuntime;
     try{({downloadBlobWithRuntime}=await loadExporter());if(typeof downloadBlobWithRuntime!=='function')throw new Error('missing exporter');}
     catch(error){
+      if (isAndroid) {
+        const shared = await triggerMobileShareExport(blob, name, host);
+        if (shared) return { ...shared, nativeAttempt: 'unavailable', reason: 'export_module_unavailable', stage: 'export_load' };
+      }
       try{return {...await triggerBrowserExport(blob,name,documentRef),nativeAttempt:'unavailable',reason:'export_module_unavailable',stage:'export_load'};}
       catch(fallbackError){throw exportFailure('当前 TT 文件导出接口不可用；日志可使用“查看／复制文本”导出','export_module_unavailable',{stage:'exporter_load',causeError:error,fallbackError});}
     }
@@ -216,9 +248,9 @@ export async function exportProductJson(data, name, {
       if (useDirect) {
         attempt = await withExportTimeout(downloadBlobWithRuntime(blob, name), timeoutMs);
       } else {
-        // Android's explicit picker route returned above. Other hosts retain
-        // their platform export runtime (e.g. iOS native sharing).
-        pickerFallback = await withDocumentPickerFallback(blob, name, host, timeoutMs);
+        // Android's explicit picker route ran above when available. Otherwise
+        // fall through cleanly to TT's built-in file-export runtime.
+        pickerFallback = priorPickerError ? { error: priorPickerError } : await withDocumentPickerFallback(blob, name, host, timeoutMs);
         if(isCancelError(pickerFallback?.error))throw pickerFallback.error;
         if (pickerFallback?.result) attempt = pickerFallback.result;
         else attempt = await withExportTimeout(downloadBlobWithRuntime(blob, name), timeoutMs);

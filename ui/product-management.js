@@ -142,6 +142,11 @@ export function mountMemoryManagement({panel,app,run,host}){
     const key=$('[data-note-category]').value,m=selectedModule(),readonly=m?.mode==='mvu';
     for(const [attr,show]of [['data-note-subject',Boolean(m)&&!readonly||['entityFactChanges','relationshipChanges','personaChanges','commitmentChanges','awarenessChanges'].includes(key)],['data-note-target',['relationshipChanges','personaChanges'].includes(key)],['data-note-field',!m&&['entityFactChanges','personaChanges'].includes(key)],['data-note-event',key==='awarenessChanges'],['data-people',key==='events'],['data-note-module-field',Boolean(m)],['data-note',!readonly]])$(`[${attr}]`).closest('label').hidden=!show;
     const fields=$('[data-note-module-field]'),value=fields.value;fields.innerHTML=(m?.fields??[]).map(f=>`<option value="${esc(f.id)}">${esc(f.label)} · ${({text:'文字',number:'数值',boolean:'开关'})[f.type]}</option>`).join('');if(m?.fields.some(f=>f.id===value))fields.value=value;
+    if(key==='awarenessChanges'){
+      const select=$('[data-note-event]'),cur=select.value,cards=readViewState(app).cards??[];
+      select.innerHTML='<option value="">请选择事件</option>'+cards.filter(c=>c.category==='events').slice(-120).map(c=>`<option value="${esc(c.id)}">${esc(recordDescription(c).slice(0,60))}</option>`).join('');
+      select.value=cur;
+    }
     const help=$('[data-note-help]');help.hidden=!m&&key!=='conflicts';help.textContent=m?(readonly?'此区块绑定 MVU，不能手填数值。点击读取后，在扩展模块中查看。':`${m.name}：填写所选字段，开关使用 true / false。`):conflictHelp;
     $('[data-action="remember"]').hidden=Boolean(readonly);$('[data-action="note-mvu-refresh"]').hidden=!readonly;
     // The filter can only report what it can show. A person-owned module is
@@ -175,10 +180,9 @@ export function mountMemoryManagement({panel,app,run,host}){
     $('[data-note-subject]').value=subject;$('[data-note-field]').value='';$('[data-note]').value='';
     box?.scrollIntoView({block:'nearest'});$('[data-note-field]').focus({preventScroll:true});
   }
-  panel.addEventListener('shiyi-edit-memory',e=>edit(e.detail));
-  let memoryStamp='';
+  let memoryStamp='',recycleStamp='';
   function paint(state,{memory=true,batches=true}={}){
-    const nextMemoryStamp=memory?JSON.stringify([state.cardRevision??state.cards,state.modules,currentCategory.value,$('[data-search]')?.value??'']):memoryStamp;
+    const nextMemoryStamp=memory?`${state.cardRevision??0}|${(state.modules??[]).length}|${currentCategory.value}|${$('[data-search]')?.value??''}`:memoryStamp;
     if(memory&&nextMemoryStamp!==memoryStamp){memoryStamp=nextMemoryStamp;
     const counts=memoryCategoryCounts(state.cards,{q:$('[data-search]')?.value??''});
     const total=$('[data-memory-total]');if(total)total.textContent=`${$('[data-search]')?.value.trim()?'搜索命中':'全部'} ${counts.all} 项`;
@@ -188,11 +192,12 @@ export function mountMemoryManagement({panel,app,run,host}){
     if(!keys.includes(currentCategory.value)&&!['none','all'].includes(currentCategory.value))keys.push(currentCategory.value);
     const grid=$('[data-memory-categories]');grid.innerHTML=keys.map(key=>`<button type="button" role="tab" data-memory-category="${key}" aria-selected="${currentCategory.value===key}" ${currentCategory.value===key?'class="active"':''}><span>${key==='all'?'全部':CATEGORY_LABELS[key]??'记录'}</span><small>${counts[key]??0}</small></button>`).join('');
     for(const b of grid.querySelectorAll('button'))b.addEventListener('click',()=>selectCategory(b.dataset.memoryCategory));
-    const options=JSON.stringify(state.modules??[]);if(options!==lastOptions){lastOptions=options;const select=$('[data-note-category]'),value=select.value;select.innerHTML=`<optgroup label="基础区块">${categoryOptions()}</optgroup>`+(state.modules?.some(m=>!m.archived)?`<optgroup label="扩展模块">${state.modules.filter(m=>!m.archived).map(m=>`<option value="module:${esc(m.id)}">${esc(m.name)}${m.mode==='mvu'?'（MVU 只读）':''}</option>`).join('')}</optgroup>`:'');if([...select.options].some(o=>o.value===value))select.value=value;syncFields();}
-    const select=$('[data-note-event]'),value=select.value;select.innerHTML='<option value="">请选择事件</option>'+state.cards.filter(c=>c.category==='events').map(c=>`<option value="${esc(c.id)}">${esc(recordDescription(c).slice(0,60))}</option>`).join('');select.value=value;
+    const options=JSON.stringify((state.modules??[]).map(m=>[m.id,m.name,m.mode,m.archived]));if(options!==lastOptions){lastOptions=options;const select=$('[data-note-category]'),value=select.value;select.innerHTML=`<optgroup label="基础区块">${categoryOptions()}</optgroup>`+(state.modules?.some(m=>!m.archived)?`<optgroup label="扩展模块">${state.modules.filter(m=>!m.archived).map(m=>`<option value="module:${esc(m.id)}">${esc(m.name)}${m.mode==='mvu'?'（MVU 只读）':''}</option>`).join('')}</optgroup>`:'');if([...select.options].some(o=>o.value===value))select.value=value;syncFields();}
     }
     if(!batches)return;
     batchList.paint(state);
+    const nextRecycle=`${state.batchRevision??0}|${(state.deletedRecords??[]).length}|${Boolean(state.busy)}`;
+    if(nextRecycle===recycleStamp)return;recycleStamp=nextRecycle;
     const archived=$('[data-batch-recycle-list]');
     if(archived){const deleted=(state.batches??[]).filter(b=>b.status==='deleted');archived.innerHTML=deleted.map(b=>`<div class="memo-document"><span>${Number.isInteger(b.startIndex)?`${b.startIndex}–${b.endIndex} 楼`:'旧版批次'} · 已删除</span><button type="button" data-restore-archived-batch="${esc(b.id)}" ${state.busy?'disabled':''}>恢复</button></div>`).join('')||'<p class="memo-help">没有已删除的记忆批次。</p>';for(const button of archived.querySelectorAll('[data-restore-archived-batch]'))button.addEventListener('click',()=>run(()=>app.restoreBatch(button.dataset.restoreArchivedBatch),{name:'batch-management',button}));}
     $('[data-recycle]').innerHTML=(state.deletedRecords??[]).map(r=>`<div class="memo-document"><span>${esc(batchRecordDescription(r,state.modules))}</span><button type="button" data-restore-record="${esc(r.id)}">恢复</button></div>`).join('')||'<p class="memo-help">没有单独删除的记忆。批次回收站可从上方按钮打开。</p>';
@@ -213,10 +218,15 @@ export function mountDictionary({panel,app,run,save=input=>app.saveDictionaryEnt
   let page=1,snapshot=null,signature='',tagScope='',tagRecord=null;const drafts=new Map();
   const editHTML=(name,d)=>`<div class="memo-word-editor" data-word-editor="${esc(name)}"><div class="memo-word-identity">${field('正式名称',`<input data-word-name value="${esc(d.name)}">`)}${field('别称',`<input data-word-aliases value="${esc(d.aliases)}">`)}</div>${field('关联检索词',`<input data-word-related value="${esc(d.indexWords)}">`)}<div class="memo-actions"><button type="button" data-word-save="${esc(name)}">保存校正</button><button type="button" data-word-cancel="${esc(name)}">取消</button></div></div>`;
   function paint(s){
-    snapshot=s;const q=$('[data-dictionary-search]').value.trim().toLocaleLowerCase(),byId=new Map((s.cards??[]).map(card=>[card.id,card]));
+    snapshot=s;
+    const q=$('[data-dictionary-search]').value.trim().toLocaleLowerCase();
+    const showDeleted=$('[data-dictionary-deleted]').checked;
+    const quickStamp=`${s.dictRevision??0}|${s.cardRevision??0}|${q}|${showDeleted}|${page}|${[...drafts.keys()].join(',')}`;
+    if(signature===quickStamp)return;signature=quickStamp;
+    const byId=new Map((s.cards??[]).map(card=>[card.id,card]));
     const importance=entry=>Math.max(0,...(entry.sources??[]).map(source=>{const card=byId.get(source.id);return card&&card.category!=='knowledge'&&Number.isInteger(card.importanceLevel)?card.importanceLevel:0;}));
-    const entries=(s.dictionary?.entries??[]).filter(e=>!e.deleted||$('[data-dictionary-deleted]').checked).filter(e=>`${e.name} ${e.aliases.join(' ')} ${(e.indexWords??[]).join(' ')}`.toLocaleLowerCase().includes(q)).sort((a,b)=>importance(b)-importance(a)||(b.sources?.length??0)-(a.sources?.length??0)||a.name.localeCompare(b.name,'zh-CN'));
-    const pages=Math.max(1,Math.ceil(entries.length/20));page=Math.min(pages,page);const stamp=JSON.stringify([entries.map(e=>[e,importance(e)]),s.dictionary?.tags,q,page,[...drafts.keys()]]);if(signature===stamp)return;signature=stamp;
+    const entries=(s.dictionary?.entries??[]).filter(e=>!e.deleted||showDeleted).filter(e=>`${e.name} ${e.aliases.join(' ')} ${(e.indexWords??[]).join(' ')}`.toLocaleLowerCase().includes(q)).sort((a,b)=>importance(b)-importance(a)||(b.sources?.length??0)-(a.sources?.length??0)||a.name.localeCompare(b.name,'zh-CN'));
+    const pages=Math.max(1,Math.ceil(entries.length/20));page=Math.min(pages,page);
     $('[data-dictionary-count]').textContent=`${entries.length} 个词条 · ${page} / ${pages} 页`;
     // 只收了人物时明说：模型常常只把人物写进 entities，地名/组织/物品要靠它按合同补。
     const kinds=dictionaryKinds(s.dictionary?.entries??[]),labels=Object.entries(kinds).map(([kind,n])=>`${kind} ${n}`).join(' · ');

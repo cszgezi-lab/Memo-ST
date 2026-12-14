@@ -1,5 +1,6 @@
 import { sha256 } from './utils.js';
 import {narrativeReading,narrativeReadingText} from './narrative-reading.js';
+import { stripNonStoryRpgBlocks } from './memo2-summary.js';
 
 const readingCache=new WeakMap(),projectionCache=new WeakMap(),verifiedText=new WeakMap(),recallProjections=new WeakSet();
 
@@ -89,8 +90,10 @@ export function evidenceTerms(record, tokens, extraNames = []) {
 // Paragraphs are indivisible: don't shorten away a refusal/condition to fit a
 // budget. Adjacent paragraphs retain attribution/context. Packing may omit the
 // entire quote, but it must never emit an unqualified prefix of it.
-export function sourceRecallExcerpt(record, tokens, extraNames = []) {
-  const text = originalSourceText(record);
+export function sourceRecallExcerpt(record, tokens, extraNames = [], { maxChars = 360 } = {}) {
+  const rawText = originalSourceText(record);
+  if (!rawText) return '';
+  const text = stripNonStoryRpgBlocks(rawText, { stripBilingual: true });
   if (!text) return '';
   const brief = [record.description, record.recallSummary].filter(Boolean).join('\n').toLocaleLowerCase();
   const terms = evidenceTerms(record, tokens, extraNames);
@@ -100,19 +103,18 @@ export function sourceRecallExcerpt(record, tokens, extraNames = []) {
     .filter(p => p.hits).sort((a, b) => b.hits - a.hits || a.index - b.index);
   if (!ranked.length) return '';
   const index = ranked[0].index;
-  // The first mention can be an OLD permission. Preserve other matching
-  // passages with explicit restrictions/knowledge/state changes, even when
-  // separated by scenery. These are source quotes, not inferred corrections.
-  const guard=/不|未|无权|拒绝|禁止|取消|撤回|改为|改期|收回|归还|交还|放回|只有|仅限|只限|必须|前提|条件|允许|许可|才(?:能|可|知道|得知)|获知|知情|\b(?:not|never|only|unless|until|revoked|cancelled|canceled)\b/iu;
-  const included=new Set();
-  for(let n=Math.max(0,index-1);n<=Math.min(paragraphs.length-1,index+1);n++)included.add(n);
-  // A separately matching restriction must survive, but its neighboring
-  // paragraphs may concern another stage, subject or instruction block.
-  for(const p of ranked)if(guard.test(paragraphs[p.index]))included.add(p.index);
+  // Require multi-char explicit restriction/negation phrases so single-char 不|未
+  // can never drag 15-25 unrelated paragraphs into a multi-KB excerpt.
+  const guard=/不是|没有|并未|尚未|无权|拒绝|禁止|取消|撤回|改为|改期|收回|归还|交还|放回|只有|仅限|只限|前提|条件|允许|许可|才(?:能|可|知道|得知)|获知|知情|\b(?:not|never|only|unless|until|revoked|cancelled|canceled)\b/iu;
+  const included=new Set([index]);
+  if(index+1<paragraphs.length && paragraphs[index].length + paragraphs[index+1].length <= maxChars) included.add(index+1);
+  for(const p of ranked.slice(1,4)){
+    if(included.size>=3)break;
+    if(guard.test(paragraphs[p.index]))included.add(p.index);
+  }
   const indices=[...included].sort((a,b)=>a-b);
-  const excerpt=indices.map((n,i)=>(i&&n>indices[i-1]+1?'\n\n':'')+paragraphs[n]).join('');
-  // Mentioning an object is not completeness ("battery removed" can omit
-  // where it was stored). Only exact coverage of the source passage qualifies.
+  let excerpt=indices.map((n,i)=>(i&&n>indices[i-1]+1?'\n':'')+paragraphs[n].trim()).join('\n').trim();
+  if(excerpt.length>maxChars)excerpt=`${excerpt.slice(0,maxChars).trimEnd()}…`;
   return brief.replace(/\s+/gu,'').includes(excerpt.toLocaleLowerCase().replace(/\s+/gu,'')) ? '' : excerpt;
 }
 

@@ -1,5 +1,6 @@
 import { ShiyiError } from './errors.js';
 import { providerEnvelopeFailure } from './product-feedback.js';
+import { geminiBase, geminiModel } from './provider-gemini.js';
 
 const STATUS_TEXT = new Map([
   ['bad request', 400], ['unauthorized', 401], ['forbidden', 403],
@@ -56,7 +57,7 @@ async function checkNativeEnvelope(response) {
 /** Original SillyTavern 1.17/1.19 public routes; no host connection or secret writes. */
 export function createSTProductFetch(host, fetchImpl = globalThis.fetch) {
   if (typeof fetchImpl !== 'function') throw new ShiyiError('fetch implementation is required', 'PROVIDER_FETCH_UNAVAILABLE');
-  return async (url, init = {}) => {
+  const productFetch = async (url, init = {}) => {
     let transport = 'browser_direct';
     try {
       const target = new URL(url);
@@ -104,4 +105,40 @@ export function createSTProductFetch(host, fetchImpl = globalThis.fetch) {
       throw error;
     }
   };
+  productFetch.gemini = async (profile, resource, payload, init = {}) => {
+    let transport = 'st_native';
+    try {
+      const headers = requestHeaders(host);
+      if (!headers) throw new ShiyiError('Gemini 原生需要酒馆的模型连接通道', 'PROVIDER_PROFILE_INVALID');
+      const upstream = {
+        chat_completion_source: 'makersuite',
+        reverse_proxy: geminiBase(profile.url),
+        proxy_password: profile.apiKey ?? '',
+        custom_include_headers: JSON.stringify(init.headers ?? {}),
+      };
+      const list = resource === 'models';
+      if (!list) {
+        const format = payload?.response_format;
+        const supported = ['messages', 'max_tokens', 'temperature', 'top_p', 'top_k', 'seed', 'stop', 'tools', 'tool_choice'];
+        const generation = Object.fromEntries(supported.filter(key => Object.hasOwn(payload ?? {}, key)).map(key => [key, payload[key]]));
+        if (typeof generation.stop === 'string') generation.stop = [generation.stop];
+        Object.assign(upstream, generation, {
+          model: geminiModel(payload?.model ?? profile.model),
+          type: 'quiet', use_sysprompt: true, stream: payload?.stream === true,
+          custom_exclude_body: JSON.stringify(['safetySettings']),
+          ...(format?.type === 'json_object' || format?.type === 'json_schema' ? { responseMimeType: 'application/json' } : {}),
+          ...(format?.type === 'json_schema' ? { responseSchema: format.json_schema.schema } : {}),
+        });
+      }
+      const response = await fetchImpl.call(host, `/api/backends/chat-completions/${list ? 'status' : 'generate'}`, {
+        method: 'POST', headers, credentials: 'same-origin', signal: init.signal,
+        body: JSON.stringify(upstream),
+      });
+      return !list && payload?.stream === true ? response : await checkNativeEnvelope(response);
+    } catch (error) {
+      if (error && typeof error === 'object') error.details = { ...error.details, transport };
+      throw error;
+    }
+  };
+  return productFetch;
 }

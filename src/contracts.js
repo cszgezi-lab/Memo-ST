@@ -1054,7 +1054,7 @@ export function validateSummaryBatch(batch) {
   return { valid: errors.length === 0, errors };
 }
 
-export function splitSummaryBatch(batch, { maxInputUnits = 12000, groups = null } = {}) {
+export function splitSummaryBatch(batch, { maxInputUnits = 12000, groups = null, measureUnits = null } = {}) {
   const check = validateSummaryBatch(batch);
   if (!check.valid) throw new ValidationError('invalid SummaryBatch', check.errors);
   const messages = batch.sourceMessages;
@@ -1087,7 +1087,7 @@ export function splitSummaryBatch(batch, { maxInputUnits = 12000, groups = null 
   if (groups) {
     for (const group of groups) { current = group; flush(); }
   } else for (const message of messages) {
-    const units = estimateUnits(message.text);
+    const units = typeof measureUnits === 'function' ? measureUnits(message) : estimateUnits(message.text);
     if (current.length && currentUnits + units > limit) flush();
     if (units <= limit) {
       current.push(message);

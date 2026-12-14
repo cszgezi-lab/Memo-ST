@@ -18,11 +18,12 @@ export function compileEventPacket(entries){
   const groups=new Map();let run=0,lastKey=null;
   for(const entry of entries){
     const key=eventKey(entry.record),base=key?`event:${key}`:`record:${entry.record.id}`;
-    // Compact sending keeps the admitted order. Never collect a later A
-    // across B merely because its event/category matches an earlier A.
-    const compactKey=entry.module?`${base}:${entry.module.key}`:null;
+    // Compact sending keeps the admitted order. Group consecutive entries
+    // sharing the same verified eventKey even across module boundaries so
+    // an event and its linked floor summary can factor shared metadata.
+    const compactKey=key?base:(entry.module?`${base}:${entry.module.key}`:null);
     if(compactKey!==lastKey)run++;
-    const id=entry.module?`${run}:${compactKey}`:base;lastKey=compactKey;
+    const id=compactKey?`${run}:${compactKey}`:base;lastKey=compactKey;
     if(!groups.has(id))groups.set(id,[]);
     groups.get(id).push(entry);
   }

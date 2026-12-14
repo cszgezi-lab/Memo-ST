@@ -7,6 +7,30 @@ export const factSubject = record => record.entity??record.entityId;
 export const factKey = record => record.fieldKey??record.field??record.key;
 
 const CASH_FIELD=/^(?:(日元|美元|人民币|港元|欧元|英镑|金币|银币|铜币))?(?:现金余额|现金持有量|持有现金|现金)$/u;
+const BOGUS_PIPE_VAL_RE=/^(?:\||\|-|\|\+|>|>-|>\+)$/u;
+
+export function isTimestampSplitFact(record){
+  if(record?.customModuleId||record?.fieldId)return false;
+  const k=String(factKey(record)??'').trim(),v=String(factValue(record)??'').trim();
+  return k.length>18&&/\d{1,2}$/u.test(k)&&/^\d{2}(?:\D|$)/u.test(v);
+}
+
+export function healFactRecordForDisplay(record){
+  if(!isTimestampSplitFact(record))return record;
+  const k=String(factKey(record)??'').trim(),v=String(factValue(record)??'').trim();
+  const healedVal=`${k}:${v}`;
+  return {
+    ...record,
+    field:'阶段状态',
+    ...(Object.hasOwn(record,'key')?{key:'阶段状态'}:{}),
+    ...(record.fieldKey?{fieldKey:'阶段状态'}:{}),
+    ...(Object.hasOwn(record,'fieldLabel')?{fieldLabel:'阶段状态'}:{}),
+    to:healedVal,
+    ...(Object.hasOwn(record,'value')?{value:healedVal}:{}),
+    ...(Object.hasOwn(record,'newValue')?{newValue:healedVal}:{}),
+    description:`${factSubject(record)} · 阶段状态：${healedVal}`,
+  };
+}
 
 export function cashUnit(record){
   if(record.customModuleId||record.fieldId)return null;
@@ -136,9 +160,12 @@ export function factImportance(record){
 }
 export function characterProfiles(cards=[]) {
   const profiles=new Map();
-  for(const card of cards){
+  for(const rawCard of cards){
+    if(rawCard?.category!=='entityFactChanges'||rawCard.customModuleId)continue;
+    if(BOGUS_PIPE_VAL_RE.test(String(factValue(rawCard)??'').trim()))continue;
+    const card=healFactRecordForDisplay(rawCard);
     const subject=factSubject(card),key=factKey(card);
-    if(card.category!=='entityFactChanges'||card.customModuleId||typeof subject!=='string'||!subject.trim()||typeof key!=='string')continue;
+    if(typeof subject!=='string'||!subject.trim()||typeof key!=='string')continue;
     if(!profiles.has(subject))profiles.set(subject,{id:`profile:${subject}`,subject,fields:[],records:[]});
     const profile=profiles.get(subject);profile.records.push(card);
     let field=profile.fields.find(f=>f.key===key);
@@ -163,8 +190,10 @@ export function characterProfiles(cards=[]) {
 // validFrom, identifies a successor. Same-moment disagreements stay together.
 export function currentAttributeRecords(records,{subject}={}){
   const groups=new Map();
-  for(const record of records){
-    if(record?.category!=='entityFactChanges'||!factSubject(record)||!factKey(record))continue;
+  for(const rawRecord of records){
+    if(rawRecord?.category!=='entityFactChanges'||!factSubject(rawRecord)||!factKey(rawRecord))continue;
+    if(BOGUS_PIPE_VAL_RE.test(String(factValue(rawRecord)??'').trim()))continue;
+    const record=healFactRecordForDisplay(rawRecord);
     const key=stableStringify([subject??factSubject(record),attributeField(record),cashUnit(record),
       record.account??null,record.scope??null,record.context??null,record.customModuleId??null,record.fieldId??null,
       record.epistemicStatus??null]);
@@ -187,12 +216,14 @@ export function currentAttributeRecords(records,{subject}={}){
 
 export function attributeFieldGroups(records, subject){
   const fields=new Map();
-  for(const record of records){
+  for(const rawRecord of records){
+    if(BOGUS_PIPE_VAL_RE.test(String(factValue(rawRecord)??'').trim()))continue;
+    const record=healFactRecordForDisplay(rawRecord);
     const field=attributeField(record)??'属性';
     const rows=fields.get(field)??[];
     rows.push(record);fields.set(field,rows);
   }
-  return [...fields].map(([field,rows])=>({field,...currentAttributeRecords(rows,{subject})}));
+  return [...fields].map(([field,rows])=>({field,...currentAttributeRecords(rows,{subject})})).filter(g=>g.current.length>0);
 }
 // Only identical fact payload AND guards may be omitted from a recall packet.
 // Different dates, belief holders, values or scoped custom modules stay distinct.

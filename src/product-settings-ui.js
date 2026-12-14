@@ -3,13 +3,32 @@ import { PRODUCT_SETTING_REGISTRY as registry } from './product-settings.js';
 export const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const button = (action, label, primary = false) => `<button type="button" data-action="${action}" ${primary ? 'class="memo-primary"' : ''}>${label}</button>`;
 export const field = (label, input) => `<label class="memo-field"><span>${label}</span>${input}</label>`;
-const names = { base:'自动补接口路径', exact:'完整地址（不补路径）', none:'无需 Key', bearer:'标准 Key（默认）', 'api-key':'x-api-key（服务商要求时）', inherit:'沿用记录偏好', ask_manual:'手动总结时填写', ask_every:'每次总结前填写', disabled:'关闭', broadcast:'各类别均衡召回', leader_only:'仅指定通道', original:'原创', fanfiction:'同人', system:'系统', user:'用户', start:'请求开头', before_last:'最后一条消息前' };
+const names = { base:'自动补接口路径', exact:'完整地址（不补路径）', none:'无需 Key', bearer:'标准 Key（默认）', 'api-key':'x-api-key（服务商要求时）', inherit:'沿用记录偏好', ask_manual:'手动总结时填写', ask_every:'每次总结前填写', disabled:'关闭', broadcast:'各类别均衡召回', leader_only:'仅指定通道', original:'原创', fanfiction:'同人', system:'系统', user:'用户', start:'系统资料区（请求开头）', depth_4:'近 4 条对话前（类 @D4 世界书位）', before_last:'本轮输入前（文风协议之上，省缓存 · 推荐）' };
 const copy = {
+  memo2Enabled:['事件式记忆整理','按事件归档与覆盖式演进，自动维护知情人、关系演变与长期伏笔。'],
+  memo2YamlOutput:['结构化记忆注入','按近期事件、关系演变、长期伏笔与远期关联分块注入。'],
+  autoStripRpgBlocks:['自动过滤非正文标签','在标签管理规则之后补充过滤常见状态栏与思考链块。'],
+  hotWindowFloors:['近期细节窗口（楼数）','默认 50 楼，优先保留近期事件完整细节。'],
+  warmWindowFloors:['近期概况窗口（楼数）','默认 200 楼，保留近期主线与事件演进。'],
+  recentBudgetUnits:['近期事件预算','默认 6000 单位。'],
+  activeStateBudgetUnits:['关系与长期伏笔预算','默认 3000 单位。'],
+  coldRecallBudgetUnits:['远期关联召回预算','默认 3500 单位。'],
+  focusBudgetUnits:['重点事件优先预算','默认 2500 单位。'],
+  coldRecallLimit:['远期召回条数上限','默认 8 条。'],
+  starButtonEnabled:['楼层重点标记','在聊天消息顶栏与最新楼层底部显示重点标记按钮。'],
+  starRenderTailCount:['楼层标记挂载尾窗楼数','仅在最近可见消息挂载标记按钮。'],
+  directoryInjectionEnabled:['远期速查目录','为较早历史生成单行事件速查目录。'],
+  rawDetailSniperEnabled:['往期原文补漏',''],
+  directoryBudgetUnits:['远期速查预算','默认 1200 单位。'],
+  focusSummaryFollowSummary:['沿用日常总结连接（默认）','关闭后可为“重点”单独配置模型。'],
+  focusSummaryOutputTokens:['重点回复上限（Token，0为不限）','默认 8192。'],
+  focusSummaryDeadlineMs:['重点超时（毫秒）','默认 300000（5 分钟）。'],
  summaryCurrentOnly:['仅总结本批正文（不发送旧资料）','开启后只发送选定楼层提取的正文，不附旧记忆、衔接楼层或外部状态；跨批接续可能重复。仅对新建或重新生成的批次生效。'],
   knowledgeFollowAssistant:['沿用配置助手连接（默认）','已有助手 / 总结 API 就能分析资料，无需重复填写。关闭后使用本卡的独立地址、模型与 Key；不改其他任务。'],
   knowledgeOutputTokens:['字典分析回复上限（Token）','推荐 4096；每次最多分析约 6000 字原文，原文始终完整保存，AI 不负责压缩或改写资料。'],
-  dynamicPersonaEvery:['每多少楼更新人物',''],
-  dynamicPersonaKeepRecent:['保留最近多少楼（推荐 2）',''],
+  dynamicPersonaEvery:['动态人设巡检周期（楼）','默认 40 楼巡检一次，按单角色对手戏水位线 1对1 深度演进。'],
+  dynamicPersonaKeepRecent:['保留最近多少楼（默认 2）','保留近期楼层原文，给修改与重生成留出缓冲空间。'],
+  dynamicPersonaShieldStatic:['安全接管原书纯静态人物条目','默认开启：仅在内存中替换经原书源码校验确认不含 EJS/变量脚本的纯静态人物条目；原卡文件与含 EJS/阶段脚本条目自动保护放行。'],
   dynamicPersonaInputUnits:['人设输入预算（估算）','推荐 24000；包含正文、原书和已有材料。超限会明确提示，不偷偷拆分你选的批次。'],
   dynamicPersonaOutputTokens:['人设回复上限（Token，0 为不设上限）','默认 0：不发送上限，跟随接口上限，避免浓缩人物输出。设数值则限制本次回复长度；不影响已保存的完整档案。'],
   dynamicPersonaJsonMode:['人设强制 JSON 输出','仅供支持 response_format 的接口按需开启。空响应可能触发一次不带此参数的重试；普通人设更新无需开启。'],
@@ -34,14 +53,14 @@ const copy = {
   excludedTags:['忽略的正文标签','标签中的内容不参与总结，用逗号分隔。'],
   injectionEnabled:['自动注入相关记忆','发送聊天时，把相关记忆加入本轮请求。'],
   injectionLogEnabled:['保存注入日志','本聊天保留最近 30 次结果及注入片段；不保存 Key 或完整 API 请求，导出默认不含剧情内容。'],
-  retrievalLimit:['历史记忆最多注入几条','不含全量人物档案。'],
-  retrievalBudgetUnits:['历史记忆注入长度上限','不限制每人当前属性。关系、台词和人设变化算在这条上限里。'],
+  retrievalLimit:['历史记忆最多注入几条','上限值，宁缺毋滥；不含人物当前记录。'],
+  retrievalBudgetUnits:['历史记忆注入长度上限','按相关性自动筛选，不强行凑满；关系、台词和人设变化计入此上限。'],
   timeProtection:['注入日期参照','附带事件日期和时间关系。'],
-  personaEnabled:['注入人物属性与关系','整份带入已启用的属性、人设变化与关系，不设人物篇幅上限。'],
+  personaEnabled:['注入人物属性与关系','按在场/询问/顺带提及自动分级带入相关属性与知情。'],
   performanceEnabled:['注入演绎提示','使用有记录依据的变化，不编造内心。'],
   dialogueEnabled:['注入关键对话','仍重要的台词随相关人物带入；历史台词按需使用，不要求复读。'],
   journalEnabled:['注入角色心迹','当前阶段随人物带入，私密心迹不赋予他人知情；过去阶段在回顾时调用。'],
-  injectionPosition:['记忆放置位置',''], injectionRole:['记忆消息角色',''],
+  injectionPosition:['记忆注入位置','默认在玩家本轮输入前，自动避开尾部文风协议。'], injectionRole:['记忆消息角色',''],
   vectorEnabled:['向量检索','按语义寻找记忆；需要配置向量 API。'],
   vectorAutoUpdate:['后台更新索引','启用向量后，记忆变化会自动调用向量 API 补建索引，不等待发送聊天时才处理。'],
   rerankEnabled:['重排筛选','再次比较候选记忆的相关性；需要配置重排 API。'],
@@ -90,13 +109,20 @@ export function setting(key, label, help, placeholder = '') {
   return key==='aliases'?`<details class="memo-option-group"><summary>手动字典文本（高级）</summary>${html}</details>`:html;
 }
 const fields = keys => keys.map(key => setting(key)).join('');
+const chatFormats={base:'OpenAI 兼容',exact:'OpenAI 兼容 · 完整端点',gemini:'Gemini 原生'};
+function chatFormatField(prefix){
+  const key=prefix+'EndpointMode';
+  const options=registry[key].values.map(value=>`<option value="${value}">${chatFormats[value]}</option>`).join('');
+  return field('接口格式',`<select data-setting="${key}">${options}</select>`);
+}
 const advanced = (title, keys) => `<details class="memo-advanced memo-option-group"><summary>${title}</summary>${fields(keys)}</details>`;
 const card = (title, body) => `<details class="memo-card memo-option-group"><summary><h4>${title}</h4></summary>${body}</details>`;
 
 export const SETTING_GROUPS = Object.freeze({
+  memo2: ['memo2Enabled','memo2YamlOutput','autoStripRpgBlocks','starButtonEnabled','starRenderTailCount','directoryInjectionEnabled','directoryBudgetUnits','hotWindowFloors','warmWindowFloors','recentBudgetUnits','activeStateBudgetUnits','coldRecallBudgetUnits','focusBudgetUnits','coldRecallLimit'],
   recording: ['summaryCurrentOnly','messageCount','summaryReviewEnabled','summaryStaged','recordingRules','focusMode','autoMergeEnabled','autoQualityEnabled','qualityBatchRecords','inputBudgetUnits','outputBudgetUnits','excludedTags','summaryBatchSize'],
   automatic: ['autoSummaryEnabled','autoSummaryEvery','autoKeepRecent'],
-  injection: ['injectionEnabled','retrievalLimit','retrievalBudgetUnits','timeProtection','personaEnabled','performanceEnabled','dialogueEnabled','journalEnabled','injectionPosition','injectionRole','injectionLogEnabled','skillEvidenceEnabled'],
+  injection: ['injectionEnabled','injectionPosition','retrievalLimit','retrievalBudgetUnits','starButtonEnabled','directoryInjectionEnabled','rawDetailSniperEnabled','timeProtection','personaEnabled','performanceEnabled','dialogueEnabled','journalEnabled','injectionRole','injectionLogEnabled','skillEvidenceEnabled'],
   vectors: ['vectorEnabled','vectorAutoUpdate'],
   retrieval: ['rerankEnabled','tagRecallEnabled','tagCandidateLimit','retrievalCandidateLimit','rerankMaxCandidates','bm25K1','bm25B','vectorWeight','fusionLocalWeight','fusionRankConstant','distributedEnabled','distributedStrategy','distributedChannel','retrievalTimeoutMs','vectorTimeoutMs','rerankTimeoutMs'],
   world: ['knowledgeEnabled'],
@@ -105,9 +131,10 @@ export const SETTING_GROUPS = Object.freeze({
 });
 export function settingsSection(kind) {
   const keys = SETTING_GROUPS[kind];
+  if (kind === 'memo2') return card('Memo 2.0 架构与三层宽裕预算',fields(['memo2Enabled','memo2YamlOutput','autoStripRpgBlocks','starButtonEnabled','directoryInjectionEnabled'])+'<div class="memo-grid">'+fields(['starRenderTailCount','directoryBudgetUnits','hotWindowFloors','warmWindowFloors','recentBudgetUnits','activeStateBudgetUnits','coldRecallBudgetUnits','focusBudgetUnits','coldRecallLimit'])+'</div><p class="memo-help">默认总预算约 13,500–16,000 单位（按次计费宽裕配置，不压缩丢细节）。旧版 1.x 记忆档案无需重跑即可自动分层召回并生成大事记速查表。</p>');
   if (kind === 'recording') return card('共同记录偏好',fields(['summaryCurrentOnly','recordingRules','focusMode'])+'<p class="memo-help">正常游戏只需配置 API 与自动楼层规则。下方校对不是必需，开启会增加请求与等待；已有选择不会因升级改变。</p>'+advanced('可选校对（额外调用）',['summaryReviewEnabled','summaryStaged','autoMergeEnabled','autoQualityEnabled','qualityBatchRecords'])+button('per-call-mode','使用单次主总结（关闭额外校对）')+'<p class="memo-help">双次复核：每批两次；分工总结：每批两次；自动校对与合并还会按候选追加请求。双次模式超过预算会提示调整，不暗中拆批。</p>'+advanced('总结高级设置',['messageCount','inputBudgetUnits','outputBudgetUnits','excludedTags','summaryBatchSize']));
   if (kind === 'automatic') return card('自动总结',setting('autoSummaryEnabled').replace('<input','<input disabled')+fields(['autoSummaryEvery','autoKeepRecent'])+field('当前聊天从哪楼起算','<input data-auto-start type="number" min="0" value="1">')+'<p class="memo-help">新聊天默认从第 1 楼；需要包含开场白可填 0。老聊天会接着已连续总结的楼层处理。改起点只改变后续处理范围，不伪造此前的总结。</p><div class="memo-packet" data-auto-progress role="status"></div><div class="memo-actions"><button type="button" data-action="auto-save">保存自动设置</button></div><div class="memo-actions"><button type="button" data-action="auto-start">启用自动</button><button type="button" data-action="auto-pause">暂停自动</button><button type="button" data-action="auto-process">处理下一批</button></div>');
-  if (kind === 'injection') return card('注入内容',fields(['injectionEnabled','retrievalLimit','retrievalBudgetUnits','timeProtection','personaEnabled','performanceEnabled','dialogueEnabled','journalEnabled','skillEvidenceEnabled'])+'<div hidden data-injection-internals>'+fields(['injectionPosition','injectionRole','injectionLogEnabled'])+'</div>');
+  if (kind === 'injection') return card('注入内容',fields(['injectionEnabled','injectionPosition','retrievalLimit','retrievalBudgetUnits','starButtonEnabled','directoryInjectionEnabled','rawDetailSniperEnabled','timeProtection','personaEnabled','performanceEnabled','dialogueEnabled','journalEnabled','skillEvidenceEnabled'])+'<div hidden data-injection-internals>'+fields(['injectionRole','injectionLogEnabled'])+'</div>');
   if (kind === 'vectors') return card('向量索引',fields(keys));
   if (kind === 'retrieval') return card('召回策略', fields(['rerankEnabled','retrievalCandidateLimit','rerankMaxCandidates']) + advanced('标签辅助召回',['tagRecallEnabled','tagCandidateLimit']) + advanced('关键词与融合',['bm25K1','bm25B','vectorWeight','fusionLocalWeight','fusionRankConstant']) + advanced('分类检索',['distributedEnabled','distributedStrategy','distributedChannel']) + advanced('超时保护',['retrievalTimeoutMs','vectorTimeoutMs','rerankTimeoutMs']));
   if(kind==='dictionary')return card('字典设置',fields(keys));
@@ -118,32 +145,34 @@ export function settingsSection(kind) {
 export const API_INFO = Object.freeze({
   personaReview:{prefix:'personaReview',title:'人设辅助精修（可选）',help:'每批最多选择一个重要且需要整理的人物，独立配置快速模型；默认不启用，不改变动态人设主模型。',resource:'/chat/completions'},
   knowledge: {prefix:'knowledge',title:'知识库分析模型',help:'导入世界书或资料后提取人物、别称与检索标签。原文由本机解析并完整保存；向量索引使用单独的向量 API。',resource:'/chat/completions'},
-  summary: { prefix:'provider', title:'总结模型', help:'整理你选择的聊天楼层，提取事件、人物、关系与知情者。不会替代主聊天模型。', resource:'/chat/completions' },
-  dynamicPersona: {prefix:'dynamicPersona',title:'动态人设模型',help:'有自己的开关和楼层周期。独立地址、模型和 Key 都留空时沿用总结连接；也可单独配置。',resource:'/chat/completions'},
+  summary: { prefix:'provider', title:'日常总结模型', help:'按事件归档与演进更新，同步维护关系演变与长期伏笔。', resource:'/chat/completions' },
+  focusSummary: { prefix:'focusSummary', title:'重点模型', help:'用于指定区间的重点事件整理，可沿用日常总结连接或单独配置模型。', resource:'/chat/completions' },
+  dynamicPersona: {prefix:'dynamicPersona',title:'动态人设模型',help:'负责 1对1 角色 YAML 深度演进与声口打磨。留空时沿用日常总结连接；也可单独配置。',resource:'/chat/completions'},
   supplement: { prefix:'supplement', title:'辅助整理模型', help:'分工总结的第二阶段：人物属性、知情、关系与演绎；同时负责合并核对、缺项校对和引用纠错。可选择服务商提供的 Flash 等快速模型。', resource:'/chat/completions' },
   assistant: { prefix:'assistant', title:'配置助手', help:'理解你的要求和配置文件，生成可确认、可应用的设置方案。', resource:'/chat/completions' },
   embedding: { prefix:'embedding', title:'向量模型', help:'按意思寻找相关记忆。可点击补齐推荐值，再填写对应服务商的 Key；也可使用其他服务商。', resource:'/embeddings' },
   rerank: { prefix:'rerank', title:'重排模型', help:'配置后从候选记忆里挑出更相关的内容；未配置时使用本地检索。', resource:'/rerank' },
 });
 export function apiSettingsHTML() {
-  const order=['summary','dynamicPersona','assistant','knowledge','embedding','rerank','personaReview','supplement'];
-  const renderCard=([kind, {prefix, title, help, resource}]) => `<details class="memo-api-card memo-api-row memo-option-group" data-api-card="${kind}"><summary class="memo-api-channel"><span><strong>${title}</strong><small data-api-summary="${kind}">${esc(apiConnectionSummary(kind))}</small></span><span class="memo-api-edit-hint">编辑</span></summary><div class="memo-api-editor"><p class="memo-help">${help}</p>${kind==='summary'?`<div data-summary-api-presets><label class="memo-field"><span>连接预设</span><select data-api-preset-select><option value="">选择已保存的连接预设</option></select></label><label class="memo-field"><span>预设名称</span><input data-api-preset-name maxlength="60" placeholder="例如 Gemini 或 DeepSeek" autocomplete="off"></label><div class="memo-actions"><button type="button" data-api-preset-save>保存预设</button><button type="button" data-api-preset-load disabled>读取预设</button></div><p class="memo-help" data-api-preset-status role="status">保存地址、模型、Key 和总结请求参数；仅存本机，不加入导出。同名保存会更新预设。</p></div>`:''}
-    ${['assistant','supplement','knowledge'].includes(kind) ? setting(kind==='knowledge'?'knowledgeFollowAssistant':`${kind}FollowSummary`) + `<p class="memo-inherited memo-help" data-inherited="${kind}"></p>` : ''}
+  const order=['summary','focusSummary','dynamicPersona','assistant','knowledge','embedding','rerank','personaReview','supplement'];
+  const renderCard=([kind, {prefix, title, help, resource}]) => `<details class="memo-api-card memo-api-row memo-option-group" data-api-card="${kind}"><summary class="memo-api-channel"><span><strong>${title}</strong><small data-api-summary="${kind}">${esc(apiConnectionSummary(kind))}</small></span><span class="memo-api-edit-hint">编辑</span></summary><div class="memo-api-editor"><p class="memo-help">${help}</p>${kind==='summary'?`<div data-summary-api-presets><label class="memo-field"><span>连接预设</span><select data-api-preset-select><option value="">选择已保存的连接预设</option></select></label><label class="memo-field"><span>预设名称</span><input data-api-preset-name maxlength="60" placeholder="例如 Gemini 或 DeepSeek" autocomplete="off"></label><div class="memo-actions"><button type="button" data-api-preset-save>保存预设</button><button type="button" data-api-preset-load disabled>读取到日常总结</button></div><p class="memo-help" data-api-preset-status role="status">保存地址、模型、Key 和总结请求参数；仅存本机，不加入导出。同名保存会更新预设。</p></div>`:''}
+    ${['focusSummary','assistant','supplement','knowledge'].includes(kind) ? setting(kind==='knowledge'?'knowledgeFollowAssistant':`${kind}FollowSummary`) + `<p class="memo-inherited memo-help" data-inherited="${kind}"></p>` : ''}
     <div data-api-fields="${kind}">
     <div data-api-connection="${kind}">
-    ${setting(`${prefix}Endpoint`, 'API 地址', kind==='summary'?'填写 OpenAI 兼容服务的 API 地址，可使用第三方转换桥。':`基础地址只补 ${resource}，不自动添加 /v1。`, '填写你的服务商地址')}
-    ${field('API Key', `<input type="password" autocomplete="new-password" data-key="${kind}" placeholder="无需认证的服务可以留空"><small class="memo-help">随 API 保存到本机 TT 数据，重启自动恢复；不加入助手消息或拾忆导出。${['embedding','rerank'].includes(kind) ? '硅基流动需要填写 Key。' : ''}</small>`)}
+    ${registry[`${prefix}EndpointMode`].values.includes('gemini')?chatFormatField(prefix):''}
+    ${setting(`${prefix}Endpoint`, 'API 地址', registry[`${prefix}EndpointMode`].values.includes('gemini')?'填写服务提供的地址。Gemini 原生可填反代基础地址，例如 http://127.0.0.1:8080。':`基础地址只补 ${resource}，不自动添加 /v1。`, '填写你的服务商地址')}
+    ${field('API Key', `<input type="password" autocomplete="new-password" data-key="${kind}" placeholder="无需认证的服务可以留空"><small class="memo-help">随 API 保存到本机酒馆数据，重启自动恢复；不加入助手消息或拾忆导出。${['embedding','rerank'].includes(kind) ? '硅基流动需要填写 Key。' : ''}</small>`)}
     <p class="memo-help" data-key-status="${kind}" role="status"></p>
     </div>
     <div class="memo-model-picker"><div class="memo-top"><span>选择模型</span>${button(`models-${kind}`, '拉取模型列表')}</div>
     <label class="memo-field"><span class="memo-sr-only">${title}模型列表</span><select data-model-list="${kind}" disabled><option value="">先拉取模型列表，也可以在下方直接输入</option></select></label>
     ${setting(`${prefix}Model`, '模型名称', '', kind==='supplement'?'留空沿用总结模型；也可选择快速模型':'选择列表中的模型，或手动填写')}
     <p class="memo-help" role="status" data-model-status="${kind}"></p></div>
-    <details hidden class="memo-advanced memo-option-group" data-api-internals><summary hidden>连接参数</summary>${setting(`${prefix}EndpointMode`, '地址如何使用', `默认只补 ${resource}，绝不补 /v1。填完整接口地址时可选“不补路径”。`)}${setting(`${prefix}AuthMode`, 'Key 发送方式', '一般保持“标准 Key”；不需要 Key 可留空或选“无需 Key”。只有服务商明确要求时才改用 x-api-key。')}${field('模型列表地址（可选）', `<input data-models-url="${kind}" placeholder="留空时按 API 地址推导 /models" autocomplete="off">`)}${['embedding','rerank'].includes(kind) ? button(`recommend-${kind}`, '补齐推荐值') : ''}${button(`forget-key-${kind}`,'清除已保存 Key')}</details>
-    </div>${kind==='knowledge'?advanced('分析参数',['knowledgeOutputTokens']):''}<div class="memo-actions">${button(`save-api-${kind}`, '保存', true)}${button(`test-${kind}`, '测试连接')}</div></div></details>`;
+    <details hidden class="memo-advanced memo-option-group" data-api-internals><summary hidden>连接参数</summary>${registry[`${prefix}EndpointMode`].values.includes('gemini')?'':setting(`${prefix}EndpointMode`, '地址如何使用', `默认只补 ${resource}，绝不补 /v1。填完整接口地址时可选“不补路径”。`)}${setting(`${prefix}AuthMode`, 'Key 发送方式', '一般保持“标准 Key”；不需要 Key 可留空或选“无需 Key”。只有服务商明确要求时才改用 x-api-key。')}${field('模型列表地址（可选）', `<input data-models-url="${kind}" placeholder="留空时按 API 地址推导 /models" autocomplete="off">`)}${['embedding','rerank'].includes(kind) ? button(`recommend-${kind}`, '补齐推荐值') : ''}${button(`forget-key-${kind}`,'清除已保存 Key')}</details>
+    </div>${kind==='knowledge'?advanced('分析参数',['knowledgeOutputTokens']):''}${kind==='focusSummary'?advanced('重点参数',['focusSummaryOutputTokens','focusSummaryDeadlineMs']):''}<div class="memo-actions">${button(`save-api-${kind}`, '保存', true)}${button(`test-${kind}`, '测试连接')}</div></div></details>`;
   const entries=Object.entries(API_INFO).sort(([a],[b])=>order.indexOf(a)-order.indexOf(b));
   const group=(attribute,title,kinds)=>`<details class="memo-connection-group memo-option-group" ${attribute}><summary>${title}</summary>${entries.filter(([kind])=>kinds.includes(kind)).map(renderCard).join('')}</details>`;
-  const main=entries.filter(([kind])=>['summary','dynamicPersona'].includes(kind)).map(renderCard).join('');
+  const main=entries.filter(([kind])=>['summary','focusSummary','dynamicPersona'].includes(kind)).map(renderCard).join('');
   const optional=entries.filter(([kind])=>['personaReview','supplement'].includes(kind)).map(renderCard).join('');
   return `<div class="memo-connection-list" data-api-connections>${main}${group('data-retrieval-models','向量与重排',['embedding','rerank'])}${group('data-other-models','其他连接',['assistant','knowledge'])}</div>`+`<details class="memo-connection-group memo-option-group" data-optional-models><summary>可选整理与人设兼容</summary><p class="memo-help">仅在使用辅助精修或额外整理时配置；已有连接和 Key 保留。</p>${optional}${advanced('人设兼容参数',['dynamicPersonaJsonMode'])}${button('save-persona-compat','保存人设兼容设置')}</details>`
     +`<details class="memo-card memo-advanced memo-option-group" data-request-compatibility><summary>请求兼容与超时</summary>${setting('summaryRequestMode')}${advanced('旧版请求兼容选项',['summaryStreaming'])}${setting('chatRequestsPerMinute')}${setting('summaryDeadlineMs')}${setting('deadlineMs')}${setting('assistantBudgetUnits')}${setting('assistantOutputTokens')}</details>`;
@@ -158,6 +187,7 @@ export function apiConnectionSummary(kind, state = {}, readSetting) {
   const provider=()=>text('providerModel');
   const assistant=()=>value('assistantFollowSummary')?provider():text('assistantModel');
   let model=text(`${API_INFO[kind].prefix}Model`), context='';
+  if(kind==='focusSummary'&&value('focusSummaryFollowSummary')){model=model||provider();context='沿用日常总结';}
   if(kind==='assistant'&&value('assistantFollowSummary')){model=provider();context='沿用总结';}
   if(kind==='knowledge'&&value('knowledgeFollowAssistant')){model=assistant();context='沿用配置助手';}
   if(kind==='supplement'&&value('supplementFollowSummary')){model=model||provider();context='共用总结连接';}
@@ -176,7 +206,7 @@ export function paintApiConnectionSummaries(panel, state = {}) {
   for(const [kind,{prefix}]of Object.entries(API_INFO)){
     const summary=panel.querySelector(`[data-api-summary="${kind}"]`);if(!summary)continue;
     const enabledKey={dynamicPersona:'dynamicPersonaEnabled',embedding:'vectorEnabled',rerank:'rerankEnabled',personaReview:'personaReviewEnabled'}[kind];
-    const keys=[`${prefix}Endpoint`,`${prefix}Model`,...(enabledKey?[enabledKey]:[]),...(kind==='knowledge'?['knowledgeFollowAssistant','assistantFollowSummary','assistantModel','providerModel']:kind==='assistant'||kind==='supplement'?[`${kind}FollowSummary`,'providerModel']:kind==='dynamicPersona'?['providerModel']:[])];
+    const keys=[`${prefix}Endpoint`,`${prefix}Model`,...(enabledKey?[enabledKey]:[]),...(kind==='knowledge'?['knowledgeFollowAssistant','assistantFollowSummary','assistantModel','providerModel']:['assistant','supplement','focusSummary'].includes(kind)?[`${kind}FollowSummary`,'providerModel']:kind==='dynamicPersona'?['providerModel']:[])];
     const dirty=keys.some(key=>Object.hasOwn(settings,key)&&String(read(key))!==String(settings[key]));
     summary.textContent=apiConnectionSummary(kind,state,read)+(dirty?' · 未保存':'');
   }

@@ -109,10 +109,19 @@ export function normalizeText(value) {
 export function estimateUnits(value) {
   const text = normalizeText(value);
   let units = 0;
-  for (const ch of text) {
+  for (let i = 0; i < text.length; i++) {
     // CJK characters are useful lexical units by themselves.  Latin words are
     // grouped so an English paragraph does not get over-counted.
-    units += /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/u.test(ch) ? 1 : 0.25;
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) i++;
+      units += 0.25;
+      continue;
+    }
+    units += (code >= 0x3400 && code <= 0x9fff)
+      || (code >= 0x3040 && code <= 0x30ff)
+      || (code >= 0xac00 && code <= 0xd7af) ? 1 : 0.25;
   }
   return Math.max(1, Math.ceil(units));
 }

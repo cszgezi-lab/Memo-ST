@@ -19,14 +19,10 @@ function queueDynamicPersona({catchUp=false}={}){
       guard();await appScope.dynamicPersona.load();guard();
       if(appScope.dynamicPersona.state.busy)return {message:'人设任务正在运行，无需重复启动',level:'info'};
       const unfinished=['running','paused','failed'].includes(appScope.dynamicPersona.state.manualPlan?.status);
-      if(!unfinished){
-        const plan=await appScope.dynamicPersona.inspect();guard();
-        if(catchUp?plan.nextStart>plan.eligibleEnd:!plan.ready)return {message:'尚未凑齐可处理的人设批次；保留楼层不读取，回复结束后自动检查。',level:'info'};
-        await appScope.dynamicPersona.createManual({startIndex:plan.nextStart,endIndex:catchUp?plan.eligibleEnd:plan.nextEnd,batchSize:appScope.core.settings.dynamicPersonaEvery,handoff:true});guard();
-      }
-      // Creating first preserves whether automatic continuation was enabled.
       if(!appScope.core.settings.dynamicPersonaEnabled)await appScope.saveSettings({dynamicPersonaEnabled:true});guard();
-      return appScope.dynamicPersona.resumeManual();
+      // Unfinished user queue continues; otherwise sync only characters whose interaction
+      // watermark is reached (no forced calls for characters without new scenes).
+      return unfinished?appScope.dynamicPersona.resumeManual():appScope.dynamicPersona.drain({maxBatches:catchUp?6:2});
     });
     appScope.personaLaunch=work.finally(()=>{appScope.personaLaunch=null;appScope.dynamicPersona.wake();appScope.notify();});
     return appScope.personaLaunch;

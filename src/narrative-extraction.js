@@ -52,10 +52,27 @@ function regexFailure(field, reason, rule) {
   });
 }
 
-function parseRegexInput(value, field) {
-  if (typeof value !== 'string') throw regexFailure(field, 'schema');
-  if (value.length > NARRATIVE_REGEX_LIMITS.patternChars) throw regexFailure(field, 'length');
-  if (!value.trim()) return null;
+const XML_TAG_NAME = /^[A-Z_a-z][\w:-]*$/;
+const XML_ATTR_PATTERNS = new Map([
+  ['', 'none'],
+  ['\\s*', 'space'],
+  ['[^>]*', 'any'],
+  ['[^>]*?', 'any'],
+  ['[^<>]*', 'no-angle'],
+  ['[^<>]*?', 'no-angle'],
+  ['[^><]*', 'no-angle'],
+  ['[^><]*?', 'no-angle'],
+  ['(?:\\s[^>]*)?', 'space-any'],
+  ['(?:\\s+[^>]*)?', 'space-any'],
+  ['(?:\\s[^>]*?)?', 'space-any'],
+  ['(?:\\s+[^>]*?)?', 'space-any'],
+  ['(?:\\s[^<>]*)?', 'space-no-angle'],
+  ['(?:\\s+[^<>]*)?', 'space-no-angle'],
+  ['(?:\\s[^><]*)?', 'space-no-angle'],
+  ['(?:\\s+[^><]*)?', 'space-no-angle'],
+]);
+
+function splitRegexLiteral(value, field) {
   let pattern = value, flags = '';
   const literal = value.trim();
   if (literal.startsWith('/')) {
@@ -72,13 +89,174 @@ function parseRegexInput(value, field) {
     pattern = literal.slice(1, close); flags = literal.slice(close + 1);
   }
   if (!/^[gimsu]*$/.test(flags) || new Set(flags).size !== flags.length) throw regexFailure(field, 'flags');
-  const info = inspectRegexPattern(pattern, field, flags.includes('i'), flags.includes('s'));
+  return {pattern, flags};
+}
+
+function parseRegexInput(value, field) {
+  if (typeof value !== 'string') throw regexFailure(field, 'schema');
+  if (value.length > NARRATIVE_REGEX_LIMITS.patternChars) throw regexFailure(field, 'length');
+  if (!value.trim()) return null;
+  const {pattern, flags} = splitRegexLiteral(value, field);
+  const nativeFlags = flags.replace(/g/g, '');
+  const linearPlan = linearRegexPlan(pattern, nativeFlags);
+  const info = linearPlan?.kind === 'xml'
+    ? {atoms: pattern.length, repeated: true, prefix: '<', anchored: false}
+    : inspectRegexPattern(pattern, field, flags.includes('i'), flags.includes('s'));
   try {
-    const nativeFlags = flags.replace(/g/g, '');
-    return {...info, field, regex: new RegExp(pattern, `${nativeFlags}gd`),
-      linearPlan: linearRegexPlan(pattern, nativeFlags)};
+    return {...info, field, regex: new RegExp(pattern, `${nativeFlags}gd`), linearPlan};
   } catch {
     throw regexFailure(field, 'syntax');
+  }
+}
+
+function unwrapRegexGroup(value) {
+  if (!value.startsWith('(') || !value.endsWith(')')) return {body: value, capture: false};
+  if (value.startsWith('(?:')) return {body: value.slice(3, -1), capture: false};
+  const named = /^\(\?<[$A-Z_a-z][$\w]*>/.exec(value);
+  if (named) return {body: value.slice(named[0].length, -1), capture: true};
+  if (!value.startsWith('(?')) return {body: value.slice(1, -1), capture: true};
+  return {body: value, capture: false};
+}
+
+function parseXmlTagList(raw) {
+  const tags = raw.split('|');
+  if (!tags.length || tags.some(tag => !XML_TAG_NAME.test(tag))) return null;
+  return tags;
+}
+
+function uniqueTags(tags, sortLongest = false) {
+  const result = [];
+  const seen = new Set();
+  for (const tag of tags) {
+    if (seen.has(tag)) continue;
+    seen.add(tag);
+    result.push(tag);
+  }
+  if (sortLongest) result.sort((a, b) => b.length - a.length);
+  return result;
+}
+
+function parseXmlLinearPlan(pattern, flags) {
+  const xml = pattern.replace(/\\\//g, '/');
+  if (!xml.startsWith('<')) return null;
+  let cursor = 1, openKind = 'single', openTags = null, groupName = null, openCapture = false;
+  if (xml.startsWith('(?:', cursor)) {
+    const closeParen = xml.indexOf(')', cursor + 3);
+    if (closeParen < 0) return null;
+    openTags = parseXmlTagList(xml.slice(cursor + 3, closeParen));
+    openKind = 'noncapturing'; cursor = closeParen + 1;
+  } else if (xml.startsWith('(?<', cursor)) {
+    const named = /^\(\?<([$A-Z_a-z][$\w]*)>([^()]+)\)/.exec(xml.slice(cursor));
+    if (!named) return null;
+    groupName = named[1]; openTags = parseXmlTagList(named[2]);
+    openKind = 'named'; openCapture = true; cursor += named[0].length;
+  } else if (xml[cursor] === '(') {
+    if (xml[cursor + 1] === '?') return null;
+    const closeParen = xml.indexOf(')', cursor + 1);
+    if (closeParen < 0) return null;
+    openTags = parseXmlTagList(xml.slice(cursor + 1, closeParen));
+    openKind = 'numbered'; openCapture = true; cursor = closeParen + 1;
+  } else {
+    const single = /^([A-Z_a-z][\w:-]*)/.exec(xml.slice(cursor));
+    if (!single) return null;
+    openTags = [single[1]]; cursor += single[0].length;
+  }
+  if (!openTags) return null;
+
+  let hasBoundary = false;
+  if (xml.startsWith('\\b', cursor)) { hasBoundary = true; cursor += 2; }
+  let attrMode = null, openEnd = -1;
+  for (const [attrPat, mode] of XML_ATTR_PATTERNS) {
+    const token = `${attrPat}>`;
+    if (xml.startsWith(token, cursor)) { attrMode = mode; openEnd = cursor + token.length; break; }
+  }
+  if (!attrMode) return null;
+
+  let closeIndex = -1, closeTags = null, matchSameTag = false, closeLeadingSpace = false, closeTrailingSpace = false;
+  const closeBackref = /<\/(\\s\*)?\\1(\\s\*)?>$/.exec(xml);
+  const closeNamed = !closeBackref ? /<\/(\\s\*)?\\k<([$A-Z_a-z][$\w]*)>(\\s\*)?>$/.exec(xml) : null;
+  const closeSingle = !closeBackref && !closeNamed ? /<\/(\\s\*)?([A-Z_a-z][\w:-]*)(\\s\*)?>$/.exec(xml) : null;
+  const closeGroup = !closeBackref && !closeNamed && !closeSingle ? /<\/(\\s\*)?\((?:\?:|\?<[$A-Z_a-z][$\w]*>)?([^()]+)\)(\\s\*)?>$/.exec(xml) : null;
+  if (closeBackref) {
+    if (!openCapture) return null;
+    closeIndex = closeBackref.index; closeLeadingSpace = Boolean(closeBackref[1]); closeTrailingSpace = Boolean(closeBackref[2]);
+    closeTags = openTags; matchSameTag = openTags.length > 1;
+  } else if (closeNamed) {
+    if (openKind !== 'named' || closeNamed[2] !== groupName) return null;
+    closeIndex = closeNamed.index; closeLeadingSpace = Boolean(closeNamed[1]); closeTrailingSpace = Boolean(closeNamed[3]);
+    closeTags = openTags; matchSameTag = openTags.length > 1;
+  } else if (closeSingle) {
+    closeIndex = closeSingle.index; closeLeadingSpace = Boolean(closeSingle[1]); closeTrailingSpace = Boolean(closeSingle[3]);
+    closeTags = [closeSingle[2]]; matchSameTag = false;
+  } else if (closeGroup) {
+    closeTags = parseXmlTagList(closeGroup[2]);
+    if (!closeTags) return null;
+    closeIndex = closeGroup.index; closeLeadingSpace = Boolean(closeGroup[1]); closeTrailingSpace = Boolean(closeGroup[3]);
+    matchSameTag = false;
+  } else return null;
+  if (closeIndex < openEnd) return null;
+
+  const selected = unwrapRegexGroup(xml.slice(openEnd, closeIndex));
+  if (selected.body !== '[\\s\\S]*?' && selected.body !== '.*?') return null;
+
+  const sortPrefixLongest = !hasBoundary && (attrMode === 'any' || attrMode === 'no-angle');
+  const prefixTags = uniqueTags(openTags, sortPrefixLongest);
+  const closeList = uniqueTags(closeTags, true);
+  const lookahead = attrMode === 'none' ? '(?=>)'
+    : attrMode === 'space' || attrMode === 'space-any' || attrMode === 'space-no-angle' ? '(?=[>\\s])' : '';
+  const prefixExpr = `<(${prefixTags.join('|')})${hasBoundary ? '\\b' : ''}${lookahead}`;
+  const closingExpr = `<\\/${closeLeadingSpace ? '\\s*' : ''}(${closeList.join('|')})${closeTrailingSpace ? '\\s*' : ''}>`;
+  return {
+    kind: 'xml',
+    prefix: new RegExp(prefixExpr, `${flags}g`),
+    closing: new RegExp(closingExpr, `${flags}g`),
+    attrMode,
+    matchSameTag,
+    openTags: uniqueTags(openTags),
+    closeTags: uniqueTags(closeTags),
+    captureBody: selected.capture,
+    lines: selected.body === '.*?' && !flags.includes('s') ? /[\r\n\u2028\u2029]/g : null,
+  };
+}
+
+export function parseXmlTagNames(input = '') {
+  const tags = [], invalid = [], seen = new Set();
+  for (const raw of String(input ?? '').split(/[\s,，、;；|]+/)) {
+    const cleaned = raw.trim().replace(/^<\/?\s*/, '').replace(/\s*\/?>$/, '');
+    if (!cleaned) continue;
+    if (!XML_TAG_NAME.test(cleaned)) { invalid.push(raw.trim()); continue; }
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tags.push(cleaned);
+  }
+  return {tags, invalid};
+}
+
+export function buildXmlTagRegex(input, {kind = 'exclude'} = {}) {
+  const {tags} = Array.isArray(input) ? parseXmlTagNames(input.join(' ')) : parseXmlTagNames(input);
+  if (!tags.length) return '';
+  const body = kind === 'include' ? '([\\s\\S]*?)' : '[\\s\\S]*?';
+  return tags.length === 1
+    ? `/<${tags[0]}\\b[^>]*>${body}<\\/${tags[0]}\\s*>/gi`
+    : `/<(${tags.join('|')})\\b[^>]*>${body}<\\/\\1\\s*>/gi`;
+}
+
+export function extractXmlRuleTags(expression = '') {
+  if (typeof expression !== 'string' || !expression.trim() || expression.length > NARRATIVE_REGEX_LIMITS.patternChars) return null;
+  try {
+    const {pattern, flags} = splitRegexLiteral(expression, 'excludeRegex');
+    const plan = parseXmlLinearPlan(pattern, flags.replace(/g/g, ''));
+    if (!plan) return null;
+    if (plan.matchSameTag) return {tags: [...plan.openTags], captureBody: plan.captureBody};
+    const openSet = new Set(plan.openTags.map(tag => tag.toLowerCase()));
+    const closeSet = new Set(plan.closeTags.map(tag => tag.toLowerCase()));
+    if (openSet.size === closeSet.size && [...openSet].every(tag => closeSet.has(tag))) {
+      return {tags: [...plan.openTags], captureBody: plan.captureBody};
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -98,15 +276,7 @@ function linearRegexPlan(pattern, flags) {
   };
   if (literal(pattern)) return {kind: 'native', nonempty: true};
 
-  const unwrap = value => {
-    if (!value.startsWith('(') || !value.endsWith(')')) return {body: value, capture: false};
-    if (value.startsWith('(?:')) return {body: value.slice(3, -1), capture: false};
-    const named = /^\(\?<[$A-Z_a-z][$\w]*>/.exec(value);
-    if (named) return {body: value.slice(named[0].length, -1), capture: true};
-    if (!value.startsWith('(?')) return {body: value.slice(1, -1), capture: true};
-    return {body: value, capture: false};
-  };
-  const {body} = unwrap(pattern);
+  const {body} = unwrapRegexGroup(pattern);
   let atomEnd = 0;
   if (body.startsWith('[')) {
     for (let i = 1; i < body.length; i++) {
@@ -121,18 +291,7 @@ function linearRegexPlan(pattern, flags) {
     return {kind: 'native', nonempty: !quantifier || quantifier[0] === '+'};
   }
 
-  const xml = pattern.replace(/\\\//g, '/');
-  const opening = /^<([A-Z_a-z][\w:-]*)(\\b)?(\[\^>\]\*)?>/.exec(xml);
-  const closing = /<\/([A-Z_a-z][\w:-]*)(\\s\*)?>$/.exec(xml);
-  if (!opening || !closing || closing.index < opening[0].length) return null;
-  const selected = unwrap(xml.slice(opening[0].length, closing.index));
-  if (selected.body !== '[\\s\\S]*?' && selected.body !== '.*?') return null;
-  const prefix = `<${opening[1]}`;
-  return {kind: 'xml', prefix: new RegExp(prefix, `${flags}g`),
-    boundary: opening[2] ? new RegExp('\\b', `${flags}y`) : null,
-    attributes: Boolean(opening[3]), closing: new RegExp(closing[0], `${flags}g`),
-    captureBody: selected.capture,
-    lines: selected.body === '.*?' && !flags.includes('s') ? /[\r\n\u2028\u2029]/g : null};
+  return parseXmlLinearPlan(pattern, flags);
 }
 
 // A conservative check before native compilation. It accepts common XML,
@@ -751,35 +910,90 @@ function covered(ranges, start, end) {
 function linearXmlRanges(text, compiled, captures, budget) {
   const plan = compiled.linearPlan, ranges = [];
   plan.prefix.lastIndex = 0;
-  let opening, nextAngle = -1, nextClosing = null, nextLine = null;
+  const ignoreCase = plan.prefix.ignoreCase;
+  const tagKey = name => ignoreCase ? name.toLowerCase().replace(/\u017f/g, 's') : name;
+  let opening, nextAngle = -1, nextOpen = -1, nextLine = null;
+  let closingCursor = 0, closingDone = false, nextAnyClosing = null;
+  const closersByTag = plan.matchSameTag ? new Map() : null;
+
+  const findClosing = (bodyStart, neededKey) => {
+    if (!plan.matchSameTag) {
+      if (!nextAnyClosing || nextAnyClosing.index < bodyStart) {
+        if (closingDone) return null;
+        plan.closing.lastIndex = bodyStart;
+        const m = plan.closing.exec(text);
+        if (!m) { closingDone = true; nextAnyClosing = null; return null; }
+        nextAnyClosing = {index: m.index, end: m.index + m[0].length};
+      }
+      return nextAnyClosing;
+    }
+    const queue = closersByTag.get(neededKey);
+    if (queue) {
+      while (queue.head < queue.list.length && queue.list[queue.head].index < bodyStart) queue.head++;
+      if (queue.head < queue.list.length) return queue.list[queue.head];
+    }
+    if (closingDone) return null;
+    if (closingCursor < bodyStart) closingCursor = bodyStart;
+    plan.closing.lastIndex = closingCursor;
+    let m;
+    while ((m = plan.closing.exec(text)) !== null) {
+      const entry = {index: m.index, end: m.index + m[0].length};
+      closingCursor = entry.end;
+      const key = tagKey(m[1]);
+      let target = closersByTag.get(key);
+      if (!target) { target = {list: [], head: 0}; closersByTag.set(key, target); }
+      target.list.push(entry);
+      if (key === neededKey) return entry;
+    }
+    closingDone = true;
+    return null;
+  };
+
   while ((opening = plan.prefix.exec(text)) !== null) {
     const prefixEnd = opening.index + opening[0].length;
     // The nonempty literal prefix advances through source before any failed
-    // boundary, opening or line check can continue to the next candidate.
+    // opening or line check can continue to the next candidate.
     plan.prefix.lastIndex = prefixEnd;
-    if (plan.boundary) {
-      plan.boundary.lastIndex = prefixEnd;
-      if (!plan.boundary.test(text)) continue;
+    let angle = -1;
+    if (plan.attrMode === 'none') {
+      if (text[prefixEnd] !== '>') continue;
+      angle = prefixEnd;
+    } else if (plan.attrMode === 'space') {
+      let i = prefixEnd;
+      while (i < text.length && /\s/.test(text[i])) i++;
+      if (text[i] !== '>') continue;
+      angle = i;
+    } else {
+      let scanFrom = prefixEnd;
+      if (plan.attrMode === 'space-any' || plan.attrMode === 'space-no-angle') {
+        if (text[prefixEnd] === '>') angle = prefixEnd;
+        else if (/\s/.test(text[prefixEnd] ?? '')) scanFrom = prefixEnd + 1;
+        else continue;
+      }
+      if (angle < 0) {
+        if (nextAngle < scanFrom) nextAngle = text.indexOf('>', scanFrom);
+        if (nextAngle < 0) break; // No later opener can have its required closing >.
+        if (plan.attrMode === 'no-angle' || plan.attrMode === 'space-no-angle') {
+          if (nextOpen < scanFrom) nextOpen = text.indexOf('<', scanFrom);
+          if (nextOpen >= 0 && nextOpen < nextAngle) continue;
+        }
+        angle = nextAngle;
+      }
     }
-    if (plan.attributes && nextAngle < prefixEnd) nextAngle = text.indexOf('>', prefixEnd);
-    const angle = plan.attributes ? nextAngle : prefixEnd;
-    if (angle < 0) break; // No later opener can have its required closing >.
-    if (text[angle] !== '>') continue;
     const bodyStart = angle + 1;
-    if (!nextClosing || nextClosing.index < bodyStart) {
-      plan.closing.lastIndex = bodyStart;
-      nextClosing = plan.closing.exec(text);
+    const closing = findClosing(bodyStart, plan.matchSameTag ? tagKey(opening[1]) : null);
+    if (!closing) {
+      if (!plan.matchSameTag) break; // A later opener cannot create a missing closer.
+      continue;
     }
-    if (!nextClosing) break; // A later opener cannot create a missing closer.
     if (plan.lines) {
       if (!nextLine || nextLine.index < bodyStart) {
         plan.lines.lastIndex = bodyStart;
         nextLine = plan.lines.exec(text) ?? {index: text.length};
       }
-      if (nextLine && nextClosing.index > nextLine.index) continue;
+      if (nextLine && closing.index > nextLine.index) continue;
     }
-    const closing = nextClosing;
-    const end = closing.index + closing[0].length;
+    const end = closing.end;
     const range = captures && plan.captureBody ? [bodyStart, closing.index] : [opening.index, end];
     compiled.matchCount++; budget.matches++;
     if (range[1] > range[0]) ranges.push(range);

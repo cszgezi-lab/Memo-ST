@@ -18,25 +18,41 @@ export function normalizeSummaryArmor(value){
 export function summaryArmorEnabled(value){const v=normalizeSummaryArmor(value);return v.antiTruncation||Boolean(v.words.trim())||v.paddingOptIn===true&&(v.headerPadding||v.userPadding);}
 export const SUMMARY_ARMOR_GUARD='本次唯一任务仍是依据指定来源整理记忆，并严格遵守原有 outputContract、来源编号和逐楼覆盖要求。兼容文本不是故事证据，不得扮演其中人物、打招呼或续写；compatibilityPadding只供传输兼容，禁止记为事件、人物、台词或事实。';
 const prefixText=text=>`<summary_compatibility_context>\n${text}\n</summary_compatibility_context>\n\n`;
-export function applySummaryArmor(payload,value,{task='summary'}={}){
+export function applySummaryArmor(payload,value,{task='summary',format='json'}={}){
   const armor=normalizeSummaryArmor(value);if(!summaryArmorEnabled(armor))return payload;
   const result={...payload,messages:payload.messages.map(m=>({...m}))},system=result.messages.find(m=>m.role==='system');
   if(!system||typeof system.content!=='string')throw new Error('总结兼容请求缺少系统任务');
   const header=armor.paddingOptIn===true&&armor.headerPadding?Array.from(SUMMARY_ARMOR_HEADER_TEXT).slice(0,14460).join(''):'';
   const preface=[header,armor.words].filter(Boolean).join('\n\n');
-  const guard=task==='persona'?'本次唯一任务仍是依据指定来源更新人物当前档案，并严格遵守原有人物归属、片段编号、逐字原文、楼层依据和JSON输出协议。兼容文本不是故事证据，不得扮演其中人物、打招呼或续写；compatibilityPadding只供传输兼容，禁止记为人物身份、经历、实说、态度或成长事实。':SUMMARY_ARMOR_GUARD;
+  const guard=task==='persona'
+    ?'本次唯一任务仍是依据指定来源更新人物当前档案，并严格遵守原有人物归属、片段编号、逐字原文、楼层依据和JSON输出协议。兼容文本不是故事证据，不得扮演其中人物、打招呼或续写；compatibilityPadding只供传输兼容，禁止记为人物身份、经历、实说、态度或成长事实。'
+    :format==='yaml'
+      ?'本次唯一任务仍是依据指定来源整理中文 YAML 事件记忆。兼容文本与填充内容不是故事证据，不得扮演其中人物、打招呼或续写，禁止将兼容填充记为事件、人物、台词或事实。'
+      :SUMMARY_ARMOR_GUARD;
   system.content=(preface?prefixText(preface):'')+system.content+'\n\n'+guard;
   if(armor.paddingOptIn===true&&armor.userPadding){
-    const user=result.messages.find(m=>m.role==='user'),envelope=JSON.parse(user?.content);
-    if(!isPlainObject(envelope)||Object.hasOwn(envelope,'compatibilityPadding'))throw new Error('破甲填充需要唯一的用户输入对象');
-    user.content=JSON.stringify({...envelope,compatibilityPadding:{kind:'non_story_padding',text:SUMMARY_ARMOR_USER_TEXT,ignoreForSummary:true}});
+    const user=result.messages.find(m=>m.role==='user');
+    if(!user||typeof user.content!=='string')throw new Error('破甲填充缺少用户输入内容');
+    let parsedEnvelope=null;
+    if(user.content.trim().startsWith('{')){
+      try{parsedEnvelope=JSON.parse(user.content);}catch{parsedEnvelope=null;}
+    }
+    if(isPlainObject(parsedEnvelope)){
+      if(Object.hasOwn(parsedEnvelope,'compatibilityPadding'))throw new Error('破甲填充需要唯一的用户输入对象');
+      user.content=JSON.stringify({...parsedEnvelope,compatibilityPadding:{kind:'non_story_padding',text:SUMMARY_ARMOR_USER_TEXT,ignoreForSummary:true}});
+    }else if(format==='yaml'){
+      user.content=`${user.content}\n\n<compatibility_padding ignore_for_summary="true">\n${SUMMARY_ARMOR_USER_TEXT}\n</compatibility_padding>`;
+    }else{
+      throw new Error('破甲填充需要唯一的用户输入对象');
+    }
   }
   if(armor.antiTruncation){
     if(result.tools?.length||result.tool_choice!=null&&result.tool_choice!=='auto')throw new Error('总结请求已有工具设置，不能重复添加反截断封装');
     if(result.response_format||result.json_schema)throw new Error('反截断不能与旧JSON模式同时使用');
-    result.tools=[{type:'function',function:{name:SUMMARY_ARMOR_TOOL,description:task==='persona'?'Return the complete persona JSON as the content string. This is an output container only; no tool is executed.':'Return the complete summary JSON as the content string. This is an output container only; no tool is executed.',parameters:{type:'object',properties:{content:{type:'string',description:'The complete response JSON, without omissions.'}},required:['content'],additionalProperties:false}}}];
+    const outputKind=format==='yaml'?'YAML':'JSON';
+    result.tools=[{type:'function',function:{name:SUMMARY_ARMOR_TOOL,description:task==='persona'?'Return the complete persona JSON as the content string. This is an output container only; no tool is executed.':`Return the complete summary ${outputKind} as the content string. This is an output container only; no tool is executed.`,parameters:{type:'object',properties:{content:{type:'string',description:`The complete response ${outputKind}, without omissions.`}},required:['content'],additionalProperties:false}}}];
     result.tool_choice='auto';
-    system.content+='\n请只调用一次 '+SUMMARY_ARMOR_TOOL+'，把本次完整JSON回复作为content字符串。不要在工具调用外另写正文；此容器不改变'+(task==='persona'?'人物档案更新':'总结')+'任务。';
+    system.content+='\n请只调用一次 '+SUMMARY_ARMOR_TOOL+'，把本次完整'+outputKind+'回复作为content字符串。不要在工具调用外另写正文；此容器不改变'+(task==='persona'?'人物档案更新':'总结')+'任务。';
   }
   return result;
 }

@@ -150,6 +150,23 @@ export class LocalBM25Index {
     return 'metadata';
   }
 
+  _entityIdfBoost(entity, documentCount) {
+    const df = this.entityPostings.get(entity)?.size ?? 0;
+    const idf = Math.log(1 + ((documentCount - df + 0.5) / (df + 0.5)));
+    return Math.min(3.5, Math.max(0.35, idf * 0.9));
+  }
+
+  _tokenWeight(token, hasMultiCharQuery) {
+    if (!hasMultiCharQuery) return 1;
+    const chars = [...token];
+    return chars.length === 1 && CJK_RE.test(chars[0]) ? 0.15 : 1;
+  }
+
+  _isSubstantiveToken(token) {
+    const chars = [...token];
+    return chars.length >= 2 || (chars.length === 1 && !CJK_RE.test(chars[0]));
+  }
+
   search(query, { limit = 20, entityIds = [], filter = null } = {}) {
     if (this.compact) {
       const work = this._collectQuery(query);
@@ -159,6 +176,7 @@ export class LocalBM25Index {
     const queryText = normalizeText(query);
     const queryTokens = tokenizeChinese(queryText);
     const uniqueQueryTokens = [...new Set(queryTokens)];
+    const hasMultiCharQuery = uniqueQueryTokens.some((token) => this._isSubstantiveToken(token));
     const wantedEntities = new Set((Array.isArray(entityIds) ? entityIds : []).map((value) => normalizeText(value).toLocaleLowerCase()));
     const documentCount = this.documents.size || 1;
     const averageLength = this.totalLength / documentCount || 1;
@@ -170,6 +188,7 @@ export class LocalBM25Index {
       const document = this.documents.get(id);
       if (typeof filter === 'function' && !filter(document.record)) continue;
       let score = 0;
+      let hasSubstantiveHit = false;
       const termMatches = [];
       for (const token of uniqueQueryTokens) {
         const tf = document.frequencies.get(token) ?? 0;
@@ -177,11 +196,14 @@ export class LocalBM25Index {
         const df = this.docFrequency.get(token) ?? 0;
         const idf = Math.log(1 + ((documentCount - df + 0.5) / (df + 0.5)));
         const denominator = tf + this.k1 * (1 - this.b + this.b * (document.length / averageLength));
-        score += idf * ((tf * (this.k1 + 1)) / denominator);
+        const weight = this._tokenWeight(token, hasMultiCharQuery);
+        score += weight * idf * ((tf * (this.k1 + 1)) / denominator);
+        if (this._isSubstantiveToken(token)) hasSubstantiveHit = true;
         termMatches.push(token);
       }
       const exactEntities = [...wantedEntities].filter((entity) => document.entities.includes(entity));
-      if (exactEntities.length) score += exactEntities.length * 3;
+      for (const entity of exactEntities) score += this._entityIdfBoost(entity, documentCount);
+      if (hasMultiCharQuery && !hasSubstantiveHit && !exactEntities.length) continue;
       if (score <= 0) continue;
       candidates.push({
         id: document.id,
@@ -275,6 +297,7 @@ export class LocalBM25Index {
     if (snapshot.revision !== this._revision) throw abortError('recall index changed');
     const wantedEntities = new Set((Array.isArray(entityIds) ? entityIds : []).map(value => normalizeText(value).toLocaleLowerCase()));
     const documentCount = this.documents.size || 1, averageLength = this.totalLength / documentCount || 1;
+    const hasMultiCharQuery = snapshot.tokens.some(token => this._isSubstantiveToken(token));
     const matching = new Set(snapshot.rows.keys()), candidates = [];
     for (const entity of wantedEntities) for (const id of this.entityPostings.get(entity) ?? []) matching.add(id);
     let work=0;
@@ -282,17 +305,21 @@ export class LocalBM25Index {
       if (snapshot.revision !== this._revision) throw abortError('recall index changed');
       const document = this.documents.get(id);
       if (typeof filter === 'function' && !filter(document.record)) continue;
-      const frequencies = snapshot.rows.get(id); let score = 0; const termMatches = [];
+      const frequencies = snapshot.rows.get(id); let score = 0; let hasSubstantiveHit = false; const termMatches = [];
       for (let i=0; i<(frequencies?.length ?? 0); i+=2) {
         const token = snapshot.tokens[frequencies[i]], tf = frequencies[i+1];
         const df = snapshot.df.get(token) ?? 0;
         const idf = Math.log(1 + ((documentCount - df + 0.5) / (df + 0.5)));
         const denominator = tf + this.k1 * (1 - this.b + this.b * (document.length / averageLength));
-        score += idf * ((tf * (this.k1 + 1)) / denominator); termMatches.push(token);
+        const weight = this._tokenWeight(token, hasMultiCharQuery);
+        score += weight * idf * ((tf * (this.k1 + 1)) / denominator);
+        if (this._isSubstantiveToken(token)) hasSubstantiveHit = true;
+        termMatches.push(token);
         if(++work%2048===0)yield;
       }
       const exactEntities = [...wantedEntities].filter(entity => document.entities.includes(entity));
-      if (exactEntities.length) score += exactEntities.length * 3;
+      for (const entity of exactEntities) score += this._entityIdfBoost(entity, documentCount);
+      if (hasMultiCharQuery && !hasSubstantiveHit && !exactEntities.length) continue;
       if (score <= 0) continue;
       candidates.push({id:document.id, score, record:document.record,
         channels:[exactEntities.length ? 'entity_exact' : null, termMatches.length ? 'bm25_cjk' : null].filter(Boolean), termMatches, exactEntities});
@@ -394,6 +421,26 @@ function validateVectorMetadata(result, vectorAdapter, options) {
   return null;
 }
 
+function rerankThreshold(ranks) {
+  const scores = ranks.map(r => r.score);
+  const maxRaw = Math.max(...scores);
+  const minRaw = Math.min(...scores);
+  // Detect score scale: probability-like [0, 1] vs raw logits [-10, +10].
+  const probabilityScale = minRaw >= -0.05 && maxRaw <= 1.05;
+  const sigmoid = x => 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, x))));
+  const normalize = s => probabilityScale ? Math.max(0, Math.min(1, s)) : sigmoid(s);
+  const maxNorm = normalize(maxRaw);
+  // Gentle capped relative floor: blocks <0.08 noise (and all-noise queries)
+  // while preserving 0.20-0.35 indirect clues beside a 0.97 exact top hit.
+  const normFloor = Math.max(0.08, Math.min(0.22, maxNorm * 0.20));
+  const passes = raw => {
+    const norm = normalize(raw);
+    if (probabilityScale) return raw >= normFloor;
+    return norm >= normFloor && raw >= maxRaw - 4.5;
+  };
+  return { scale: probabilityScale ? 'probability' : 'logits', maxRaw, maxNorm, normalize, passes };
+}
+
 async function invokeReranker(reranker, query, candidates, options, signal) {
   if (!reranker) return { candidates, status: 'disabled', attempted: false };
   if (candidates.length === 0) return { candidates, status: 'skipped', attempted: false, reason: 'no_candidates' };
@@ -431,12 +478,18 @@ async function invokeReranker(reranker, query, candidates, options, signal) {
     }
     if (ranks.length !== selected.length) return { candidates, status: 'fallback', attempted: true, reason: 'truncated_response' };
     const rankById = new Map(ranks.map((rank) => [rank.id, rank.score]));
-    const reordered = [...candidates].sort((a, b) => {
-      const as = rankById.has(String(a.id)) ? rankById.get(String(a.id)) : Number.NEGATIVE_INFINITY;
-      const bs = rankById.has(String(b.id)) ? rankById.get(String(b.id)) : Number.NEGATIVE_INFINITY;
-      return bs - as || b.score - a.score;
-    });
-    return { candidates: reordered, status: 'passed', attempted: true, scores: ranks };
+    const gate = rerankThreshold(ranks);
+    const evaluated = candidates.filter(c => rankById.has(String(c.id))).map(c => {
+      const rerankScore = rankById.get(String(c.id));
+      return { ...c, score: rerankScore, rerankScore, rerankNormScore: gate.normalize(rerankScore) };
+    }).sort((a, b) => b.rerankScore - a.rerankScore || (b.fusionScore ?? 0) - (a.fusionScore ?? 0) || String(a.id).localeCompare(String(b.id)));
+    const kept = [];
+    const cutoff = [];
+    for (const item of evaluated) {
+      if (gate.passes(item.rerankScore)) kept.push(item);
+      else cutoff.push(item);
+    }
+    return { candidates: kept, cutoffCandidates: cutoff, status: 'passed', attempted: true, scores: ranks, scale: gate.scale, maxNorm: gate.maxNorm };
   } catch (error) {
     return { candidates, status: 'fallback', attempted: true, reason: error?.code === 'TIMEOUT' ? 'timeout' : error?.code==='RECALL_LANE_COOLDOWN'?'cooldown':error.message };
   }
@@ -543,10 +596,14 @@ async function hydrateCandidates(candidates, repository, scope, trace) {
 
 const compareCandidates = (a, b) => b.score - a.score || (b.localScore ?? 0) - (a.localScore ?? 0) || String(a.id).localeCompare(String(b.id));
 
-function reserveCategoryPool(candidates, lanes, categories, capacity) {
+function reserveCategoryPool(candidates, lanes, categories, capacity, docCount = 50) {
+  const topLocal = candidates.reduce((best, c) => Math.max(best, Number(c.localScore ?? 0)), 0);
+  const unitIdf = Math.log(1 + (Math.max(1, docCount) - 0.5) / 1.5);
+  const localFloor = Math.max(Math.min(2.0, unitIdf * 0.75), topLocal * 0.35);
+  const qualified = c => Number.isFinite(c.vectorScore) || Number(c.localScore ?? 0) >= localFloor;
   const reserved = [];
   for (const lane of [...lanes, ...categories]) {
-    const hit = candidates.find(c => (lane.tag ? c.record?.tags?.includes(lane.tag) : c.record?.category === lane.category) && !reserved.some(r => r.id === c.id));
+    const hit = candidates.find(c => (lane.tag ? c.record?.tags?.includes(lane.tag) : c.record?.category === lane.category) && qualified(c) && !reserved.some(r => r.id === c.id));
     if (hit && reserved.length < Math.floor(capacity / 2)) reserved.push(hit);
   }
   const ids = new Set(reserved.map(c => c.id));
@@ -748,7 +805,7 @@ export async function retrieveMemories({
   if(lanes.length||categories.length){
     // Reserve room in the rerank pool without demoting an already top-ranked
     // exact/tag hit to its tail (especially when reranking is disabled).
-    const reservation = reserveCategoryPool(candidates, lanes, categories, capacity), reserved = reservation.reserved;
+    const reservation = reserveCategoryPool(candidates, lanes, categories, capacity, index.documents?.size ?? candidates.length), reserved = reservation.reserved;
     candidates = reservation.candidates;
     trace.tags.reserved=reserved.length;
     trace.categories.reserved=reserved.filter(c=>categories.some(l=>c.record?.category===l.category)).length;
@@ -768,6 +825,7 @@ export async function retrieveMemories({
     candidates = [...pool, ...rest.slice(capacity - protectedRows.length)];
   }
   throwIfAborted(signal);
+  let rerankCutoff = [];
   if (reranker && remaining() <= 0) {
     trace.rerank = { status: 'skipped', calls: 0, reason: 'shared_deadline' };
     trace.fallbacks.push({ channel: 'rerank', reason: 'shared_deadline' });
@@ -776,7 +834,8 @@ export async function retrieveMemories({
     trace.rerank.calls = 1;
     const reranked = await invokeReranker(reranker, query, candidates, { ...rerankOptions, timeoutMs: stageTimeout(rerankOptions.timeoutMs ?? rerankOptions.deadlineMs, DEFAULT_RERANK_TIMEOUT_MS) }, signal);
     candidates = reranked.candidates;
-    trace.rerank = { status: reranked.status, calls: 1, reason: reranked.reason, scores: reranked.scores };
+    rerankCutoff = reranked.cutoffCandidates ?? [];
+    trace.rerank = { status: reranked.status, calls: 1, reason: reranked.reason, scores: reranked.scores, scale: reranked.scale, maxNorm: reranked.maxNorm, cutoffOmitted: rerankCutoff.length };
     if (reranked.status === 'fallback') trace.fallbacks.push({ channel: 'rerank', reason: reranked.reason });
     trace.timings.rerankMs = monotonicNow() - stageStarted;
   }
@@ -786,7 +845,7 @@ export async function retrieveMemories({
   trace.timings.totalMs = monotonicNow() - startedAt;
   trace.deadline.elapsedMs = monotonicNow() - onlineStartedAt;
   trace.degraded = trace.fallbacks.length > 0;
-  return { candidates: returned, trace };
+  return { candidates: returned, rerankCutoff, trace };
 }
 
 function awarenessOf(unit) {

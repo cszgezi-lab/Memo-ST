@@ -25,6 +25,14 @@ export function recordTitle(card) {
 }
 export function sourceFloors(card) {
   const floors=Array.isArray(card.sourceFloors)?[...card.sourceFloors]:[];
+  if(Array.isArray(card.floorSpans)){
+    for(const sp of card.floorSpans){
+      if(Array.isArray(sp)&&sp.length>=2&&Number.isSafeInteger(sp[0])&&Number.isSafeInteger(sp[1])&&sp[0]>=0&&sp[1]>=sp[0]){
+        const cap=Math.min(sp[1],sp[0]+500);
+        for(let f=sp[0];f<=cap;f++)floors.push(f);
+      }
+    }
+  }
   if(Number.isSafeInteger(card.floorIndex))floors.push(card.floorIndex);
   // Older TT host locators included the absolute floor; arbitrary IDs don't.
   for(const ref of card.sourceRefs??[]){const m=/^message:(\d+):[a-f\d]+$/i.exec(ref.sourceId??'');if(m)floors.push(Number(m[1]));}
@@ -78,5 +86,5 @@ export function recallExplanation(trace={}){
   const matched=(trace.dictionary?.matched??[]).map(t=>`${t.matched.join('、')} → ${t.name}`);
   const tags=(trace.tags?.lanes??[]).map(l=>l.tag);
   const status=s=>({passed:'完成',disabled:'未启用',fallback:'未完成，已降级',skipped:'已跳过'})[s]??'未使用';
-  return [`字典匹配：${matched.join('；')||'没有命中词条'}`,`标签辅助：${tags.join('、')||'本轮没有触发相关标签'}`,`关键词候选：${trace.local?.count??0} 条；语义检索：${status(trace.vector?.status)}；重排：${status(trace.rerank?.status)}`,...(trace.characters?.mode==='full'?[`人物档案全量：${trace.characters.people.join('、')||'未匹配人物'}；${trace.characters.records} 项，不受历史记忆条数或篇幅限制。`]:[]),...(trace.knowledgeContext?[`知情关联背景：补入 ${trace.knowledgeContext.eventIds.length} 件明确关联事件；${trace.knowledgeContext.units} 估算单位（随人物知情带入，不占历史候选名额）；未关联事件的知情 ${trace.knowledgeContext.unresolvedRecordIds.length} 条，可能是独立命题或属性知情，不自动猜测关联。`]:[]),`本轮注入：${trace.packing?.selected??0} 项，补充相关经过 ${trace.packing?.excerpts??0} 条，省去重复记录 ${trace.packing?.duplicates??0} 条。`,`耗时：关键词 ${Math.round(trace.timings?.localMs??0)} ms · 向量 ${Math.round(trace.timings?.vectorMs??0)} ms · 重排 ${Math.round(trace.timings?.rerankMs??0)} ms`,...(trace.packing?.decisions??[]).map(d=>`${({selected:'已选',duplicate:'已去重',budget:'篇幅不足',limit:'数量上限'})[d.status]??'候选'} · ${d.title}：${d.reason}${d.detailOmitted?'；相关经过未能放入':''}`),'相关人物档案完整带入；历史事件按需检索。没有把全部字典和标签发送给聊天模型。'].join('\n');
+  return [`字典匹配：${matched.join('；')||'没有命中词条'}`,`标签辅助：${tags.join('、')||'本轮没有触发相关标签'}`,`关键词候选：${trace.local?.count??0} 条；语义检索：${status(trace.vector?.status)}；重排：${status(trace.rerank?.status)}`,...(trace.characters?.mode==='full'?[`人物档案全量：${trace.characters.people.join('、')||'未匹配人物'}；${trace.characters.records} 项，不受历史记忆条数或篇幅限制。`]:[]),...(trace.knowledgeContext?[`知情关联背景：补入 ${trace.knowledgeContext.eventIds.length} 件明确关联事件；${trace.knowledgeContext.units} 估算单位（随人物知情带入，不占历史候选名额）；未关联事件的知情 ${trace.knowledgeContext.unresolvedRecordIds.length} 条，可能是独立命题或属性知情，不自动猜测关联。`]:[]),`本轮注入：${trace.packing?.selected??0} 项，补充相关经过 ${trace.packing?.excerpts??0} 条，省去重复记录 ${trace.packing?.duplicates??0} 条。`,`耗时：关键词 ${Math.round(trace.timings?.localMs??0)} ms · 向量 ${Math.round(trace.timings?.vectorMs??0)} ms · 重排 ${Math.round(trace.timings?.rerankMs??0)} ms`,...(trace.packing?.decisions??[]).map(d=>`${({selected:'已选',duplicate:'已去重',name_only:'无当前主题依据',low_relevance:'相关性过低',budget:'篇幅不足',limit:'数量上限'})[d.status]??'候选'} · ${d.title}：${d.reason}${d.detailOmitted?'；相关经过未能放入':''}`),'相关人物按在场与议题分级带入；历史事件按相关性门槛与去重规则检索。没有把全部字典和标签发送给聊天模型。'].join('\n');
 }

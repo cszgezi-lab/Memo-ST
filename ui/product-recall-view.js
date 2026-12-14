@@ -34,9 +34,19 @@ export function mountRecallView({panel,app,run,setPage,download,host=globalThis}
   for(const page of RECALL_PAGES){const section=$(`[data-view="${page}"]`);if(!section)continue;const nav=panel.ownerDocument.createElement('nav');nav.className='memo-subnav';nav.setAttribute('aria-label','召回导航');nav.innerHTML=tabs.map(([id,label])=>`<button type="button" data-recall-page="${id}" ${id===page?'class="active" aria-current="page"':''}>${label}</button>`).join('');section.prepend(nav);for(const b of nav.querySelectorAll('button'))b.addEventListener('click',()=>setPage(b.dataset.recallPage));}
   for(const b of panel.querySelectorAll('[data-recall-jump]'))b.addEventListener('click',()=>setPage(b.dataset.recallJump));
   $('[data-vector-rebuild]')?.addEventListener('click',event=>void run(async()=>{if(await host.confirm?.('重建当前聊天全部向量索引？会调用已配置的向量 API，记忆正文保留。'))await app.buildVectors({rebuild:true});},{name:'vectors',button:event.currentTarget}));
-  let rowVersion=0,rowPage=1,indexStamp='',lastState=null;
+  let rowVersion=0,rowPage=1,indexStamp='',lastState=null,lastRenderedActual=undefined;
   const currentRecall=$('[data-current-recall]');
-  function paintCurrentRecall(){if(currentRecall.open)$('[data-current-recall-body]').innerHTML=recallContentHTML(lastState?.actual);else $('[data-current-recall-body]').replaceChildren();}
+  function paintCurrentRecall(){
+    if(!currentRecall.open){lastRenderedActual=undefined;$('[data-current-recall-body]').replaceChildren();return;}
+    if(lastRenderedActual===lastState?.actual)return;
+    lastRenderedActual=lastState?.actual;
+    const actual=lastState?.actual;
+    if(actual?.mode==='memo2_yaml'&&actual.text){
+      $('[data-current-recall-body]').innerHTML=`<p class="memo-help">${actual.cards?.length??0} 项 · ${actual.usedUnits??0} 单位</p><pre class="memo-packet">${esc(actual.text)}</pre>`;
+    }else{
+      $('[data-current-recall-body]').innerHTML=recallContentHTML(actual);
+    }
+  }
   currentRecall.addEventListener('toggle',paintCurrentRecall);
   function match(){const query=$('[data-dictionary-query]')?.value??'',dict=readViewState(app).dictionary??{};if(!$('[data-dictionary-match]'))return;const found=dictionaryQuery(query,dict);$('[data-dictionary-match]').textContent=query?[...found.terms.map(t=>`${t.matched.join('、')} → ${t.name}`),...found.ambiguities.map(a=>`${a.name} 有歧义：${a.owners.join('、')}`),found.tags.length?`标签：${found.tags.join('、')}`:''].filter(Boolean).join('\n')||'没有命中词条；仍可通过普通关键词或向量检索。':'输入后立即查看匹配结果。';}
   $('[data-dictionary-query]')?.addEventListener('input',match);

@@ -28,13 +28,18 @@ export function markMemoryStates(cards,{dictionary}={}){
     return stableStringify(r.category==='commitmentChanges'?[...new Set(names)].sort():names);
   };
   const eligible=r=>kinds.has(r.category)&&floor(r)>=0&&!['retracted','superseded'].includes(r.lifecycleState)&&r.state!=='unknown'&&r.knowledgeReview?.status!=='pending';
-  const rows=cards.filter(eligible),byId=new Map(rows.map(r=>[r.id,r])),next=new Map(),duplicate=new Map();
+  const rows=cards.filter(eligible),byId=new Map(rows.map(r=>[r.id,r])),next=new Map(),duplicate=new Map(),byThread=new Map();
   const signature=r=>stableStringify([r.category,identity(r),body(r),r.state,r.temporal,r.epistemicStatus,r.evidenceKind,scope(r),r.expression,r.response,r.mutualConfirmation,r.keyDialogues,r.viewpoints]);
   for(const r of [...rows].sort((a,b)=>floor(a)-floor(b))){
     if(!identity(r)||typeof body(r)!=='string'||!body(r).trim())continue;
     const key=signature(r),prior=duplicate.get(key);
     if(prior&&floor(r)>floor(prior))next.set(prior.id,r.id);
     duplicate.set(key,r);
+    if(r.category==='commitmentChanges'&&r.memo2Version===2&&typeof r.threadTitle==='string'&&foldName(r.threadTitle)){
+      const tKey=stableStringify([identity(r),foldName(r.threadTitle)]),prevThread=byThread.get(tKey);
+      if(prevThread&&floor(r)>floor(prevThread))next.set(prevThread.id,r.id);
+      byThread.set(tKey,r);
+    }
   }
   const links=new Map();
   for(const r of rows){

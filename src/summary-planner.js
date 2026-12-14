@@ -1,6 +1,7 @@
 import { splitSummaryBatch } from './contracts.js';
 import { ScopeConflictError } from './errors.js';
-import { throwIfAborted } from './utils.js';
+import { estimateUnits, throwIfAborted } from './utils.js';
+import { summaryKnowledgeSources } from './summary-knowledge-evidence.js';
 
 const locator = value => JSON.stringify([value.sourceId ?? value.id, value.fragmentId ?? null]);
 
@@ -46,7 +47,11 @@ export async function planSummaryRequests(batch, {maxSourceUnits, prepare, froze
   };
   const whole = make([batch.sourceMessages]);
   if(await fits(whole[0]))return whole;
-  const seeds = splitSummaryBatch(batch, {maxInputUnits:maxSourceUnits});
+  const readingConfig = batch?.rules?.narrativeExtraction ?? '';
+  const measureUnits = readingConfig
+    ? message => estimateUnits(summaryKnowledgeSources([message], readingConfig)[0]?.text ?? message.text)
+    : null;
+  const seeds = splitSummaryBatch(batch, {maxInputUnits:maxSourceUnits, measureUnits});
   const groups=[];
   for(let start=0;start<seeds.length;) {
     let chosen=seeds[start].sourceMessages,next=start+1;

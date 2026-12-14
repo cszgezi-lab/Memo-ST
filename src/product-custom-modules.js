@@ -13,7 +13,7 @@ export function parseModuleField(value) {
 }
 export function validateModule(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('区块定义必须是对象');
-  const allowed = ['id','name','description','subject','mode','fields','enabled','inject','archived'];
+  const allowed = ['id','name','description','subject','mode','fields','enabled','inject','archived','scope','updateMode','recallMode'];
   if (Object.keys(input).some(k => !allowed.includes(k))) throw new Error('区块含不支持的字段；不执行代码');
   const text = (value, max, required = false) => {
     if (typeof value !== 'string' || value.length > max || (required && !value.trim())) throw new Error('区块名称、说明或字段长度无效');
@@ -21,13 +21,17 @@ export function validateModule(input) {
   };
   if (!idPattern.test(input.id) || forbidden.has(input.id)) throw new Error('区块 ID 无效');
   if (!['manual','summary','mvu'].includes(input.mode)) throw new Error('请选择手动、总结或 MVU 来源');
+  if (input.scope !== undefined && !['character','global'].includes(input.scope)) throw new Error('区块归属无效');
+  if (input.updateMode !== undefined && !['overwrite','evolve','append'].includes(input.updateMode)) throw new Error('区块更新方式无效');
+  if (input.recallMode !== undefined && !['always','search'].includes(input.recallMode)) throw new Error('区块召回方式无效');
   if (!Array.isArray(input.fields) || !input.fields.length || input.fields.length > 16) throw new Error('每个区块需要 1–16 个字段');
   const seen = new Set();
   const fields = input.fields.map(f => {
-    if (!f || Object.keys(f).some(k => !['id','label','type','path'].includes(k)) || !idPattern.test(f.id) || forbidden.has(f.id) || seen.has(f.id)) throw new Error('字段 ID 重复或无效');
+    if (!f || Object.keys(f).some(k => !['id','label','type','path','updateMode'].includes(k)) || !idPattern.test(f.id) || forbidden.has(f.id) || seen.has(f.id)) throw new Error('字段 ID 重复或无效');
     seen.add(f.id);
     if (!['text','number','boolean'].includes(f.type)) throw new Error('字段类型无效');
-    const result = { id:f.id, label:text(f.label,80,true), type:f.type };
+    if (f.updateMode !== undefined && !['overwrite','evolve','append'].includes(f.updateMode)) throw new Error('字段更新方式无效');
+    const result = { id:f.id, label:text(f.label,80,true), type:f.type, ...(f.updateMode ? { updateMode: f.updateMode } : {}) };
     if (input.mode === 'mvu') {
       if (!Array.isArray(f.path) || !f.path.length || f.path.length > 16 || f.path.some(k => typeof k !== 'string' || !k || k.length > 100 || forbidden.has(k) || secret.test(k))) throw new Error('MVU 字段需要有效的变量路径，不能读取密钥');
       result.path = [...f.path];
@@ -35,7 +39,21 @@ export function validateModule(input) {
     return result;
   });
   for (const k of ['enabled','inject','archived']) if (input[k] !== undefined && typeof input[k] !== 'boolean') throw new Error('区块开关必须为布尔值');
-  return { id:input.id, name:text(input.name,80,true), description:text(input.description??'',1600), subject:text(input.subject??'',120), mode:input.mode, fields, enabled:input.enabled??true, inject:input.inject??false, archived:input.archived??false };
+  const inject = input.inject ?? false;
+  return {
+    id:input.id,
+    name:text(input.name,80,true),
+    description:text(input.description??'',1600),
+    subject:text(input.subject??'',120),
+    mode:input.mode,
+    scope:input.scope ?? 'character',
+    updateMode:input.updateMode ?? 'overwrite',
+    recallMode:input.recallMode ?? (inject ? 'always' : 'search'),
+    fields,
+    enabled:input.enabled??true,
+    inject,
+    archived:input.archived??false,
+  };
 }
 export function validateModules(list) {
   if (!Array.isArray(list) || list.length > 100) throw new Error('区块定义上限 100 个（包括已归档）');

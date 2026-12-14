@@ -2,14 +2,36 @@ import {qualitySourceSegments} from './source-evidence.js';
 import {clone,isPlainObject} from './utils.js';
 import {narrativeReading,narrativeReadingText} from './narrative-reading.js';
 
-const sourceCache=new WeakMap();
+const SOURCE_CACHE_LIMIT = 128;
+const sourceCache = new Map();
+function cacheKeyFor(source) {
+  const id = source?.sourceId ?? source?.id;
+  if (typeof id !== 'string' || !id) return null;
+  return `${id}\0${source?.fragmentId ?? ''}`;
+}
+function getSourceEntry(source) {
+  const id = source.sourceId ?? source.id;
+  const key = cacheKeyFor(source);
+  if (key) {
+    const cached = sourceCache.get(key);
+    if (cached && cached.text === source.text && cached.id === id) {
+      sourceCache.delete(key);
+      sourceCache.set(key, cached);
+      return cached;
+    }
+  }
+  const entry = {text: source.text, id, parts: qualitySourceSegments({...source, id})};
+  if (key) {
+    sourceCache.set(key, entry);
+    if (sourceCache.size > SOURCE_CACHE_LIMIT) sourceCache.delete(sourceCache.keys().next().value);
+  }
+  return entry;
+}
 function partsFor(source){
-  const id=source.sourceId??source.id,cached=sourceCache.get(source);
-  if(cached&&cached.text===source.text&&cached.id===id)return cached.parts;
-  const parts=qualitySourceSegments({...source,id});sourceCache.set(source,{text:source.text,id,parts});return parts;
+  return getSourceEntry(source).parts;
 }
 function readingFor(source,config){
-  partsFor(source);const cached=sourceCache.get(source),key=typeof config==='string'?config:JSON.stringify(config);
+  const cached = getSourceEntry(source), key = typeof config==='string'?config:JSON.stringify(config);
   if(cached.readingKey!==key){cached.reading=narrativeReading({...source,id:source.sourceId??source.id},config);cached.readingKey=key;}
   return cached.reading;
 }

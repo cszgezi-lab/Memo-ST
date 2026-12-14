@@ -186,6 +186,10 @@ export function createProductShellController({
   onChange = () => {},
   runtimeRules = () => '',
   summaryBundleValidator = () => () => {},
+  customModulesProvider = () => [],
+  starredFloorsProvider = () => [],
+  dictionaryProvider = () => null,
+  castingOverridesProvider = () => ({}),
   shouldInvalidate = () => true,
 } = {}) {
   let adapterInstance = adapter;
@@ -562,8 +566,10 @@ export function createProductShellController({
         inputBudget:inputBudgetUnits,outputBudget:outputBudgetUnits,outputReserveUnits:0,recordingRules:rules,trigger:'manual'});
     }
     function engine(){
+      const useMemo2 = settings.memo2Enabled === true && !settings.summaryStaged && !settings.summaryReviewEnabled;
       return new SummaryEngine({repository:repo,model:summaryModel,summaryArmor:summaryPresetFromRules(rules)?.armor,
-        isolateIds:true,packRequests:true,maxInputUnits:inputBudgetUnits,requireFloorSummaries:true,outputReserveUnits:0,now});
+        memo2Enabled:useMemo2,autoStripRpgBlocks:settings.autoStripRpgBlocks!==false,excludedTags:settings.excludedTags,customModules:customModulesProvider(),starredFloors:starredFloorsProvider(),dictionary:dictionaryProvider(),castingOverrides:castingOverridesProvider(),
+        isolateIds:true,packRequests:true,maxInputUnits:inputBudgetUnits,requireFloorSummaries:!useMemo2,outputReserveUnits:0,now});
     }
     const readFrozen=async row=>{
       const batch=await read(row,row.operationId);
@@ -726,7 +732,8 @@ export function createProductShellController({
     summaryRepository.listRecords=async scope=>(await repository.readScope(scope,{includeOperations:[operationId],excludeOperations,includeHistory:false})).records;
     if(repository.readSummaryContext)summaryRepository.readSummaryContext=(scope,options={})=>repository.readSummaryContext(scope,{...options,includeOperations:[operationId],excludeOperations});
     try {
-      engine = new SummaryEngine({ repository: summaryRepository, model: summaryModel, preferStreaming:true, summaryArmor:summaryPresetFromRules(batch.rules)?.armor, supplementModel:supplementModelFactory?.()??null, staged:state.settings.summaryStaged, verified:state.settings.summaryReviewEnabled, isolateIds:true, packRequests:state.job.requestPlanning==='wire-v1', maxInputUnits: state.settings.inputBudgetUnits, maxSourceUnits: state.job.splitUnits, requireFloorSummaries, stageCrossBatchMerges:batch.rules?.summaryCurrentOnly!==true, recoveryEnabled:true, outputReserveUnits: 0, now });
+      const useMemo2 = state.settings.memo2Enabled === true && !state.settings.summaryStaged && !state.settings.summaryReviewEnabled;
+      engine = new SummaryEngine({ repository: summaryRepository, model: summaryModel, summaryArmor:summaryPresetFromRules(batch.rules)?.armor, supplementModel:supplementModelFactory?.()??null, staged:state.settings.summaryStaged, verified:state.settings.summaryReviewEnabled, memo2Enabled:useMemo2, autoStripRpgBlocks:state.settings.autoStripRpgBlocks!==false, excludedTags:state.settings.excludedTags, customModules:customModulesProvider(), starredFloors:starredFloorsProvider(), dictionary:dictionaryProvider(), castingOverrides:castingOverridesProvider(), isolateIds:true, packRequests:state.job.requestPlanning==='wire-v1', maxInputUnits: state.settings.inputBudgetUnits, maxSourceUnits: state.job.splitUnits, requireFloorSummaries:requireFloorSummaries && !useMemo2, stageCrossBatchMerges:batch.rules?.summaryCurrentOnly!==true, recoveryEnabled:true, outputReserveUnits: 0, now });
       const result = await engine.process(batch, { signal: preflightAbort.signal, onDiagnostic, allowInvalidToolRetry, onSourcePlan:plan=>{
         if(!tokenValid(token,session)||preflightAbort.signal.aborted||activeTask!==operationId||abortController!==preflightAbort)throw Object.assign(new Error('任务已停止'),{code:'CANCELED'});
         if(plan.operationId!==operationId||plan.sourceRevision!==batch.sourceRevision||stableStringify(plan.scope)!==stableStringify(session.scope))throw Object.assign(new Error('总结来源计划不一致'),{code:'SOURCE_INVALIDATED'});
@@ -884,7 +891,9 @@ export function createProductShellController({
     if (!tokenValid(token, session)) throw new Error('聊天已变化');
     const operationId = makeId('user-note'), sourceRevision = sha256(content), sourceRefs = [{ sourceId: operationId, hash: sourceRevision, version: 1 }];
     const eventId = makeId('note');
-    const output = { events: [{ id: eventId, subject: '用户补充设定', description: content, state: 'completed', epistemicStatus: 'user_asserted', perspective: 'unknown', sourceRefs }], awarenessChanges: people.split(/[,，]/).map(p=>p.trim()).filter(Boolean).map(person=>({ id: makeId('aware'), eventRef: eventId, person, knowledge: content, status: 'known', via: 'user_confirmed', learnedAt: {kind:'unknown'}, sourceRefs })), entityFactChanges: [], relationshipChanges: [], personaChanges: [], commitmentChanges: [], performanceHints: [], summaryView: [], conflicts: [], coverage: { sourceRefs, processed: sourceRefs, excluded: [], unprocessed: [] } };
+    const peopleList=[...new Set([...people.split(/[,，]/),subject,target].map(p=>String(p??'').trim()).filter(Boolean))];
+    const eventTitle=subject.trim()?`${subject.trim()} · 补充记忆`:'用户补充设定';
+    const output = { events: [{ id: eventId, title: eventTitle, subject: subject.trim()||'用户补充设定', participants: peopleList, entities: peopleList, knownBy: peopleList, description: content, state: 'completed', epistemicStatus: 'user_asserted', perspective: 'unknown', sourceRefs }], awarenessChanges: peopleList.map(person=>({ id: makeId('aware'), eventRef: eventId, person, entities: peopleList, knowledge: content, status: 'known', via: 'user_confirmed', learnedAt: {kind:'unknown'}, sourceRefs })), entityFactChanges: [], relationshipChanges: [], personaChanges: [], commitmentChanges: [], performanceHints: [], summaryView: [], conflicts: [], coverage: { sourceRefs, processed: sourceRefs, excluded: [], unprocessed: [] } };
     if(category!=='events'){
       if(!['awarenessChanges','entityFactChanges','relationshipChanges','personaChanges','commitmentChanges','performanceHints','summaryView','conflicts'].includes(category))throw new Error('未知记忆类别');
       output.events=[];output.awarenessChanges=[];
@@ -924,7 +933,7 @@ export function createProductShellController({
     } finally { manualOperation = null; }
   }
 
-  async function readMemoryView({check=()=>{},reuse=null}={}) {
+  async function readMemoryView({check=()=>{},reuse=null,forOpening=false}={}) {
     check();
     if (!repository || !state.scope) return { status: 'empty', persistence: 'unavailable', records: null };
     let reuseSnapshot;
@@ -944,13 +953,14 @@ export function createProductShellController({
     savedSnapshots.delete(key);
     savedSnapshots.set(key,hit?cached:clone(snapshot));
     if(savedSnapshots.size>2)savedSnapshots.delete(savedSnapshots.keys().next().value);
-    return memoryView(snapshot);
+    return memoryView(snapshot,forOpening?stableStringify([key,snapshot.pointer]):null);
   }
-  function memoryView(snapshot){
+  function memoryView(snapshot,openingKey=null){
     return lazyViewState({
       // readScope already gives this caller an isolated projection. Copying
       // it again retains a second full audit and all original floor bodies.
       records:()=>snapshot.records,
+      ...(openingKey?{openingKey:()=>openingKey}:{}),
       events:()=>clone(snapshot.records.events),
       awarenessChanges:()=>clone(snapshot.records.awarenessChanges),
       temporal:()=>clone(snapshot.records.events.map(event=>event.temporal??event.storyTime??event.time??{kind:'unknown'})),
@@ -1011,10 +1021,7 @@ export function createProductShellController({
     async importMemoryArchive(archive,{previewHash,check:callerCheck=()=>{}}={}){
       if(!state.session||activeTask)throw new Error('请先打开聊天并等待任务结束');const session=state.session,token=currentToken();
       const check=async()=>{callerCheck();if(!tokenValid(token,session)||stableStringify(await adapterInstance.currentRef())!==session.refKey)throw Object.assign(new Error('聊天已变化'),{code:'CHAT_CHANGED'});};
-      const assertEmpty=async()=>{const existing=await repository.readScope(session.scope),workspace=createWorkspace({store:sessionStore,scope:session.scope,isCurrent:()=>tokenValid(token,session)}),persona=await workspace.read('dynamic-persona'),batches=await workspace.read('summary-batches',[]);await check();
-        if(existing.committedRevision>0||batches.length||persona?.profiles?.length||persona?.batches?.length||persona?.manualPlan||persona?.batchRemoval)throw new Error('当前聊天已有记忆或人物档案，请在新的分支聊天导入；已有成果保留');};
-      await assertEmpty();
-      const {_sources,...result}=await importMemoryArchive({archive,session,global:await adapterInstance.getStore({scope:'extension'}),previewHash,check,beforeActivate:assertEmpty});return result;
+      const {_sources,...result}=await importMemoryArchive({archive,session,global:await adapterInstance.getStore({scope:'extension'}),previewHash,check});return result;
     },
     async readQualitySources(records){
       if(!state.session)throw Object.assign(new Error('请先打开聊天'),{code:'CHAT_REF_UNAVAILABLE'});
