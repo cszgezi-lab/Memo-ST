@@ -633,7 +633,7 @@ export class SummaryEngine {
             sourceText,
             ...(starGuidance ? ['## 重点关注提示', starGuidance] : []),
             ...(starSalienceBlock ? ['## 重点关注楼层（请优先精读并保留关键细节与原话）', starSalienceBlock] : []),
-            '提示：叙述字段用平实中性的现代白话记事，洗去原文里的叠词、套话与儿化尾音；引号内原话照录。',
+            '提示：叙述字段用平常直白的现代白话记事，顺手把原文里的叠词套话和儿化尾音改顺；引号里的原话照录。',
           ].join('\n\n');
           return { system, user, sourceText, existingEventIndex };
         })(),

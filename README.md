@@ -1,4 +1,4 @@
-# Memo · 酒馆版 2.5.11
+# Memo · 酒馆版 2.5.12
 
 安装地址：https://github.com/cszgezi-lab/Memo-ST
 
