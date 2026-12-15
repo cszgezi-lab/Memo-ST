@@ -20,22 +20,54 @@ import { foldName } from '../src/persona-identity.js';
 import { buildEventDirectory } from '../src/memo2-directory.js';
 
 export function eventMemoryHTML(ev, open = false) {
+  const time = narrativeText(ev.temporal?.occurredAt ?? ev.temporal) || '';
   const known = ev.knownBy?.length ? ev.knownBy : extractKnownBy(ev);
   const gap = ev.infoGap || extractInfoGap(ev);
-  const quotes = [...new Set([...(ev.keyDialogues ?? []), ...(ev.focusDialogues ?? [])].map(q => typeof q==='string' ? q : q?.text).filter(Boolean))];
-  const chips = [ev.user_authored ? '手记' : '', ev.eventStatus, ev.floorSpanText, narrativeText(ev.temporal?.occurredAt ?? ev.temporal), ev.location].filter(Boolean);
+  const cues = [...new Set([...(ev.searchCues ?? []), ...(ev.tags ?? [])].map(c => plainMemory(c)).filter(Boolean))].slice(0, 6);
+  const quotes = [...new Set([...(ev.keyDialogues ?? []), ...(ev.focusDialogues ?? [])].map(q => typeof q === 'string' ? q : q?.text).map(q => plainMemory(q)).filter(Boolean))];
   const people = [...new Set(ev.participants ?? [])];
+  const evidence = ev.floorSpanText || '';
+  const evolutionSteps = Array.isArray(ev.evolutionSteps) ? ev.evolutionSteps.map(s => plainMemory(s)).filter(Boolean) : [];
+  const evolution = evolutionSteps.length
+    ? '<div class="memo-event-evolution"><strong>演变过程</strong><ul class="memo-evolution-list">' + evolutionSteps.map(step => '<li>' + esc(step) + '</li>').join('') + '</ul></div>'
+    : '';
+  const dialogues = quotes.length
+    ? '<div class="memo-focus-quotes"><strong>关键原话</strong>' + quotes.map(d => '<p>「' + esc(d) + '」</p>').join('') + '</div>'
+    : '';
+  const metaParts = [
+    time,
+    ev.location ? plainMemory(ev.location) : '',
+    evidence ? '依据：' + evidence : '',
+    ev.revisionCount > 1 ? '演进 ' + ev.revisionCount + ' 次' : '',
+  ].filter(Boolean);
   const beats = ev.beats?.length > 1 ? ev.beats : [ev];
-  const body = beats.map(row=>'<div class="memo-memory-beat" data-memory-id="'+esc(row.id)+'"><p>'+esc(plainMemory(row.description || row.recallSummary))+'</p>'
-    +(row.isFocusArchive||row.readonly?'':memoryActions(row.id))+'</div>').join('');
-  return '<details class="memo-card memo-event-card memo-memory-card" data-memory-id="'+esc(ev.eventKey || ev.id)+'"'+(open?' open':'')+'><summary><strong>'+esc(plainMemory(ev.title || recordTitle(ev)))+'</strong>'
-    +'<div class="memo-chip-row">'+chips.map(c=>'<span class="memo-tag">'+esc(c)+'</span>').join('')+'</div></summary>'
-    +(people.length?'<p class="memo-help">'+esc(people.join('、'))+'</p>':'')+body
-    +quotes.map(q=>'<blockquote class="memo-quote">'+esc(plainMemory(q))+'</blockquote>').join('')
-    +(known.length?'<p class="memo-help">知情人 · '+esc(known.join('、'))+'</p>':'')
-    +(gap?'<p class="memo-help">'+esc(plainMemory(gap))+'</p>':'')
-    +(ev.aftermath?'<p>'+esc(plainMemory(ev.aftermath))+'</p>':'')
-    +'</details>';
+  const body = beats.length > 1
+    ? beats.map(row => '<div class="memo-memory-beat" data-memory-id="' + esc(row.id) + '"><div class="memo-narrative memo-macro-summary">' + esc(plainMemory(row.description || row.recallSummary)) + '</div>'
+        + (row.isFocusArchive || row.readonly ? '' : memoryActions(row.id)) + '</div>').join('')
+    : '<div class="memo-memory-beat" data-memory-id="' + esc(ev.id) + '"><div class="memo-narrative memo-macro-summary">' + esc(plainMemory(ev.description || ev.recallSummary)) + '</div>'
+        + (ev.isFocusArchive || ev.readonly ? '' : memoryActions(ev.id)) + '</div>';
+  return '<details class="memo-card memo-event-card memo-memory-card" data-memory-id="' + esc(ev.eventKey || ev.id) + '"'
+    + (ev.isFocusEvent ? ' data-focus-event="true"' : '') + (ev.pinned ? ' data-pinned="true"' : '') + (open ? ' open' : '') + '>'
+    + '<summary>'
+    + '<div class="memo-event-head">'
+    + (ev.user_authored ? '<span class="memo-tag">手记</span>' : '')
+    + (ev.isFocusEvent ? '<span class="memo-tag">' + (ev.pinned ? '置顶重点' : '重点') + '</span>' : '')
+    + '<span class="memo-tag">' + esc(ev.eventStatus || '进行中') + '</span>'
+    + '<strong>' + esc(plainMemory(ev.title || recordTitle(ev))) + '</strong>'
+    + '</div>'
+    + '<div class="memo-event-known-line"><strong>知情人：</strong>' + esc(known.length ? known.join('、') : '未注明')
+    + (gap ? ' · <strong>信息差：</strong>' + esc(plainMemory(gap)) : '') + '</div>'
+    + (metaParts.length ? '<small>' + esc(metaParts.join(' · ')) + '</small>' : '')
+    + '</summary>'
+    + '<div class="memo-macro-body">'
+    + (people.length ? '<p class="memo-help"><strong>参与人：</strong>' + esc(people.join('、')) + '</p>' : '')
+    + evolution
+    + body
+    + dialogues
+    + (ev.aftermath ? '<p class="memo-help"><strong>后续影响：</strong>' + esc(plainMemory(ev.aftermath)) + '</p>' : '')
+    + (cues.length ? '<div class="memo-chip-row">' + cues.map(t => '<span class="memo-chip">' + esc(t) + '</span>').join('') + '</div>' : '')
+    + '</div>'
+    + '</details>';
 }
 
 function followMemory(app, paint, listeners, category) {

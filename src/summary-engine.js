@@ -867,9 +867,10 @@ export class SummaryEngine {
     if(this.verified&&children.length>1)throw new ShiyiError('本批超过输入预算；双次复核模式不会暗中拆批，请调整本批范围或输入预算','INPUT_BUDGET_EXCEEDED');
     emit('plan',{plannedRequests:(children.length-completed.size)*(this.staged||this.verified?2:1),totalChildren:children.length,completedChildren:completed.size,sourceCount:batch.sourceMessages.length});
     if (completed.size === children.length) return state;
-    let recoveryCalls=0, verifyBeforeRequest=null, childCalls=0;
-    const invoke=async(request,baseDetails,{extra=false,allowTransientRetry=true}={})=>{
-      if(extra&&++recoveryCalls>2)throw new ShiyiError('本次自动恢复预算已用完，已返回结果保留','RECOVERY_LIMIT');
+    let recoveryCalls=0, splitCalls=0, verifyBeforeRequest=null, childCalls=0;
+    const invoke=async(request,baseDetails,{extra=false,split=false,allowTransientRetry=true}={})=>{
+      if(split){if(++splitCalls>14)throw new ShiyiError('本次自动拆批次数已达上限，请调小每批楼数后重试','RECOVERY_LIMIT');}
+      else if(extra&&++recoveryCalls>2)throw new ShiyiError('本次自动恢复预算已用完，已返回结果保留','RECOVERY_LIMIT');
       let compacted=false;
       for(;;){
         if(verifyBeforeRequest)await verifyBeforeRequest();
@@ -1078,7 +1079,7 @@ export class SummaryEngine {
         const readMemo2 = async (part, preparedPart, cached, split = false) => {
           const details = split ? { ...baseDetails, startIndex: part.sourceMessages[0].index, endIndex: part.sourceMessages.at(-1).index, sourceCount: part.sourceMessages.length } : baseDetails;
           phase = 'request';
-          const value = cached ?? await invoke(preparedPart.request, details, { extra: split, allowTransientRetry: !split });
+          const value = cached ?? await invoke(preparedPart.request, details, { split, allowTransientRetry: true });
           phase = 'response';
           throwIfAborted(signal);
           const bundle = await this.parseResponseEvidence(value, {
@@ -1099,24 +1100,30 @@ export class SummaryEngine {
           return bundle;
         };
         const readBatch = async () => {
-          try { return await readMemo2(child, { request, context }, raw); }
-          catch (error) {
-            if (error?.code !== 'MODEL_OUTPUT_TRUNCATED' || signal?.aborted || this.verified || !this.recoveryEnabled ||
-                child.sourceMessages.length <= 2 || recoveryCalls) throw error;
-            const mid = Math.ceil(child.sourceMessages.length / 2);
-            const parts = [];
-            emit('recovery_split', { ...baseDetails, reason: 'output_truncated', totalChildren: 2 }, 'warning');
-            for (const sourceMessages of [child.sourceMessages.slice(0, mid), child.sourceMessages.slice(mid)]) {
-              throwIfAborted(signal);
-              const part = { ...child, sourceMessages, childRange: { ...child.childRange, startIndex: sourceMessages[0].index, endIndex: sourceMessages.at(-1).index } };
-              const plan = await this._prepareRequest(part, batch, { relevantRecords, authoritativeRecords: context.authoritativeRecords, signal });
-              parts.push(await readMemo2(part, plan, undefined, true));
+          let splitOccurred = false;
+          const readSlice = async (targetChild, targetPlan, initialRaw, depth) => {
+            try { return await readMemo2(targetChild, targetPlan, initialRaw, depth > 0); }
+            catch (error) {
+              if (error?.code !== 'MODEL_OUTPUT_TRUNCATED' || signal?.aborted || this.verified || !this.recoveryEnabled ||
+                  targetChild.sourceMessages.length <= 2 || depth >= 3 || (depth === 0 && recoveryCalls)) throw error;
+              splitOccurred = true;
+              const mid = Math.ceil(targetChild.sourceMessages.length / 2);
+              const parts = [];
+              emit('recovery_split', { ...baseDetails, reason: 'output_truncated', splitDepth: depth + 1, totalChildren: 2 }, 'warning');
+              for (const sourceMessages of [targetChild.sourceMessages.slice(0, mid), targetChild.sourceMessages.slice(mid)]) {
+                throwIfAborted(signal);
+                const part = { ...targetChild, sourceMessages, childRange: { ...targetChild.childRange, startIndex: sourceMessages[0].index, endIndex: sourceMessages.at(-1).index } };
+                const plan = await this._prepareRequest(part, batch, { relevantRecords, authoritativeRecords: context.authoritativeRecords, signal });
+                parts.push(await readSlice(part, plan, undefined, depth + 1));
+              }
+              const combined = memo2ToDraftBundle({}, { sourceMessages: targetChild.sourceMessages, bridgeMessages: targetChild.bridgeMessages });
+              for (const key of DRAFT_CATEGORIES) if (key !== 'coverage') combined[key] = parts.flatMap(p => p[key] ?? []);
+              return combined;
             }
-            const combined = memo2ToDraftBundle({}, { sourceMessages: child.sourceMessages, bridgeMessages: child.bridgeMessages });
-            for (const key of DRAFT_CATEGORIES) if (key !== 'coverage') combined[key] = parts.flatMap(p => p[key] ?? []);
-            await keepResponse(combined);
-            return combined;
-          }
+          };
+          const result = await readSlice(child, { request, context }, raw, 0);
+          if (splitOccurred) await keepResponse(result);
+          return result;
         };
         const parsedLegacy=answer=>parseEvidence(answer,{allowRowRecovery:true,onMetadata:metadata=>emit('response',{...baseDetails,...metadata,elapsedMs:this.now()-started}),onNormalize:details=>details.skippedRecords?reportSkipped(details):emit('normalize',{...baseDetails,...details},details.duplicateEmptyModules?'warning':'success')});
         let parsed = this.memo2Enabled ? await readBatch() : await parsedLegacy(raw);

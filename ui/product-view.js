@@ -994,7 +994,7 @@ $('[data-memory-page]')?.addEventListener('change',()=>{memoryCurrentPage=Math.m
  memoryDictionary?.addEventListener('toggle',paintMemoryDictionary);
  personEditor=mountPersonEditor({panel,app,run});
  journalView=mountCharacterJournal({panel,app,run,host:uiHost});
- peopleView=mountPeopleView({panel,app:scopedApp('people'),run,host:uiHost});
+ peopleView=mountPeopleView({panel,app:scopedApp('people'),run,host:uiHost,setPage:page=>{setPage(page);if(page==='dynamic-persona')$('[data-persona-controls]').open=true;},onSelect:({name,profileId,kind})=>{if(kind==='facts'){if($('[data-timeline-search]'))$('[data-timeline-search]').value=name;setPage('memory');setMemorySubtab('timeline');return;}if(kind==='dynamic-persona'){setPage(profileId?'persona-profiles':'dynamic-persona');dynamicPersonaView.focus?.(profileId??name);return;}setPage(kind);journalView.selectPerson?.(kind,name);}});
  const memoryArchive=mountMemoryArchive({panel,app,run,download});
  extractionView=mountExtractionView({panel,app,run,host:uiHost,download});
  const tagSettings=$('[data-tag-settings]');

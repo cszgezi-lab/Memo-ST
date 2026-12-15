@@ -207,95 +207,60 @@ export const MEMO2_SUMMARY_SYSTEM_PROMPT = `请把这几楼的故事记下来，
 「新别称」只收这次确认的新叫法，按「正式名: [别称]」写。
 有可用的 DIY 栏目，故事里又有了相应的变化，就在 DIY 下另起一条。照着给出的「区块」找到「对象」和「字段」，沿用「更新方式」，写下这次的「值」。再补上「知情人」和「依据楼层」。
 
-请直接交一份中文 YAML。下面的七个标题都留着，每层缩进两个空格。没有内容的部分写 []，没有新别称写 {}。例子里的人和事只用来示范写法。
+请直接交一份紧凑的中文 YAML。篇幅跟着事情分量走，平常来往两三句带过就好，没有用到的空字段（像空的 thread_ids、proof_refs、信息差）直接省去不写。同一个人这批变了几项常规属性，合在一条「人物更新」里写完，只有需要标 kind: durable 或 kind: stationary 时再单起一条。下面七个主标题留着，没内容写 [] 或 {}，每层缩进两个空格。
 
 \`\`\`yaml
 事件更新:
   - 目标事件: E1
     salience: 3
-    thread_ids: []
     标题: 林静和周明把周五的合唱排练提前了一小时
     状态: 进行中
     时间: 第14天 晚间
     地点: 城南活动中心
     参与人: [林静, 周明]
-    检索线索:
-      - 城南活动中心
-      - 周五
-      - 合唱排练
-      - 六点
+    检索线索: [城南活动中心, 周五, 合唱排练, 六点]
     演变过程:
       - 林静得知周五场地只能用到七点
-      - 周明同意改到六点开始，答应去通知其他人
+      - 周明同意改到六点并通知其他人
     经过: |
-      林静到城南活动中心确认了周五的安排。七点就要把地方腾出来，两人决定把合唱排练从七点提前到六点。周明说由他来通知大家。
+      林静到城南活动中心确认场地七点就得腾出来，两人商量后把周五排练提前到六点，由周明通知大家。
     知情人: [林静, 周明]
     信息差: 许安还不知道排练提前了；陈青以为周五仍是七点开始。
     依据楼层: 588-600
 
 新增事件:
   - 标题: 林静接手保管合唱团的试唱录音
-    salience: 3
-    thread_ids: []
+    salience: 4
     状态: 已完结
     时间: 第14天 夜里
     地点: 城南活动中心
     参与人: [林静, 周明]
-    检索线索:
-      - 城南合唱团
-      - 试唱录音
-      - 林静
-      - 周明
+    检索线索: [城南合唱团, 试唱录音, 林静, 周明]
     演变过程:
       - 周明把试唱录音交给林静
-      - 林静当面答应先问过本人再给别人听
+      - 林静答应外放前先征得本人同意
     经过: |
-      过去周明一直自己保管城南合唱团的试唱录音。林静接任领队后，周明把录音交给了她。说起谁能听，林静答应先征得试唱者同意。
+      林静接任领队后，周明把原本自己保管的试唱录音交给了她。林静当面答应，以后要给别人听会先问过唱的人。
     关键原话:
       - 说话人: 林静
         原话: |-
           录音就放我这边吧。要给别人听，我会先问过唱的人。
     知情人: [林静, 周明]
-    信息差: ""
     依据楼层: 601-605
 
 人物更新:
   - 姓名: 林静
     定位: 主要角色
     salience: 4
-    proof_refs: []
-    kind: durable
     属性:
       身份与归属: 接任城南合唱团领队
+      技能与语言: 合唱指挥、英语会话
+      重要持有物: 从周明手里接过全团的试唱录音，现由她保管
     人设变化: 以前只管自己所在的声部，现在愿意接下全团的事
     心迹: 她想，自己当初试唱时也在意会有谁听见。
-    关键台词:
-      - 对谁: 周明
-        原话: 录音就放我这边吧。要给别人听，我会先问过唱的人。
-        语境: 周明把试唱录音交给她时
-    依据楼层: 601-605
-  - 姓名: 林静
-    salience: 2
-    proof_refs: []
-    kind: stationary
-    属性:
-      常驻地点: 城南活动中心，今后每周在这里带团排练
-    依据楼层: 588-600
-  - 姓名: 林静
-    salience: 2
-    proof_refs: []
-    属性:
-      技能与语言: 合唱指挥、英语会话
-    依据楼层: 601-605
-  - 姓名: 林静
-    salience: 2
-    proof_refs: []
-    属性:
-      重要持有物: 从周明手里接过全团的试唱录音，现由她保管
     依据楼层: 601-605
   - 姓名: 周明
     salience: 2
-    proof_refs: []
     属性:
       重要持有物: 试唱录音已交给林静，自己不再保管
     依据楼层: 601-605
@@ -304,10 +269,7 @@ export const MEMO2_SUMMARY_SYSTEM_PROMPT = `请把这几楼的故事记下来，
 
 长期伏笔:
   - 标题: 试唱录音给别人听之前先问本人
-    thread_id: ""
-    prev_ref: ""
     salience: 4
-    proof_refs: []
     状态: 新增
     依据楼层: 605
     时间: 第14天 夜里
@@ -578,7 +540,7 @@ const snapshotCache = new WeakMap();
  * routine summary model so it can close threads, evolve relationships, and
  * accurately update DIY fields even at 2,000-3,000 floors.
  */
-export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], customModules = [], dictionary = null, { starredFloors = [], existingEventIndex = null, castingOverrides = {}, returnPlan = false, snapshotBudgetUnits = 12000 } = {}) {
+export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], customModules = [], dictionary = null, { starredFloors = [], existingEventIndex = null, castingOverrides = {}, returnPlan = false, snapshotBudgetUnits = 5800 } = {}) {
   const batchFloors = sourceMessages.map(m => m?.index).filter(Number.isInteger);
   const minBatchFloor = batchFloors.length ? Math.min(...batchFloors) : Infinity;
   const cacheable = !returnPlan && !existingEventIndex && sourceMessages.length && Array.isArray(starredFloors);
@@ -771,9 +733,10 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
   const eventIdx = existingEventIndex ?? buildExistingEventIndex(records, sourceMessages, dictionary, { maxFloorExclusive: minBatchFloor, preparedEvents, signals });
   const events = eventIdx.items;
   const requiredEvents = events.filter(e => e.required !== false);
-  const otherEvents = events.filter(e => e.required === false);
+  const otherEvents = events.filter(e => e.required === false).slice(0, 8);
   const requiredThreads = activeThreads.filter(t => t.required).length;
-  const otherThreads = activeThreads.length - requiredThreads;
+  const cappedThreads = [...activeThreads.slice(0, requiredThreads), ...activeThreads.slice(requiredThreads, requiredThreads + 16)];
+  const otherThreads = cappedThreads.length - requiredThreads;
   const details = requiredThreads + requiredEvents.length;
   const extras = { diyDefinitions, existingCharacterFacts, relationships, diyStates: diyStates.slice(0, 24),
     recentMacros: events.length ? [] : macros.slice().reverse(), historicalDirectory };
@@ -791,9 +754,9 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
       left -= state[key].length;
     }
     state.recentMacros.reverse();
-    state.activeThreads = activeThreads.slice(0, threadCount).map((t, i) => {
+    state.activeThreads = cappedThreads.slice(0, threadCount).map((t, i) => {
       if (i >= richThreads) return { ...t, compact: true };
-      return t.full ??= { ...t, ...renderThreadParts(t.record, 300) };
+      return t.full ??= { ...t, ...renderThreadParts(t.record, 200) };
     });
     state.existingEvents = requiredEvents.map((e, i) => i < richEvents ? e : {
       code: e.code, id: e.id, eventKey: e.eventKey, title: e.title, status: e.status, compact: true,

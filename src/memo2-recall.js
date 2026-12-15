@@ -1280,18 +1280,24 @@ export async function recallMemoryMemo2(cards, query, settings, {
   }
   factRows.sort((a,b)=>a.index-b.index);
   const guarded = new Set();
-  const guardRows = [], extraGuards = [];
+  const prioritizedGuards = [], passiveGuards = [];
   for (const g of epistemicGuards) {
-    if (!guarded.has(g.whoKey) || g.queryHit || g.isUserConfirmed) guardRows.push(g);
-    else extraGuards.push(g);
-    guarded.add(g.whoKey);
+    if (g.target || g.queryHit || g.isUserConfirmed) {
+      prioritizedGuards.push(g);
+      guarded.add(g.whoKey);
+    } else if (!guarded.has(g.whoKey)) {
+      passiveGuards.push(g);
+      guarded.add(g.whoKey);
+    }
   }
-  guardRows.push(...extraGuards);
+  const passiveGuardCap = Math.max(3, Math.min(6, crowd + 1));
+  const guardRows = [...prioritizedGuards, ...passiveGuards.slice(0, Math.max(0, passiveGuardCap - prioritizedGuards.length))];
+  const guardPassiveBudget = Math.max(240, Math.floor(activeStateBudget * 0.22));
   const lanes = [
-    ['guards',guardRows,chosenGuards,factor,g=>g.text],
-    ['facts',settings.personaEnabled===false?[]:factRows,chosenFacts,factor,row=>row.subject+' '+row.facts[0].label+' '+row.facts[0].value],
+    ['guards',guardRows,chosenGuards,1,g=>g.text],
     ['threads',allActiveThreads,chosenThreads,1,t=>[t.title,t.content,...t.participants,...t.knownBy].join(' ')],
     ['relationships',allRelChains,chosenRels,1,r=>[...r.pair,r.chain,r.latest,...r.knownBy].join(' ')],
+    ['facts',settings.personaEnabled===false?[]:factRows,chosenFacts,factor,row=>row.subject+' '+row.facts[0].label+' '+row.facts[0].value],
     ['diy',allDiyItems,chosenDiy,1,d=>[d.subject,d.label,d.value].join(' ')]
   ];
   const pending = lanes.map(([kind,rows,picked,weight,format])=>{
@@ -1324,13 +1330,21 @@ export async function recallMemoryMemo2(cards, query, settings, {
       epistemicGuards:chosenGuards,activeThreads:chosenThreads});
   };
   let activeUsed = 0;
+  let passiveGuardUsed = 0;
   const accept = (lane,available) => {
     if (available<lane.minimum) return false;
-    const i = lane.queue.findIndex(e=>e.cost<=available);
+    const i = lane.queue.findIndex(e=>{
+      if (e.cost>available) return false;
+      if (lane.kind==='guards' && !e.item.target && !e.item.queryHit && !e.item.isUserConfirmed) {
+        return lane.accepted.length===0 || passiveGuardUsed + e.cost <= guardPassiveBudget;
+      }
+      return true;
+    });
     if (i<0) return false;
     const [next] = lane.queue.splice(i,1);
     const entry = next.fullCost<=available ? {item:next.full,cost:next.fullCost} : next;
     lane.accepted.push(entry);
+    if (lane.kind==='guards' && !entry.item.target && !entry.item.queryHit && !entry.item.isUserConfirmed) passiveGuardUsed += entry.cost;
     if (lane.kind!=='facts') lane.picked.push(entry.item);
     activeUsed += entry.cost;
     return true;
