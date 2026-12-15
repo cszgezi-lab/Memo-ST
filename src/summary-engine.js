@@ -1077,95 +1077,23 @@ export class SummaryEngine {
         }
         throwIfAborted(signal);
         phase='response';
-        const ADAPTIVE_TASK_ID = '__memo2_adaptive_split__';
         const parentStartIndex = child.sourceMessages[0]?.index ?? child.childRange?.startIndex ?? 0;
         const parentEndIndex = child.sourceMessages.at(-1)?.index ?? child.childRange?.endIndex ?? parentStartIndex;
-        const sliceKeyFor = msgs => {
-          const first = msgs[0]?.index ?? 0, last = msgs.at(-1)?.index ?? first;
-          return first + ':' + last + ':' + sha256(msgs.map(m => m.id)).slice(0, 12);
-        };
-        const msgById = new Map(child.sourceMessages.map(m => [m.id, m]));
-        const resolveSliceMessages = entry => {
-          if (!entry || !Array.isArray(entry.sourceIds) || !entry.sourceIds.length) return null;
-          const msgs = entry.sourceIds.map(id => msgById.get(id)).filter(Boolean);
-          return msgs.length === entry.sourceIds.length ? msgs : null;
-        };
-        const validSplitState = candidate => {
-          if (!candidate || candidate.version !== 1 || candidate.binding !== resultBinding || !Array.isArray(candidate.ranges) || !candidate.ranges.length) return null;
-          const covered = [];
-          for (const entry of candidate.ranges) {
-            const msgs = resolveSliceMessages(entry);
-            if (!msgs) return null;
-            covered.push(...msgs.map(m => m.id));
-          }
-          if (covered.length !== child.sourceMessages.length || covered.some((id, idx) => id !== child.sourceMessages[idx].id)) return null;
-          return {
-            version: 1,
-            binding: resultBinding,
-            ranges: candidate.ranges.map(r => ({ startIndex: r.startIndex, endIndex: r.endIndex, sourceIds: [...r.sourceIds], depth: Number.isInteger(r.depth) ? r.depth : 1 })),
-            completed: { ...(candidate.completed ?? {}) },
-            truncatedKeys: [...new Set(Array.isArray(candidate.truncatedKeys) ? candidate.truncatedKeys : [])],
-          };
-        };
-        this._memo2SplitCache ??= new Map();
-        const splitCacheKey = sha256([child.scope, child.operationId, resultBinding]);
-        activeSplitState = validSplitState(prior?.memo2Split) ?? validSplitState(this._memo2SplitCache.get(splitCacheKey)) ?? null;
-        let actualSends = 0, cachedSlicesReused = 0;
+        let actualSends = 0;
 
-        const persistSplitState = async nextSplit => {
-          activeSplitState = nextSplit;
-          this._memo2SplitCache.set(splitCacheKey, clone(nextSplit));
-          if (!this.recoveryEnabled) return;
-          const patch = { binding: resultBinding, memo2Split: clone(nextSplit), retryModel: false };
-          this.repository.retainPrivateResponse?.(child.scope, child.operationId, patch);
-          if (typeof this.repository.savePrivateTask === 'function') {
-            try {
-              await this.repository.savePrivateTask(child.scope, child.operationId, patch);
-            } catch (error) {
-              emit('checkpoint_warning', { ...baseDetails, ...errorDiagnostics(error), storageArtifact: 'response-cache' }, 'warning');
-            }
-          }
-        };
-
-        const readAdaptiveHint = async () => {
-          try {
-            const saved = await this.repository.readPrivateTask?.(child.scope, ADAPTIVE_TASK_ID);
-            if (saved && Number.isInteger(saved.safeMaxFloors) && saved.safeMaxFloors >= 2) return saved;
-          } catch { /* optional adaptive hint */ }
-          return null;
-        };
-        const writeAdaptiveHint = async update => {
-          if (!this.recoveryEnabled || typeof this.repository.savePrivateTask !== 'function') return;
-          try { await this.repository.savePrivateTask(child.scope, ADAPTIVE_TASK_ID, update); } catch { /* optional */ }
-        };
-
-        const mergeRecords = (base, delta) => {
-          const out = { ...(base ?? {}) };
-          for (const key of DRAFT_CATEGORIES) {
-            if (key === 'coverage' || !Array.isArray(delta?.[key]) || !delta[key].length) continue;
-            out[key] = [...(Array.isArray(out[key]) ? out[key] : []), ...delta[key]];
-          }
-          return out;
-        };
-
-        const readMemo2 = async (part, preparedPart, cached, { split = false, splitDepth = 0, subsliceIndex = 0, totalSlices = 1 } = {}) => {
-          const startIdx = part.sourceMessages[0]?.index ?? parentStartIndex;
-          const endIdx = part.sourceMessages.at(-1)?.index ?? parentEndIndex;
+        const readMemo2 = async (part, preparedPart, cached) => {
           const details = {
             ...baseDetails,
-            startIndex: startIdx,
-            endIndex: endIdx,
+            startIndex: parentStartIndex,
+            endIndex: parentEndIndex,
             sourceCount: part.sourceMessages.length,
-            parentStartIndex,
-            parentEndIndex,
-            isSubslice: split,
-            ...(split ? { splitDepth, subsliceIndex, totalSlices } : {}),
-            cacheReused: false,
+            isSubslice: false,
+            cacheReused: cached !== undefined,
             actualSends: actualSends + (cached === undefined ? 1 : 0),
           };
           phase = 'request';
           if (cached === undefined) actualSends++;
-          const value = cached ?? await invoke(preparedPart.request, details, { split, allowTransientRetry: true });
+          const value = cached ?? await invoke(preparedPart.request, details, { allowTransientRetry: false });
           phase = 'response';
           throwIfAborted(signal);
           const bundle = await this.parseResponseEvidence(value, {
@@ -1182,164 +1110,32 @@ export class SummaryEngine {
             },
             onFailure: (responseExcerpt, error) => emit('response_excerpt', { ...details, ...errorDiagnostics(error), responseExcerpt }, 'warning'),
           });
-          if (!split && cached === undefined) await keepResponse(bundle);
+          if (cached === undefined) await keepResponse(bundle);
           return bundle;
         };
 
         const readBatch = async () => {
-          if (raw !== undefined && !activeSplitState) {
+          try {
             return await readMemo2(child, { request, context }, raw);
-          }
-
-          if (!activeSplitState && !this.verified && this.recoveryEnabled && child.sourceMessages.length >= 4) {
-            const hint = await readAdaptiveHint();
-            if (hint && child.sourceMessages.length > hint.safeMaxFloors) {
-              const ranges = [];
-              for (let offset = 0; offset < child.sourceMessages.length; offset += hint.safeMaxFloors) {
-                const seg = child.sourceMessages.slice(offset, offset + hint.safeMaxFloors);
-                ranges.push({ startIndex: seg[0].index, endIndex: seg.at(-1).index, sourceIds: seg.map(m => m.id), depth: 1 });
-              }
-              if (ranges.length > 1) {
-                await persistSplitState({ version: 1, binding: resultBinding, ranges, completed: {}, truncatedKeys: [] });
-                emit('adaptive_batch_hint', { ...baseDetails, parentStartIndex, parentEndIndex, adaptiveMaxFloors: hint.safeMaxFloors, totalSlices: ranges.length, retryReason: 'adaptive_presplit' }, 'info');
-              }
-            }
-          }
-
-          if (!activeSplitState) {
-            try {
-              const whole = await readMemo2(child, { request, context }, undefined);
-              const hint = await readAdaptiveHint();
-              if (hint?.safeMaxFloors) {
-                const cleanStreak = (hint.cleanStreak ?? 0) + 1;
-                if (cleanStreak >= 3) await writeAdaptiveHint({ safeMaxFloors: 0, cleanStreak: 0 });
-                else await writeAdaptiveHint({ ...hint, cleanStreak });
-              }
-              return whole;
-            } catch (error) {
-              if (error?.code !== 'MODEL_OUTPUT_TRUNCATED' || signal?.aborted || this.verified || !this.recoveryEnabled ||
-                  child.sourceMessages.length <= 1 || recoveryCalls) {
-                if (error && typeof error === 'object') {
-                  error.details = { ...(error.details ?? {}), innerHandled: true, actualSends, cachedSlicesReused, completedSlices: 0, totalSlices: 1 };
-                }
-                throw error;
-              }
-              const mid = Math.ceil(child.sourceMessages.length / 2);
-              const left = child.sourceMessages.slice(0, mid);
-              const right = child.sourceMessages.slice(mid);
-              const parentKey = sliceKeyFor(child.sourceMessages);
-              const nextSplit = {
-                version: 1,
-                binding: resultBinding,
-                ranges: [
-                  { startIndex: left[0].index, endIndex: left.at(-1).index, sourceIds: left.map(m => m.id), depth: 1 },
-                  { startIndex: right[0].index, endIndex: right.at(-1).index, sourceIds: right.map(m => m.id), depth: 1 },
-                ],
-                completed: {},
-                truncatedKeys: [parentKey],
+          } catch (error) {
+            if (error && typeof error === 'object') {
+              const errCat = error.details?.errorCategory ?? (
+                error.code === 'PROVIDER_PERMISSION_DENIED' ? 'permission_denied' :
+                error.code === 'MODEL_OUTPUT_TRUNCATED' ? 'output_truncated' :
+                error.code === 'MODEL_OUTPUT_BLOCKED' ? 'output_blocked' :
+                error.code === 'CANCELED' || error.name === 'AbortError' ? 'canceled' :
+                error.code === 'TIMEOUT' ? 'network_transient' : 'unknown'
+              );
+              error.details = {
+                ...(error.details ?? {}),
+                errorCategory: errCat,
+                innerHandled: true,
+                isSubslice: false,
+                actualSends,
               };
-              await persistSplitState(nextSplit);
-              emit('recovery_split', {
-                ...baseDetails, reason: 'output_truncated', retryReason: 'output_truncated', errorCategory: 'output_truncated',
-                parentStartIndex, parentEndIndex, startIndex: parentStartIndex, endIndex: parentEndIndex,
-                splitDepth: 1, totalChildren: 2, totalSlices: 2, completedSlices: 0, actualSends,
-              }, 'warning');
             }
+            throw error;
           }
-
-          let runningRecords = context.authoritativeRecords;
-          let maxSucceededSliceFloors = 0;
-          const orderedParts = [];
-          let idx = 0;
-          while (idx < activeSplitState.ranges.length) {
-            throwIfAborted(signal);
-            const entry = activeSplitState.ranges[idx];
-            const sliceMsgs = resolveSliceMessages(entry);
-            if (!sliceMsgs) throw new ScopeConflictError('saved split range does not match frozen sources');
-            const key = sliceKeyFor(sliceMsgs);
-            const totalSlices = activeSplitState.ranges.length;
-            const completedCount = Object.keys(activeSplitState.completed).length;
-
-            if (activeSplitState.completed[key]) {
-              const reused = activeSplitState.completed[key];
-              cachedSlicesReused++;
-              orderedParts.push(reused);
-              runningRecords = mergeRecords(runningRecords, reused);
-              maxSucceededSliceFloors = Math.max(maxSucceededSliceFloors, sliceMsgs.length);
-              emit('subslice_reused', {
-                ...baseDetails, isSubslice: true, cacheReused: true, retryReason: 'resume_subslice',
-                parentStartIndex, parentEndIndex, startIndex: entry.startIndex, endIndex: entry.endIndex,
-                sourceCount: sliceMsgs.length, subsliceIndex: idx, completedSlices: completedCount, totalSlices, actualSends, cachedSlicesReused,
-              }, 'info');
-              idx++;
-              continue;
-            }
-
-            const part = { ...child, sourceMessages: sliceMsgs, childRange: { ...child.childRange, startIndex: entry.startIndex, endIndex: entry.endIndex } };
-            const plan = await this._prepareRequest(part, batch, { relevantRecords, authoritativeRecords: runningRecords, signal });
-            try {
-              const partBundle = await readMemo2(part, plan, undefined, { split: true, splitDepth: entry.depth, subsliceIndex: idx, totalSlices });
-              const nextCompleted = { ...activeSplitState.completed, [key]: partBundle };
-              await persistSplitState({ ...activeSplitState, completed: nextCompleted });
-              orderedParts.push(partBundle);
-              runningRecords = mergeRecords(runningRecords, partBundle);
-              maxSucceededSliceFloors = Math.max(maxSucceededSliceFloors, sliceMsgs.length);
-              emit('subslice_saved', {
-                ...baseDetails, isSubslice: true, cacheReused: false,
-                parentStartIndex, parentEndIndex, startIndex: entry.startIndex, endIndex: entry.endIndex,
-                sourceCount: sliceMsgs.length, subsliceIndex: idx, splitDepth: entry.depth,
-                completedSlices: Object.keys(nextCompleted).length, totalSlices, actualSends, cachedSlicesReused,
-              }, 'info');
-              idx++;
-            } catch (error) {
-              if (error?.code === 'MODEL_OUTPUT_TRUNCATED' && !signal?.aborted && !this.verified && this.recoveryEnabled && sliceMsgs.length > 1 && entry.depth < 4) {
-                const mid = Math.ceil(sliceMsgs.length / 2);
-                const left = sliceMsgs.slice(0, mid);
-                const right = sliceMsgs.slice(mid);
-                const nextRanges = [
-                  ...activeSplitState.ranges.slice(0, idx),
-                  { startIndex: left[0].index, endIndex: left.at(-1).index, sourceIds: left.map(m => m.id), depth: entry.depth + 1 },
-                  { startIndex: right[0].index, endIndex: right.at(-1).index, sourceIds: right.map(m => m.id), depth: entry.depth + 1 },
-                  ...activeSplitState.ranges.slice(idx + 1),
-                ];
-                const nextTruncated = [...new Set([...activeSplitState.truncatedKeys, key])];
-                await persistSplitState({ ...activeSplitState, ranges: nextRanges, truncatedKeys: nextTruncated });
-                emit('recovery_split', {
-                  ...baseDetails, isSubslice: true, reason: 'output_truncated', retryReason: 'output_truncated', errorCategory: 'output_truncated',
-                  parentStartIndex, parentEndIndex, startIndex: entry.startIndex, endIndex: entry.endIndex,
-                  splitDepth: entry.depth + 1, totalChildren: 2, totalSlices: nextRanges.length,
-                  completedSlices: Object.keys(activeSplitState.completed).length, actualSends, cachedSlicesReused,
-                }, 'warning');
-                continue;
-              }
-              if (error && typeof error === 'object') {
-                const errCat = error.details?.errorCategory ?? (error.code === 'PROVIDER_PERMISSION_DENIED' ? 'permission_denied' : error.code === 'MODEL_OUTPUT_TRUNCATED' ? 'output_truncated' : error.code === 'MODEL_OUTPUT_BLOCKED' ? 'output_blocked' : error.code === 'CANCELED' ? 'canceled' : 'network_transient');
-                error.details = {
-                  ...(error.details ?? {}),
-                  errorCategory: errCat,
-                  innerHandled: errCat !== 'network_transient',
-                  isSubslice: true,
-                  parentStartIndex,
-                  parentEndIndex,
-                  startIndex: entry.startIndex,
-                  endIndex: entry.endIndex,
-                  completedSlices: Object.keys(activeSplitState.completed).length,
-                  totalSlices: activeSplitState.ranges.length,
-                  actualSends,
-                  cachedSlicesReused,
-                };
-              }
-              throw error;
-            }
-          }
-
-          const combined = memo2ToDraftBundle({}, { sourceMessages: child.sourceMessages, bridgeMessages: child.bridgeMessages });
-          for (const key of DRAFT_CATEGORIES) if (key !== 'coverage') combined[key] = orderedParts.flatMap(p => p[key] ?? []);
-          if (maxSucceededSliceFloors >= 2 && maxSucceededSliceFloors < child.sourceMessages.length) {
-            await writeAdaptiveHint({ safeMaxFloors: maxSucceededSliceFloors, cleanStreak: 0, updatedAt: this.now() });
-          }
-          await keepResponse(combined);
-          return combined;
         };
         const parsedLegacy=answer=>parseEvidence(answer,{allowRowRecovery:true,onMetadata:metadata=>emit('response',{...baseDetails,...metadata,elapsedMs:this.now()-started}),onNormalize:details=>details.skippedRecords?reportSkipped(details):emit('normalize',{...baseDetails,...details},details.duplicateEmptyModules?'warning':'success')});
         let parsed = this.memo2Enabled ? await readBatch() : await parsedLegacy(raw);

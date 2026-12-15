@@ -103,10 +103,7 @@ function retryChatPayload(payload,error,protocol,switched){
       changed=true;
     }
   }
-  const dropped=d.protocolDrop||d.reason==='stream_invalid'||d.reason==='body_interrupted'||
-    !status&&['TIMEOUT','network.request_failed','network.body_interrupted','network.timeout','ECONNRESET','ETIMEDOUT'].includes(error?.code)||
-    error?.code==='PROVIDER_STREAM_ERROR'&&!status&&d.upstreamHint!=='content_blocked';
-  if(!switched&&(d.rejectStream&&rejected||dropped||[406,415].includes(status))){
+  if(!switched&&(d.rejectStream&&rejected||[406,415].includes(status))){
     next.stream=payload.stream!==true;
     changed=true;
   }
@@ -390,11 +387,27 @@ export class ProviderClient {
     if (signal?.aborted) relayAbort();
     else signal?.addEventListener('abort', relayAbort, { once: true });
     const effectiveTimeout = timeoutMs ?? this.profile.timeoutMs;
-    let timer = null;
+    const hardCeilingMs = Number.isFinite(effectiveTimeout) && effectiveTimeout > 0 ? Math.max(effectiveTimeout * 2, resource === 'chat' ? 1200000 : effectiveTimeout) : 0;
+    let timer = null, hardTimer = null;
     let timedOut = false;
     let timerLagMs = 0,backgroundSeen=false;
+    const triggerTimeout = timing => {
+      if (timedOut || controller.signal.aborted) return;
+      timedOut = true;
+      timerLagMs = Math.round(timing?.timerLagMs ?? 0);
+      backgroundSeen = timing?.backgroundSeen === true;
+      controller.abort('provider request timeout');
+    };
+    const armIdleTimer = () => {
+      timer?.();
+      timer = null;
+      if (Number.isFinite(effectiveTimeout) && effectiveTimeout > 0 && !timedOut && !controller.signal.aborted) {
+        timer = scheduleDeadline(effectiveTimeout, triggerTimeout);
+      }
+    };
     if (Number.isFinite(effectiveTimeout) && effectiveTimeout > 0) {
-      timer = scheduleDeadline(effectiveTimeout, timing => { timedOut = true; timerLagMs=Math.round(timing.timerLagMs); backgroundSeen=timing.backgroundSeen===true;controller.abort('provider request timeout'); });
+      armIdleTimer();
+      if (hardCeilingMs > effectiveTimeout) hardTimer = scheduleDeadline(hardCeilingMs, triggerTimeout);
     }
     const init = {
       method,
@@ -418,7 +431,7 @@ export class ProviderClient {
         if(directGemini&&resource==='chat')init.body=JSON.stringify(buildGeminiChatRequestBody(payload));
         const response=gemini&&!directGemini?await this.fetch.gemini(this.profile,resource,payload,init):await this.fetch(url,init);
         if(controller.signal.aborted){discardResponseBody(response);throw new ShiyiError('request canceled','CANCELED');}
-        return parseProviderJson(response,{chat:resource==='chat',allowStream:resource==='chat',allowUnmarkedJson,gemini:gemini&&resource==='chat',onResponseText:text=>excerpt.push(text),signal:controller.signal,onBody,onMetadata:details=>{receiveMeta.responseHeadersMs=Date.now()-receivingStarted;emit('response',{...details,...receiveMeta,stage:'read_body'});}});
+        return parseProviderJson(response,{chat:resource==='chat',allowStream:resource==='chat',allowUnmarkedJson,gemini:gemini&&resource==='chat',onResponseText:text=>{if(text)armIdleTimer();excerpt.push(text);},signal:controller.signal,onBody:buffered=>{armIdleTimer();onBody(buffered);},onMetadata:details=>{armIdleTimer();receiveMeta.responseHeadersMs=Date.now()-receivingStarted;emit('response',{...details,...receiveMeta,stage:'read_body'});}});
       })(), canceled]);
       const message=result?.choices?.[0]?.message;
       emit('complete',{stage:'parse_envelope',...receiveMeta,...result?._shiyiStream,contentType:contentType(message?.content??result),responseChars:typeof message?.content==='string'?message.content.length:undefined,choicesCount:Array.isArray(result?.choices)?result.choices.length:undefined,toolCallsCount:message?.tool_calls?.length,finishReason:result?.choices?.[0]?.finish_reason,promptTokens:result?.usage?.prompt_tokens,completionTokens:result?.usage?.completion_tokens,totalTokens:result?.usage?.total_tokens},'success');
@@ -436,6 +449,7 @@ export class ProviderClient {
       throw new ShiyiError('provider network request failed', 'network.request_failed', {...error?.details,stage:'request',reason:'network_unclassified',upstreamDetailsProvided:false,causeError:error});
     } finally {
       timer?.();
+      hardTimer?.();
       controller.signal.removeEventListener('abort', onAbort);
       signal?.removeEventListener('abort', relayAbort);
     }

@@ -272,7 +272,7 @@ export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
     if(value.usage)usage=value.usage;
     if(typeof value.model==='string')model=value.model;
     if(value.choices==null){
-      if(value.usage||Object.keys(value).every(key=>['id','created','model','system_fingerprint','object','service_tier','usage','heartbeat','ping'].includes(key)))return;
+      if(!value.error)return;
       invalid();
     }
     if(!Array.isArray(value.choices)||value.choices.length>1)invalid();
@@ -282,7 +282,8 @@ export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
     const choice=value.choices[0];
     if(!choice||typeof choice!=='object'||choice.index!==undefined&&choice.index!==0)invalid();
     checkOutputEnvelope(choice);
-    const reason=choice.finish_reason??choice.finishReason;
+    const rawReason=choice.finish_reason??choice.finishReason;
+    const reason=typeof rawReason==='string'&&(!rawReason.trim()||/^(?:null|none)$/i.test(rawReason.trim()))?null:rawReason;
     const delta=choice.delta??choice.message??(reason!=null||value.usage||Object.keys(choice).every(k=>['index','delta','finish_reason','finishReason','logprobs'].includes(k))?{}:null);
     checkOutputEnvelope(delta);
     if(!delta||typeof delta!=='object'||Array.isArray(delta)||delta.function_call!=null&&!emptyLegacyCall(delta.function_call))invalid();

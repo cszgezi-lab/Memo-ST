@@ -43,7 +43,7 @@ const CODES = {
   FLOOR_SUMMARY_MISSING:'逐楼摘要未完整对应所选楼层，本批未保存。这不等于回复上限不足；请查看运行日志中的缺失楼层和结束原因。',
   MODEL_OUTPUT_TRUNCATED:'服务明确报告输出被截断，本批未保存。请查看运行日志中的实际回复上限、结束原因和用量。',
   MODEL_OUTPUT_BLOCKED:'模型服务拦截了输出，本批未保存；提高回复上限不能解决此问题。',
-  PROVIDER_PERMISSION_DENIED:'接口拒绝了本次请求（权限不足 / permission denied），已停止自动重试；已完成的前半子批已独立暂存，处理好权限后直接点重试即可续跑。',
+  PROVIDER_PERMISSION_DENIED:'接口拒绝了本次请求（权限不足 / permission denied），已停止重试；本批未保存，处理好权限后可手动重试。',
   INPUT_BUDGET_EXCEEDED:'输入超过预算，请提高总结输入预算或减少每批楼数；未完成部分不会注入。',
   TIMEOUT:NETWORK['network.timeout'], CANCELED:'任务已停止；已保存内容保留。',
   MODEL_UNAVAILABLE:'请先在 API 中填写并保存总结地址与模型。',
