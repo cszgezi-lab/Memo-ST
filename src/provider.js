@@ -325,10 +325,13 @@ export async function parseProviderJson(response, { requireStatus = true, onMeta
 
 /** Shared transport for connection tests and real summary/vector/rerank work. */
 export class ProviderClient {
-  constructor(profile, { fetchImpl = globalThis.fetch, recordRequests = true,modelRole } = {}) {
+  constructor(profile, { fetchImpl, recordRequests = true,modelRole } = {}) {
     this.profile = normalizeProviderProfile(profile);
-    if (typeof fetchImpl !== 'function') throw new ShiyiError('fetch implementation is required', 'PROVIDER_FETCH_UNAVAILABLE');
-    this.fetch = fetchImpl;
+    const hasExplicit = fetchImpl !== undefined;
+    if (hasExplicit ? typeof fetchImpl !== 'function' : typeof globalThis.fetch !== 'function') {
+      throw new ShiyiError('fetch implementation is required', 'PROVIDER_FETCH_UNAVAILABLE');
+    }
+    this.fetch = hasExplicit ? fetchImpl : (...args) => globalThis.fetch(...args);
     this.requestLog = [];
     this.recordRequests = recordRequests;
     this.modelRole=modelRole;

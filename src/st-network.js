@@ -55,9 +55,33 @@ async function checkNativeEnvelope(response) {
   throw error;
 }
 
+const NATIVE_CHAT_BODY_KEYS = new Set([
+  'messages', 'model', 'stream', 'temperature', 'max_tokens',
+  'top_p', 'stop', 'tools', 'tool_choice',
+  'frequency_penalty', 'presence_penalty', 'seed', 'user',
+]);
+
+function extraCustomIncludeBody(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const extra = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if (value !== undefined && !NATIVE_CHAT_BODY_KEYS.has(key)) extra[key] = value;
+  }
+  return Object.keys(extra).length ? JSON.stringify(extra) : '';
+}
+
 /** Original SillyTavern 1.17/1.19 public routes; no host connection or secret writes. */
-export function createSTProductFetch(host, fetchImpl = globalThis.fetch) {
-  if (typeof fetchImpl !== 'function') throw new ShiyiError('fetch implementation is required', 'PROVIDER_FETCH_UNAVAILABLE');
+export function createSTProductFetch(host, fetchImpl) {
+  const hasExplicit = fetchImpl !== undefined;
+  if (hasExplicit ? typeof fetchImpl !== 'function' : typeof (host?.fetch ?? globalThis.fetch) !== 'function') {
+    throw new ShiyiError('fetch implementation is required', 'PROVIDER_FETCH_UNAVAILABLE');
+  }
+  const invokeFetch = (url, init) => {
+    if (hasExplicit) return fetchImpl.call(host, url, init);
+    if (typeof host?.fetch === 'function') return host.fetch(url, init);
+    if (typeof globalThis.fetch === 'function') return globalThis.fetch(url, init);
+    throw new ShiyiError('fetch implementation is required', 'PROVIDER_FETCH_UNAVAILABLE');
+  };
   const productFetch = async (url, init = {}) => {
     let transport = 'browser_direct';
     try {
@@ -73,13 +97,13 @@ export function createSTProductFetch(host, fetchImpl = globalThis.fetch) {
         // rerank route. Keep plugin-owned embeddings/rerank/exact custom paths
         // direct: those servers must allow browser CORS. Do not enable or depend
         // on ST's optional, disabled-by-default generic /proxy route.
-        return await fetchImpl.call(host, url, init);
+        return await invokeFetch(url, init);
       }
       transport = 'st_native';
       const headers = requestHeaders(host);
       if (!headers) {
         transport = 'browser_direct';
-        return await fetchImpl.call(host, url, init);
+        return await invokeFetch(url, init);
       }
       const suffix = resource === 'models' ? '/models' : '/chat/completions';
       const base = target.href.slice(0, -suffix.length);
@@ -90,12 +114,13 @@ export function createSTProductFetch(host, fetchImpl = globalThis.fetch) {
         chat_completion_source: 'custom', custom_url: base,
         custom_include_headers: JSON.stringify(upstream),
         ...(resource === 'chat' ? {
-          custom_include_body: JSON.stringify(payload),
+          type: 'quiet',
+          custom_include_body: extraCustomIncludeBody(payload),
           custom_exclude_body: '', custom_prompt_post_processing: '',
           stream: payload.stream === true,
         } : {}),
       };
-      const response = await fetchImpl.call(host, `/api/backends/chat-completions/${resource === 'models' ? 'status' : 'generate'}`, {
+      const response = await invokeFetch(`/api/backends/chat-completions/${resource === 'models' ? 'status' : 'generate'}`, {
         method: 'POST', headers, credentials: 'same-origin', signal: init.signal,
         body: JSON.stringify(body),
       });
@@ -129,7 +154,7 @@ export function createSTProductFetch(host, fetchImpl = globalThis.fetch) {
         signal: init.signal,
         ...(list ? {} : { body: JSON.stringify(buildGeminiChatRequestBody(payload)) }),
       };
-      return await fetchImpl.call(host, endpoint, requestInit);
+      return await invokeFetch(endpoint, requestInit);
     } catch (error) {
       if (error && typeof error === 'object') error.details = { ...error.details, transport };
       throw error;

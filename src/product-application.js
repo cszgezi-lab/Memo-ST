@@ -47,7 +47,7 @@ import { createRuntimeLog } from './product-runtime-log.js';
 import { retrospectiveState } from './product-memory-retrospective-controller.js';
 
 /** Owns product flow; core controller still owns extraction and memory commits. */
-export function createProductApplication({ host = globalThis, adapter = null, controller = null, identity = null, fetchImpl = globalThis.fetch, onChange = null, onInvalidate = null, requestScheduler = null } = {}) {
+export function createProductApplication({ host = globalThis, adapter = null, controller = null, identity = null, fetchImpl, onChange = null, onInvalidate = null, requestScheduler = null } = {}) {
   // Getters keep chat ownership, cancellation and resource replacement live.
   const applicationBindings = {
     get active(){return active;}, set active(value){active=value;},

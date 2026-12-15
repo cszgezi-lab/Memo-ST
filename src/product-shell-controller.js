@@ -175,7 +175,7 @@ export function createProductShellController({
   modelFactory = null,
   supplementModelFactory = null,
   transportFactory = createProductTransport,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = (...args) => (typeof host?.fetch === 'function' ? host.fetch(...args) : globalThis.fetch(...args)),
   settings = {},
   accountId = null,
   branchId = null,

@@ -33,24 +33,34 @@ export function createSTHostFacade(host,bridge){
   }});
 }
 
-export async function initST({host=globalThis,importModule=url=>import(url),fetchImpl=host.fetch?.bind(host)}={}){
+export async function initST({host=globalThis,importModule=url=>import(url),fetchImpl}={}){
   if(host[INSTANCE])return host[INSTANCE];
   const epoch=host[EPOCH]??0;
   if(host[STARTING]?.epoch===epoch)return host[STARTING].task;
+  const customFetch=fetchImpl!==undefined;
+  const resolveHostFetch=()=>{
+    const active=customFetch?fetchImpl:(host?.fetch??globalThis.fetch);
+    if(typeof active!=='function')throw new ShiyiError('酒馆请求接口尚未就绪。','ST_HOST_UNAVAILABLE');
+    return active;
+  };
+  const liveFetch=customFetch?fetchImpl:(...args)=>{
+    const active=resolveHostFetch();
+    return active.apply(host??globalThis,args);
+  };
   const abort=new AbortController();
   const check=()=>{if(abort.signal.aborted||(host[EPOCH]??0)!==epoch)throw new ShiyiError('Memo启动已取消。','CANCELED');};
   const task=(async()=>{
     check();
     if(host?.__TAURITAVERN__)throw new ShiyiError('这是原版酒馆版，请在 TT 中使用Memo TT 版。','ST_WRONG_HOST');
     const context=host.SillyTavern?.getContext?.()??host.getContext?.();
-    if(typeof fetchImpl!=='function'||!context?.getRequestHeaders)throw new ShiyiError('酒馆请求接口尚未就绪。','ST_HOST_UNAVAILABLE');
-    const response=await fetchImpl('/version',{credentials:'same-origin',cache:'no-store',signal:abort.signal});check();
+    if(typeof (customFetch?fetchImpl:(host?.fetch??globalThis.fetch))!=='function'||!context?.getRequestHeaders)throw new ShiyiError('酒馆请求接口尚未就绪。','ST_HOST_UNAVAILABLE');
+    const response=await liveFetch('/version',{credentials:'same-origin',cache:'no-store',signal:abort.signal});check();
     if(!response.ok)throw new ShiyiError('无法核实酒馆版本，请刷新后重试。','ST_HOST_UNAVAILABLE');
     const {pkgVersion}=await response.json();check();assertSTHost(host,pkgVersion);
     if(host.document?.getElementById('memo-floating-layer'))throw new ShiyiError('已有Memo窗口，请只启用一个Memo版本。','ST_DUPLICATE_EDITION');
     const [worldInfoModule,userModule]=await Promise.all([importModule('/scripts/world-info.js'),importModule('/scripts/user.js')]);
     check();
-    const accountResponse=await fetchImpl('/api/users/me',{headers:context.getRequestHeaders(),credentials:'same-origin',cache:'no-store',signal:abort.signal});check();
+    const accountResponse=await liveFetch('/api/users/me',{headers:context.getRequestHeaders(),credentials:'same-origin',cache:'no-store',signal:abort.signal});check();
     if(!accountResponse.ok)throw new ShiyiError('无法确认当前酒馆账户，请重新登录后重试。','ST_ACCOUNT_UNAVAILABLE');
     const account=await accountResponse.json();
     check();
@@ -58,14 +68,14 @@ export async function initST({host=globalThis,importModule=url=>import(url),fetc
       throw new ShiyiError('酒馆账户已变化，请刷新后重试。','ST_ACCOUNT_CHANGED');
     const getContext=()=>host.SillyTavern?.getContext?.()??host.getContext?.();
     const getAccountId=()=>userModule.getCurrentUserHandle();
-    const bridge=createSTWorldbookBridge({context:getContext,worldInfoModule,fetchImpl});
+    const bridge=createSTWorldbookBridge({context:getContext,worldInfoModule,fetchImpl:liveFetch});
     const facade=createSTHostFacade(host,bridge);
-    const rawAdapter=new STHostAdapter(facade,{fetchImpl,getAccountId,nativeHost:host,deviceStorage:host.localStorage,locks:host.navigator?.locks});
+    const rawAdapter=new STHostAdapter(facade,{fetchImpl:liveFetch,getAccountId,nativeHost:host,deviceStorage:host.localStorage,locks:host.navigator?.locks});
     await rawAdapter.ready();check();
     const adapter=createMemoHostAdapter(rawAdapter,{edition:'st',disposeUnderlying:true});
     const renameOff=adapter.attachRenameListener?.({onError:cause=>host.toastr?.error?.(cause.message??'Memo未能跟随聊天更名；原存档保留。')});
     let shell;
-    try{shell=initProductShell({host:facade,documentRef:host.document,controllerOptions:{adapter,identity:MEMO_ST_IDENTITY,fetchImpl}});}
+    try{shell=initProductShell({host:facade,documentRef:host.document,controllerOptions:{adapter,identity:MEMO_ST_IDENTITY,...(customFetch?{fetchImpl}:{})}});}
     catch(error){renameOff?.();await adapter.dispose?.();throw error;}
     if(!shell){renameOff?.();await adapter.dispose?.();throw new ShiyiError('Memo窗口未能挂载，请刷新页面。','ST_MOUNT_FAILED');}
     const originalDestroy=shell.destroy.bind(shell);
@@ -75,7 +85,7 @@ export async function initST({host=globalThis,importModule=url=>import(url),fetc
     shell.destroy=async()=>{try{renameOff?.();await originalDestroy();}finally{await adapter.dispose?.();if(host[INSTANCE]===shell)delete host[INSTANCE];}};
     host[INSTANCE]=shell;
     shell.browserBackup=createSTBrowserBackup({indexedDB:host.indexedDB,getAccountId,locks:host.navigator?.locks,
-      beforeRestore:()=>shell.destroy(),afterRestore:()=>((host[EPOCH]??0)===epoch?initST({host,importModule,fetchImpl}):false)});
+      beforeRestore:()=>shell.destroy(),afterRestore:()=>((host[EPOCH]??0)===epoch?initST({host,importModule,...(customFetch?{fetchImpl}:{})}):false)});
 
     return shell;
   })();
