@@ -1279,20 +1279,25 @@ export async function recallMemoryMemo2(cards, query, settings, {
     row.facts.forEach((f,i)=>factRows.push({subject:row.subject, facts:[f], index:i}));
   }
   factRows.sort((a,b)=>a.index-b.index);
-  const guarded = new Set();
-  const prioritizedGuards = [], passiveGuards = [];
+  const guardCountByActor = new Map();
+  const prioritizedGuards = [], passiveFirst = [], passiveSecond = [];
   for (const g of epistemicGuards) {
+    const count = guardCountByActor.get(g.whoKey) ?? 0;
     if (g.target || g.queryHit || g.isUserConfirmed) {
       prioritizedGuards.push(g);
-      guarded.add(g.whoKey);
-    } else if (!guarded.has(g.whoKey)) {
-      passiveGuards.push(g);
-      guarded.add(g.whoKey);
+      guardCountByActor.set(g.whoKey, count + 1);
+    } else if (count === 0) {
+      passiveFirst.push(g);
+      guardCountByActor.set(g.whoKey, 1);
+    } else if (count === 1) {
+      passiveSecond.push(g);
+      guardCountByActor.set(g.whoKey, 2);
     }
   }
-  const passiveGuardCap = Math.max(3, Math.min(6, crowd + 1));
-  const guardRows = [...prioritizedGuards, ...passiveGuards.slice(0, Math.max(0, passiveGuardCap - prioritizedGuards.length))];
-  const guardPassiveBudget = Math.max(240, Math.floor(activeStateBudget * 0.22));
+  const passiveGuardCap = Math.max(4, Math.min(6, crowd + 2));
+  const passiveOrdered = [...passiveFirst, ...passiveSecond];
+  const guardRows = [...prioritizedGuards, ...passiveOrdered.slice(0, Math.max(0, passiveGuardCap - prioritizedGuards.length))];
+  const guardPassiveBudget = Math.max(280, Math.floor(activeStateBudget * 0.25));
   const lanes = [
     ['guards',guardRows,chosenGuards,1,g=>g.text],
     ['threads',allActiveThreads,chosenThreads,1,t=>[t.title,t.content,...t.participants,...t.knownBy].join(' ')],

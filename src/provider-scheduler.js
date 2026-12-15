@@ -14,8 +14,10 @@ const canceled=()=>new ShiyiError('request canceled','CANCELED',{stage:'queue',r
 const nativeNetworkCodes=new Set(['network.timeout','network.connect_failed','network.proxy_failed','network.dns_failed','network.tls_failed','network.body_interrupted','network.request_failed']);
 const terminalProviderError=error=>{
   const d=error?.details??{},status=Number(d.status);
-  return ['CANCELED','MODEL_OUTPUT_BLOCKED'].includes(error?.code)||error?.name==='AbortError'||d.reason==='output_blocked'||['context_limit','content_blocked'].includes(d.upstreamHint)||
-    ['insufficient_quota','invalid_api_key','api_key_missing','context_length_exceeded','model_not_found','invalid_request_error','outbound_host_denied'].includes(d.upstreamCode)||
+  return ['CANCELED','MODEL_OUTPUT_BLOCKED','PROVIDER_PERMISSION_DENIED'].includes(error?.code)||error?.name==='AbortError'||
+    ['output_blocked','permission_denied'].includes(d.reason)||['permission_denied','auth_denied','quota_denied','content_blocked'].includes(d.errorCategory)||
+    ['context_limit','content_blocked','permission_denied','invalid_api_key','insufficient_quota'].includes(d.upstreamHint)||
+    ['insufficient_quota','invalid_api_key','api_key_missing','context_length_exceeded','model_not_found','invalid_request_error','outbound_host_denied','permission_denied','forbidden','access_denied','unauthorized'].includes(d.upstreamCode)||
     [400,401,403,404,413,422].includes(status);
 };
 const nativeNetworkFailure=error=>nativeNetworkCodes.has(error?.details?.nativeErrorCode);

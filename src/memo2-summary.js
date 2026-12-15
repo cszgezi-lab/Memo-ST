@@ -196,7 +196,7 @@ export const MEMO2_SUMMARY_SYSTEM_PROMPT = `请把这几楼的故事记下来，
 再普通的东西，只要牵动后面的故事，就在「重要持有物」里记下谁交给了谁。接手的人名下写明现由谁保管，交出的人名下也写清去向。东西丢了，写清是谁弄丢的。已经归还或用完的，记到那一次为止。
 有 item_id 就沿用原编号。交出和接手的人各记一条，「属性」里只放这一件，其余栏跟「属性」对齐。交出的人写 op: TRANSFER_OUT。接手的这条用 from 写明谁交来的，recipient 和 holder 填接收和保管的人，添上 tracked: true。转交用 op: TRANSFER。若是赠送就用 op: GIFT，代管用 op: CUSTODY。遗失写 op: LOSS。归还用 op: RETURN，用完用 op: CONSUME。没有编号就用白话写清来去。
 
-「人设变化」写明他对谁的态度变了，前后有什么不同。「心迹」留给原文里明说的念头或自白。「关键台词」照抄原话，写明是对谁说的，补一句当时的语境。没有这些内容就略过相应的栏。
+「人设变化」写明他对谁的态度变了，前后有什么不同。「心迹」留给原文里明说的念头或自白。「关键台词」只在事件「关键原话」里没抄过这句、又特别能看出人物性格时再补，注明对谁说和当时语境，同一句话不两处重复抄。没有这些内容就略过相应的栏。
 
 两个人从此换了相处方式，才写「关系演变」。「双方」填两个人的名字，用「阶段」点明现在是什么关系。「变化」讲清哪件事让他们走到了这一步。写上「时间」和「依据楼层」，再看「知情人」里该有谁。拌了几句嘴，过后相处如常，写「关系演变: []」就好。
 
@@ -540,7 +540,7 @@ const snapshotCache = new WeakMap();
  * routine summary model so it can close threads, evolve relationships, and
  * accurately update DIY fields even at 2,000-3,000 floors.
  */
-export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], customModules = [], dictionary = null, { starredFloors = [], existingEventIndex = null, castingOverrides = {}, returnPlan = false, snapshotBudgetUnits = 5800 } = {}) {
+export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], customModules = [], dictionary = null, { starredFloors = [], existingEventIndex = null, castingOverrides = {}, returnPlan = false, snapshotBudgetUnits = 12000 } = {}) {
   const batchFloors = sourceMessages.map(m => m?.index).filter(Number.isInteger);
   const minBatchFloor = batchFloors.length ? Math.min(...batchFloors) : Infinity;
   const cacheable = !returnPlan && !existingEventIndex && sourceMessages.length && Array.isArray(starredFloors);
@@ -733,30 +733,37 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
   const eventIdx = existingEventIndex ?? buildExistingEventIndex(records, sourceMessages, dictionary, { maxFloorExclusive: minBatchFloor, preparedEvents, signals });
   const events = eventIdx.items;
   const requiredEvents = events.filter(e => e.required !== false);
-  const otherEvents = events.filter(e => e.required === false).slice(0, 8);
+  const otherEvents = events.filter(e => e.required === false);
   const requiredThreads = activeThreads.filter(t => t.required).length;
-  const cappedThreads = [...activeThreads.slice(0, requiredThreads), ...activeThreads.slice(requiredThreads, requiredThreads + 16)];
-  const otherThreads = cappedThreads.length - requiredThreads;
+  const otherThreads = activeThreads.length - requiredThreads;
+  const coreExtras = { existingCharacterFacts, relationships, diyDefinitions };
+  const coreExtraCount = Object.values(coreExtras).reduce((n, a) => n + a.length, 0);
+  const tailExtras = { diyStates: diyStates.slice(0, 24), recentMacros: events.length ? [] : macros.slice().reverse(), historicalDirectory };
+  const tailExtraCount = Object.values(tailExtras).reduce((n, a) => n + a.length, 0);
   const details = requiredThreads + requiredEvents.length;
-  const extras = { diyDefinitions, existingCharacterFacts, relationships, diyStates: diyStates.slice(0, 24),
-    recentMacros: events.length ? [] : macros.slice().reverse(), historicalDirectory };
-  const max = otherThreads + details + otherEvents.length + Object.values(extras).reduce((n, a) => n + a.length, 0);
+  const max = otherThreads + coreExtraCount + details + tailExtraCount + otherEvents.length;
 
   function at(level) {
     const threadCount = requiredThreads + Math.min(level, otherThreads);
     let left = Math.max(0, level - otherThreads);
-    const richThreads = Math.min(requiredThreads, Math.max(Math.ceil(left / 2), left - requiredEvents.length));
-    const richEvents = Math.min(requiredEvents.length, left - richThreads);
-    left = Math.max(0, left - details);
     const state = {};
-    for (const [key, values] of Object.entries(extras)) {
+    // Reserve batch-cast events, character facts, and relationships before expanding dozens of long threads!
+    const richEvents = Math.min(requiredEvents.length, left);
+    left = Math.max(0, left - richEvents);
+    for (const [key, values] of Object.entries(coreExtras)) {
       state[key] = values.slice(0, left);
-      left -= state[key].length;
+      left = Math.max(0, left - state[key].length);
+    }
+    const richThreads = Math.min(requiredThreads, left);
+    left = Math.max(0, left - richThreads);
+    for (const [key, values] of Object.entries(tailExtras)) {
+      state[key] = values.slice(0, left);
+      left = Math.max(0, left - state[key].length);
     }
     state.recentMacros.reverse();
-    state.activeThreads = cappedThreads.slice(0, threadCount).map((t, i) => {
+    state.activeThreads = activeThreads.slice(0, threadCount).map((t, i) => {
       if (i >= richThreads) return { ...t, compact: true };
-      return t.full ??= { ...t, ...renderThreadParts(t.record, 200) };
+      return t.full ??= { ...t, ...renderThreadParts(t.record, 300) };
     });
     state.existingEvents = requiredEvents.map((e, i) => i < richEvents ? e : {
       code: e.code, id: e.id, eventKey: e.eventKey, title: e.title, status: e.status, compact: true,

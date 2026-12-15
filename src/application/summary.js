@@ -380,13 +380,16 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
           if(event.phase==='resume_response')appScope.summaryFeedback('running',`已读取上次模型结果 · #${item.startIndex}–${item.endIndex}，继续校验和保存`,trigger);
           if(event.phase==='resume_commit')appScope.summaryFeedback('running',`已确认上次提交成功，跳过这部分模型请求`,trigger);
           if(event.phase==='recovery_compact')appScope.summaryFeedback('running',`接口响应异常，正在压缩无关历史后重试 · #${item.startIndex}–${item.endIndex}`,trigger);
+          if(event.phase==='recovery_split')appScope.summaryFeedback('running',`本批输出触及上限，已拆分为 ${event.details.totalSlices??2} 段并记住断点（#${event.details.startIndex}–${event.details.endIndex}）`,trigger);
+          if(event.phase==='subslice_reused')appScope.summaryFeedback('running',`复用已暂存子批 #${event.details.startIndex}–${event.details.endIndex}，跳过重复发送`,trigger);
+          if(event.phase==='subslice_saved')appScope.summaryFeedback('running',`已完成并暂存子批 #${event.details.startIndex}–${event.details.endIndex}（${event.details.completedSlices}/${event.details.totalSlices}）`,trigger);
           if(event.phase==='retry_wait')appScope.summaryFeedback('running',`接口暂时异常，${Math.max(1,Math.ceil(event.details.retryDelayMs/1000))} 秒后重试当前片段；已保存内容不重做`,trigger);
         }});
           op.check();
           if(outcome.status!=='saved')throw Object.assign(new Error((appScope.core.readViewState?.()??appScope.core.state)?.errorMessage??'SUMMARY_FAILED'),{
             code:outcome.errorCode??outcome.failure?.code??'SUMMARY_RESPONSE_ERROR',details:{...outcome.failure,...outcome.errorDetails}});
           return outcome;
-        },{ signal:op.signal,check:op.check,onRetry:details=>{
+        },{ signal:op.signal,check:op.check,retryTruncated:!appScope.core.settings.memo2Enabled,onRetry:details=>{
           appScope.runtimeLog.record({run:diagnosticRun,task:'summary',phase:'retry_wait',level:'warning',details});
           appScope.summaryFeedback('running',`第 ${i+1} 批正在重试（${details.attempt}/2）`,trigger);
         }});

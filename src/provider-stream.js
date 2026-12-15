@@ -49,11 +49,30 @@ export function rejectionHints(value){
   };
 }
 
+function classifyStreamPermissionError(value, fallbackMessage = ''){
+  const rawErr=typeof value?.error==='object'&&value.error?value.error:{};
+  const rawStatus=Number(value?.status??rawErr.status??rawErr.code);
+  const tokens=[rawErr.type,rawErr.status,rawErr.code,value?.status,typeof value?.error==='string'?value.error:'',rawErr.message,value?.message,fallbackMessage]
+    .filter(v=>typeof v==='string'&&v.trim()).join(' ');
+  const isPerm=rawStatus===403||/\b(?:permission[_\s-]?denied|permission_error|access[_\s-]?denied|forbidden)\b/i.test(tokens);
+  const isAuth=!isPerm&&(rawStatus===401||/\b(?:unauthenticated|authentication_error|invalid_api_key|unauthorized)\b/i.test(tokens));
+  const isQuota=/\b(?:insufficient_quota|resource_exhausted|quota_exceeded)\b/i.test(tokens);
+  if(isPerm)return {code:'PROVIDER_PERMISSION_DENIED',status:403,upstreamCode:'permission_denied',upstreamHint:'permission_denied',errorCategory:'permission_denied'};
+  if(isAuth)return {code:'PROVIDER_STREAM_ERROR',status:401,upstreamCode:'invalid_api_key',upstreamHint:'invalid_api_key',errorCategory:'auth_denied'};
+  if(isQuota)return {code:'PROVIDER_STREAM_ERROR',status:Number.isFinite(rawStatus)&&rawStatus>=400?rawStatus:429,upstreamCode:'insufficient_quota',upstreamHint:'insufficient_quota',errorCategory:'quota_denied'};
+  return null;
+}
+
 function reportedFailure(value){
   const error=providerEnvelopeFailure({...value,...(typeof value.error==='object'?value.error:{message:value.error})});
   const status={authentication_error:401,permission_error:403,invalid_request_error:400,rate_limit_error:429,not_found_error:404,overloaded_error:529};
   const type=value.error?.type;
   if(!error.details?.status&&Object.hasOwn(status,type))error.details={...error.details,status:status[type]};
+  const perm=classifyStreamPermissionError(value);
+  if(perm){
+    error.code=perm.code;
+    error.details={...error.details,status:perm.status,upstreamCode:error.details?.upstreamCode??perm.upstreamCode,upstreamHint:error.details?.upstreamHint??perm.upstreamHint,errorCategory:perm.errorCategory};
+  }
   return error;
 }
 
@@ -245,7 +264,8 @@ export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
     }
     if(value?.error){
       const reported=reportedFailure(value);
-      throw new ShiyiError('chat stream returned an error','PROVIDER_STREAM_ERROR',{...reported.details,...rejectionHints(value),reason:'stream_error',stage:'read_body',streamChunks:chunks,upstreamDetailsProvided:true});
+      const errCode=reported.code==='PROVIDER_PERMISSION_DENIED'?'PROVIDER_PERMISSION_DENIED':'PROVIDER_STREAM_ERROR';
+      throw new ShiyiError(errCode==='PROVIDER_PERMISSION_DENIED'?'chat stream returned permission denied':'chat stream returned an error',errCode,{...reported.details,...rejectionHints(value),reason:errCode==='PROVIDER_PERMISSION_DENIED'?'permission_denied':'stream_error',stage:'read_body',streamChunks:chunks,upstreamDetailsProvided:true});
     }
     if(!value||typeof value!=='object'||Array.isArray(value))invalid();
     if(nativeFrame(value))return;
@@ -301,8 +321,15 @@ export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
     let json;
     if(!tool&&text.trim().startsWith('{'))try{json=JSON.parse(text);}catch{/* normal content validation handles syntax */}
     if(json?.error){
-      const error=providerEnvelopeFailure(json);
-      throw new ShiyiError('chat stream contained an error response','PROVIDER_STREAM_ERROR',{...error.details,reason:'stream_error',stage:'read_body',streamChunks:chunks,responseChars:text.length});
+      const error=reportedFailure(json);
+      const errCode=error.code==='PROVIDER_PERMISSION_DENIED'?'PROVIDER_PERMISSION_DENIED':'PROVIDER_STREAM_ERROR';
+      throw new ShiyiError(errCode==='PROVIDER_PERMISSION_DENIED'?'chat stream contained permission denied':'chat stream contained an error response',errCode,{...error.details,reason:errCode==='PROVIDER_PERMISSION_DENIED'?'permission_denied':'stream_error',stage:'read_body',streamChunks:chunks,responseChars:text.length});
+    }
+    if(!tool&&text.length<=1024&&!finish){
+      const plainPerm=classifyStreamPermissionError({},text.trim());
+      if(plainPerm&&plainPerm.errorCategory==='permission_denied'){
+        throw new ShiyiError('chat stream returned permission denied','PROVIDER_PERMISSION_DENIED',{...plainPerm,reason:'permission_denied',stage:'read_body',streamChunks:chunks,responseChars:text.length});
+      }
     }
     if(refusal.trim())throw new ShiyiError('chat stream refused the request','PROVIDER_STREAM_ERROR',{reason:'output_blocked',upstreamHint:'content_blocked',stage:'read_body',streamChunks:chunks,responseChars:text.length});
     // EOF plus the provider's finish frame is sufficient. Some relays omit

@@ -6,10 +6,11 @@ export function batchErrorKind(error) {
   const status = Number(details.status ?? error?.status ?? error?.statusCode);
   const code = error?.code ?? error?.name;
   if ([401, 403].includes(status) || error?.name === 'AbortError' ||
-      ['CANCELED', 'CHAT_CHANGED', 'SOURCE_INVALIDATED', 'MODEL_OUTPUT_BLOCKED', 'AUTH_REQUIRED', 'API_KEY_REQUIRED', 'SCOPE_CONFLICT'].includes(code) ||
-      ['content_blocked', 'invalid_api_key'].includes(details.upstreamHint) ||
-      ['invalid_api_key','api_key_missing','insufficient_quota','content_filter'].includes(details.upstreamCode)) return 'stop';
-  if (details.recoveryExhausted) return 'failed';
+      ['CANCELED', 'CHAT_CHANGED', 'SOURCE_INVALIDATED', 'MODEL_OUTPUT_BLOCKED', 'PROVIDER_PERMISSION_DENIED', 'AUTH_REQUIRED', 'API_KEY_REQUIRED', 'SCOPE_CONFLICT'].includes(code) ||
+      ['permission_denied', 'auth_denied', 'quota_denied', 'content_blocked', 'canceled'].includes(details.errorCategory) ||
+      ['content_blocked', 'invalid_api_key', 'permission_denied', 'insufficient_quota'].includes(details.upstreamHint) ||
+      ['invalid_api_key','api_key_missing','insufficient_quota','content_filter','permission_denied','forbidden','access_denied','unauthorized'].includes(details.upstreamCode)) return 'stop';
+  if (details.recoveryExhausted || details.innerHandled) return 'failed';
   if (['stream_invalid', 'stream_incomplete', 'invalid_envelope_json', 'timeout', 'network_error', 'empty_model_content'].includes(details.reason)) return 'transient';
   if (code === 'MODEL_OUTPUT_TRUNCATED' || details.reason === 'output_truncated') return 'truncated';
   if (details.protocolDrop || String(code).startsWith('network.') || (!status && ['PROVIDER_REQUEST_FAILED','PROVIDER_STREAM_ERROR'].includes(code)) ||
