@@ -1283,14 +1283,15 @@ export function renderSummaryStateSnapshot({
   return parts.join('\n\n') || '当前暂无前序长期状态，按本批正文直接建立。';
 }
 
-function memo2StructureError() {
-  const error = new SummaryResponseError('incomplete_yaml', { stage: 'parse_content', reason: 'output_truncated' });
+function memo2StructureError(yamlReason = 'incomplete_yaml') {
+  const error = new SummaryResponseError('incomplete_yaml', { stage: 'parse_content', reason: 'output_truncated', yamlReason });
   error.code = 'MODEL_OUTPUT_TRUNCATED';
   throw error;
 }
 
 function closedMemo2Scalar(value) {
   if (!/^[\[{'"]/.test(value)) return true;
+  const isContainer = value[0] === '[' || value[0] === '{';
   const stack = [];
   let quote = '';
   for (let i = 0; i < value.length; i++) {
@@ -1300,12 +1301,15 @@ function closedMemo2Scalar(value) {
       if (c !== quote) continue;
       if (c === "'" && value[i + 1] === "'") { i++; continue; }
       quote = '';
+      // Unquoted prose that happens to start with a quoted term (e.g. "遗迹"之谜)
+      // is valid once the opening quote closes cleanly.
+      if (!isContainer && !stack.length) return true;
     } else if ((c === "'" || c === '"') && (!i || /[\s[:,{]/.test(value[i - 1]))) quote = c;
     else if (c === '[' || c === '{') stack.push(c === '[' ? ']' : '}');
     else if ((c === ']' || c === '}') && stack.pop() !== c) return false;
-    if (!quote && !stack.length) return /^\s*(?:#.*)?$/.test(value.slice(i + 1));
+    if (isContainer && !quote && !stack.length) return /^\s*(?:#.*)?$/.test(value.slice(i + 1));
   }
-  return false;
+  return !quote && !stack.length;
 }
 
 function completeMemo2Text(input, focus) {
@@ -1402,10 +1406,12 @@ function completeMemo2Text(input, focus) {
     const val = kv ? kv.val : line;
     if (!kv && !dash && !(depth > lastDepth && ['body','summary','content','immutable_anchor','mutable_progress','text'].includes(lastField))) fail();
     if (!val || /^#(?:\s|$)/.test(val) || BLOCK_HEADER.test(val)) {
-      if (!val && key === 'infoGap') continue;
+      const isLiteralHeader = BLOCK_HEADER.test(val);
+      const mustHaveValue = isLiteralHeader || ['body','title','text','summary','name','targetEvent','pair','immutable_anchor','mutable_progress','content'].includes(key);
+      if (!isLiteralHeader && !mustHaveValue) continue;
       pending = { indent: depth, list: Boolean(top || LIST_FIELDS.has(key)) };
-      if (BLOCK_HEADER.test(val)) literal = depth;
-    } else if (!closedMemo2Scalar(val)) fail();
+      if (isLiteralHeader) literal = depth;
+    } else if (!closedMemo2Scalar(val)) fail('unclosed_scalar');
     else if (key === 'floors' && /[-,~、，]\s*$/.test(val)) fail();
     else if (['body','title','text','summary','name','targetEvent'].includes(key) && /^(?:""|'')$/.test(val)) fail();
   }

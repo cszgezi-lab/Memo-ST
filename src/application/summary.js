@@ -634,15 +634,6 @@ async function manageBatchesTask(ids,action,options,check){
             check();
             const kind=batchErrorKind(error);
             if(kind==='stop'||generation!==queueGeneration)throw error;
-            if(kind==='truncated'&&!appScope.core.settings.summaryReviewEnabled&&row.endIndex-row.startIndex>=2){
-              const split=await splitSummaryBatch(row.id);
-              const rows=await appScope.workspace.read('summary-batches',[],{check});check();
-              const children=split.ids.map(id=>rows.find(b=>b.id===id));
-              if(children.some(child=>!child||child.endIndex-child.startIndex>=row.endIndex-row.startIndex))throw error;
-              for(const child of children)splitIds.add(child.id);
-              queue.unshift(...children);
-              continue;
-            }
             failed++;
             if(targets.length===1&&!splitIds.has(row.id))throw error;
           }
