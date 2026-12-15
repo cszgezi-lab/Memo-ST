@@ -71,7 +71,7 @@ const copy = {
   chatRequestsPerMinute:['同一接口每分钟聊天请求上限','填服务商的 RPM；0 不猜测固定配额。总结、合并与助手按相同接口和 Key 共用队列，异常后自动等待；向量和重排不受此项限制。'],
   summaryBatchSize:['每多少楼记录一次','10 楼一批：1–300 楼会分成 30 批。'],
 };
-Object.assign(names,{'chat-stream':'酒馆兼容 · 流式','chat-buffered':'兼容非流式（推荐）','legacy-json':'已保存的请求方式'});
+Object.assign(names,{'chat-stream':'流式接收（推荐）','chat-buffered':'非流式','legacy-json':'旧版 JSON 模式'});
 Object.assign(names,{narrative:'剧情主导 · MVU作参考（推荐）',strict:'严格遵守 MVU 阶段（兼容）'});
 
 export function setting(key, label, help, placeholder = '') {

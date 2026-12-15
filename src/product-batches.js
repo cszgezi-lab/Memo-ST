@@ -30,7 +30,8 @@ export async function retrySequentialRequest(operation, { signal, check = () => 
     } catch (error) {
       check();
       const kind = batchErrorKind(error);
-      if (attempt >= 2 || signal?.aborted || (kind !== 'transient' && !(retryTruncated && !attempt && kind === 'truncated'))) throw error;
+      const longTimeout = error?.details?.upstreamHint === 'timeout' || Number(error?.details?.elapsedMs ?? error?.details?.requestElapsedMs ?? 0) >= 45000;
+      if (attempt >= 1 || longTimeout || signal?.aborted || (kind !== 'transient' && !(retryTruncated && !attempt && kind === 'truncated'))) throw error;
       const delay = Math.max(Number(error?.details?.retryAfterMs) || 0, Number(error?.details?.retryDelayMs) || 0);
       if (!Number.isFinite(delay) || delay > 2147483647) throw error;
       onRetry({ attempt: attempt + 1, kind, retryDelayMs: delay, code: error.code });

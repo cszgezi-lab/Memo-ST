@@ -339,7 +339,8 @@ export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
     // a finish reason. Their normal source, floor and schema validators decide
     // whether it can be saved. Never close brackets or recover a partial object.
     const jsonComplete=done&&allowUnmarkedJson&&!tool&&json&&typeof json==='object'&&!Array.isArray(json)&&Object.keys(json).length>0;
-    if((typeof finish!=='string'||!finish.trim())&&!jsonComplete)dropped();
+    const yamlFenceComplete=done&&allowUnmarkedJson&&!tool&&/(?:^|\n)([~\x60]{3,})(?:ya?ml)?[ \t]*\n[\s\S]+?\n\1[ \t]*(?:\n|$)/i.test(text);
+    if((typeof finish!=='string'||!finish.trim())&&!jsonComplete&&!yamlFenceComplete)dropped();
     if(!text.trim()&&!tool)dropped();
     if(tool&&finish!=='tool_calls'&&finish!=='function_call'&&finish!=='stop'&&finish!=='length'&&finish!=='content_filter')invalid('stream_invalid',{streamChunks:chunks});
     return {object:'chat.completion',...(model?{model}:{}),choices:[{index:0,message:{role:'assistant',content:text,...(tool?{tool_calls:[tool]}:{}),...(refusal?{refusal}:{})},finish_reason:finish}],...tokenUsage({usage}),_shiyiStream:{streaming:true,streamChunks:chunks}};

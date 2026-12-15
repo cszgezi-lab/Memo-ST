@@ -1314,15 +1314,18 @@ function closedMemo2Scalar(value) {
 
 function completeMemo2Text(input, focus) {
   const fail = memo2StructureError;
-  let text = String(input ?? '').replace(/\r\n?/g, '\n').trimStart();
-  const fence = /^([~\x60]{3,})(?:ya?ml|json)?[ \t]*\n/i.exec(text);
-  if (fence) {
-    const body = text.slice(fence[0].length).trimEnd();
-    const close = body.lastIndexOf('\n');
-    if (close < 0 || body.slice(close + 1).trim() !== fence[1]) fail();
-    text = body.slice(0, close + 1);
+  let text = String(input ?? '').replace(/\r\n?/g, '\n').trim();
+  const openFence = /(?:^|\n)([~\x60]{3,})(?:ya?ml|json)?[ \t]*\n/i.exec(text);
+  if (openFence) {
+    const startIdx = openFence.index + openFence[0].length;
+    const afterOpen = text.slice(startIdx);
+    const closeRe = new RegExp('(^|\n)' + openFence[1].replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&') + '[ \t]*(?=\n|$)', 'g');
+    let lastClose = null;
+    for (const m of afterOpen.matchAll(closeRe)) lastClose = m;
+    if (!lastClose) fail('unclosed_fence');
+    text = afterOpen.slice(0, lastClose.index + (lastClose[1] ? lastClose[1].length : 0));
   }
-  if (!text.trim() || /^(?:\x60{3,}|~{3,})/m.test(text)) fail();
+  if (!text.trim() || /^(?:\x60{3,}|~{3,})/m.test(text)) fail('dangling_fence');
   let section, row, rowIndent, pending, literal, dialogue, listIndent, lastField, lastDepth;
   const finish = () => {
     if (dialogue && !dialogue.text) fail();
@@ -1404,7 +1407,7 @@ function completeMemo2Text(input, focus) {
     }
     if (dialogue && key === 'text') dialogue.text = true;
     const val = kv ? kv.val : line;
-    if (!kv && !dash && !(depth > lastDepth && ['body','summary','content','immutable_anchor','mutable_progress','text'].includes(lastField))) fail();
+    if (!kv && !dash && !(depth > lastDepth && ['body','summary','content','immutable_anchor','mutable_progress','text','infoGap','personaShift','innerLife','change','title','context','value','attributes','stage'].includes(lastField))) fail('unexpected_continuation');
     if (!val || /^#(?:\s|$)/.test(val) || BLOCK_HEADER.test(val)) {
       const isLiteralHeader = BLOCK_HEADER.test(val);
       const mustHaveValue = isLiteralHeader || ['body','title','text','summary','name','targetEvent','pair','immutable_anchor','mutable_progress','content'].includes(key);
