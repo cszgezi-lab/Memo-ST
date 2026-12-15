@@ -1,7 +1,7 @@
 import { readViewState } from '../src/product-view-scheduling.js';
 import { esc,field } from '../src/product-settings-ui.js';
 import { CATEGORY_LABELS,recordDescription,readable,renderMemoryCard,memoryCards } from '../src/product-memory.js';
-import { MEMORY_CATEGORIES,pageSummaryBatches,summarySelection } from '../src/product-batches.js';
+import { MEMORY_CATEGORIES,pageSummaryBatches } from '../src/product-batches.js';
 import { parseModuleField } from '../src/product-custom-modules.js';
 
 // Display-only forecast: reserve persisted tasks verbatim, then partition only
@@ -36,9 +36,7 @@ export function paintPlannedBatchPreview(node,state,kind='memory'){
 }
 
 export function batchManagementHTML(){return `<section data-batch-workflow>
-<div class="memo-grid">${field('起始楼层','<input type="number" min="0" data-summary-start value="1">')}${field('结束楼层','<input type="number" min="0" data-summary-end placeholder="最新">')}${field('每批楼数','<input type="number" min="1" max="200" data-summary-size value="20">')}</div>
-<div class="memo-actions"><button type="button" class="memo-primary" data-start-summary>开始总结</button>
-<button type="button" data-summary-queue="pause">暂停</button><button type="button" data-summary-queue="resume" hidden>继续</button><button type="button" data-summary-queue="cancel">取消队列</button></div>
+<div class="memo-actions"><button type="button" data-summary-queue="pause">暂停</button><button type="button" data-summary-queue="resume" hidden>继续</button><button type="button" data-summary-queue="cancel">取消队列</button></div>
 <p data-batch-plan class="memo-help" role="status"></p>
 <details class="memo-compact-management"><summary>总结批次</summary><button type="button" data-retry-incomplete>重试全部未完成批次</button>
   <div class="memo-batch-filters">${field('查找批次','<input data-batch-search placeholder="楼层、批号或侧重点">')}${field('状态','<select data-batch-status><option value="active">当前批次</option><option value="saved">已完成</option><option value="failed">失败 / 中断</option><option value="pending">待处理 / 待应用</option><option value="deleted">已删除 / 可恢复</option></select>')}</div>
@@ -71,26 +69,6 @@ export function batchRecordDescription(r,modules=[]){const tag=parseModuleField(
 export function mountBatchList({panel,app,run,host=globalThis}){
   const $=s=>panel.querySelector?.(s);let currentPage=1,lastPaint='',lastScope='',batchRevision=null,batchSnapshot=[],jumpDirty=false,selecting=false;const selected=new Set();
   const retryButton=$('[data-bulk="retry"]');
-  let rangeDirty=false;
-  for(const key of ['start','end','size'])$(`[data-summary-${key}]`)?.addEventListener('input',()=>{rangeDirty=true;});
-  $('[data-start-summary]')?.addEventListener('click',event=>run(async()=>{
-    const scope=JSON.stringify(readViewState(app).core?.scope);
-    const end=$('[data-summary-end]').value;
-    const start=$('[data-summary-start]').value;
-    const size=$('[data-summary-size]').value;
-    const {batchSize,startIndex,endIndex}=summarySelection({mode:'range',batchSize:size,startIndex:start,endIndex:end||start});
-    const options={startIndex,batchSize,...(end?{endIndex}:{})};
-    const preview=await app.previewSummary(options);
-    checkScope(scope);
-    if(preview.affected?.length){
-      const tail=preview.discardedTail?`，并归档 ${preview.discardedTail.startIndex}–${preview.discardedTail.endIndex} 楼的旧总结`:'';
-      if(!await host.confirm?.(`重新总结 ${preview.startIndex}–${preview.endIndex} 楼？完成后将替换 ${preview.affected.length} 批旧记忆${tail}。`))return;
-      checkScope(scope);
-    }
-    const result=await app.summarize({...options,...preview.requested,previewHash:preview.previewHash});
-    rangeDirty=false;
-    return result;
-  },{name:'focus-summary',button:event.currentTarget}));
   for(const button of panel.querySelectorAll('[data-summary-queue]'))button.addEventListener('click',()=>run(
     ()=>app.manageBatches([],button.dataset.summaryQueue),{name:'batch-management',button}
   ));
@@ -185,13 +163,6 @@ export function mountBatchList({panel,app,run,host=globalThis}){
   function paint(view){
     if(view.batchRevision===undefined||view.batchRevision!==batchRevision){batchRevision=view.batchRevision;batchSnapshot=view.batches??[];}
     const s=Object.create(view);Object.defineProperty(s,'batches',{value:batchSnapshot});
-    const nextScope=JSON.stringify(s.core?.scope);
-    if(nextScope!==lastScope)rangeDirty=false;
-    if(!rangeDirty){
-      $('[data-summary-start]').value=s.autoStartFloor??1;
-      $('[data-summary-end]').value=s.autoLastIndex??s.dynamicPersona?.lastIndex??'';
-      $('[data-summary-size]').value=s.settings?.summaryBatchSize??20;
-    }
     const paused=Boolean(s.summaryQueuePaused);
     $('[data-summary-queue="pause"]').hidden=paused;
     $('[data-summary-queue="resume"]').hidden=!paused;
@@ -204,7 +175,7 @@ export function mountBatchList({panel,app,run,host=globalThis}){
     const pending=(s.batches??[]).filter(b=>['queued','running','failed','interrupted'].includes(b.status)),latest=[...(s.batches??[])].sort((a,b)=>(b.updatedAt??b.createdAt??0)-(a.updatedAt??a.createdAt??0)).find(b=>b.plan)?.plan;
     const waiting=(s.queuedSummaryPlans??[]).map(p=>`${p.requested.startIndex}–${p.requested.endIndex} 楼（${p.plannedBatches} 批）`);
     if($('[data-batch-plan]'))$('[data-batch-plan]').textContent=`${paused?'队列已暂停 · ':''}未完成或待应用总结 ${pending.length} 批${latest?`；最近计划 ${latest.startIndex}–${latest.endIndex} 楼，每 ${latest.batchSize} 楼一批`:''}。${waiting.length?`已排队 ${waiting.join('、')}，等待当前任务结束。`:''}`;
-    const signature=JSON.stringify([batchRevision??p,p.items.map(b=>b.id),p.page,p.total,s.busy,s.queuedBatchActions,s.modules,p.items.map(b=>s.batchVectors?.[b.id]),s.settings?.summaryStaged,s.settings?.summaryReviewEnabled]);if(signature===lastPaint)return;lastPaint=signature;
+    const signature=JSON.stringify([batchRevision??p,p.items.map(b=>b.id),p.page,p.total,s.busy,s.queuedBatchActions,s.modules,p.items.map(b=>s.batchVectors?.[b.id])]);if(signature===lastPaint)return;lastPaint=signature;
     const opened=new Set([...panel.querySelectorAll('[data-batch-id][open]')].map(n=>n.dataset.batchId));
     $('[data-batch-total]').textContent=`当前 ${p.currentTotal} 批 · 回收站 ${p.deletedTotal} 批 · 筛选出 ${p.total} 批`;$('[data-batch-page]').textContent=`${p.page} / ${p.pages} 页`;$('[data-batch-jump]').max=String(p.pages);if(!jumpDirty)$('[data-batch-jump]').value=String(p.page);$('[data-batch-prev]').disabled=p.page===1;$('[data-batch-next]').disabled=p.page===p.pages;
     $('[data-batches]').innerHTML=p.items.map(b=>{

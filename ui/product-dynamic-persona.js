@@ -1,6 +1,5 @@
-import { esc, field } from '../src/product-settings-ui.js';
-import { currentPersonaProfiles, personaBatchKey } from '../src/dynamic-persona.js';
-import { batchStateText } from './product-batch-list.js';
+import { esc, field, setting } from '../src/product-settings-ui.js';
+import { DYNAMIC_PERSONA_PROMPT, currentPersonaProfiles } from '../src/dynamic-persona.js';
 import { PERSONA_SOURCE_LABELS, PERSONA_SOURCE_REASONS, isPristineCanonProfile } from '../src/persona2-worldbook.js';
 import { failureText } from '../src/product-feedback.js';
 import { readViewState } from '../src/product-view-scheduling.js';
@@ -40,26 +39,38 @@ export function dynamicPersonaFailureText(d) {
 }
 
 export function dynamicPersonaHTML() {
-  return `<section data-persona-workflow>
+  return `<section data-persona-workflow data-view="dynamic-persona" hidden>
+<div class="memo-top"><h3>动态人设 2.0 · YAML 声口演进</h3></div>
 <p data-persona-status role="status"></p>
 <details data-persona-failure hidden><summary>本次失败详情（不依赖日志导出）</summary><p data-persona-failure-text class="memo-help"></p></details>
-<div data-persona-manual>
+<details class="memo-card memo-option-group" data-persona-controls><summary>更新人物 <small>自动分批 / 手动按批</small></summary>
+<div class="memo-actions"><button type="button" data-persona-tab="auto" aria-pressed="true">自动分批</button><button type="button" data-persona-tab="manual" aria-pressed="false">手动按批</button></div>
+<div class="memo-card" data-persona-auto>
+<div class="memo-grid">${setting('dynamicPersonaEvery')}${setting('dynamicPersonaKeepRecent')}</div>
+${setting('dynamicPersonaShieldStatic')}
+${field('当前聊天自动起算楼层', '<input data-persona-start type="number" min="0" value="1">')}
+<div class="memo-actions"><button type="button" data-persona-save>保存设置</button></div>
+</div>
+<div class="memo-card" data-persona-manual hidden>
+<h4>按楼层分批手动更新（前批自动传后批）</h4><p class="memo-help">按「每批多少楼」顺序推进，前一批演进出的动态人设自动传给下一批作基线。每批内部将活跃常驻非玩家角色打包填表增量更新（默认 1 批 1 次请求）；也可手动勾选指定角色。</p>
 <div class="memo-grid">${field('从哪一楼', '<input type="number" min="0" value="1" data-persona-manual-start>')}${field('到哪一楼', '<input type="number" min="0" data-persona-manual-end>')}${field('每批多少楼', '<input type="number" min="1" max="200" value="40" data-persona-manual-size>')}</div>
-<details><summary>指定人物</summary><div class="memo-p2-char-picker" data-persona-manual-chars></div></details>
+<div class="memo-p2-char-picker" data-persona-manual-chars></div>
 <label><input type="checkbox" checked data-persona-manual-handoff> 完成后推进自动起算楼层</label>
-<div class="memo-actions"><button type="button" class="memo-primary" data-persona-manual-start-run>更新人物</button>
-<button type="button" data-persona-manual-pause>暂停</button><button type="button" data-persona-manual-continue>继续</button><button type="button" data-persona-manual-discard>取消队列</button></div>
+<div class="memo-actions"><button type="button" data-persona-manual-start-run>开始按批更新</button></div>
 <p role="status" data-persona-manual-status></p>
-<details class="memo-compact-management"><summary>人物批次</summary>
-<div class="memo-actions"><button type="button" data-persona-select-page>全选本页</button><button type="button" data-persona-clear>清空</button><span data-persona-selected></span></div>
-<div class="memo-actions"><button type="button" data-persona-bulk="retry">重试所选</button><button type="button" data-persona-bulk="regenerate">重新生成</button><button type="button" data-persona-bulk="delete">删除所选</button></div>
+<div class="memo-actions"><button type="button" data-persona-manual-pause>暂停队列</button><button type="button" data-persona-manual-continue>继续未完成</button><button type="button" data-persona-manual-discard>清空队列</button></div>
 <div data-persona-manual-items></div><div class="memo-actions"><button type="button" data-persona-manual-prev>上一页</button><span data-persona-manual-page></span><button type="button" data-persona-manual-next>下一页</button></div>
-</details></div>
+</div>
+</details>
+<details class="memo-card memo-option-group" data-persona-settings><summary>共用预设与请求预算</summary>
+${setting('dynamicPersonaMvuMode')}${setting('dynamicPersonaInputUnits')}${setting('dynamicPersonaOutputTokens')}${setting('dynamicPersonaDeadlineMs')}${field('发给人设模型的补充指导词（留空使用内置 Persona 2.0 提示词）', `<textarea rows="12" data-persona-prompt>${esc(DYNAMIC_PERSONA_PROMPT)}</textarea>`)}<div class="memo-actions"><button type="button" data-persona-budget-save>保存预设与预算</button><button type="button" data-persona-default>恢复内置预设</button></div></details>
 <details class="memo-card memo-option-group" data-persona-worldbook-management><summary>原书安全扫描、零损耗直采与屏蔽清单</summary>
 <div class="memo-actions"><button type="button" class="memo-primary" data-persona-worldbook-adopt>扫描并直采原书 YAML（0 API）</button><button type="button" data-persona-worldbook-sync>导出到世界书镜像</button></div>
 <p class="memo-help" data-persona-worldbook-read></p><p class="memo-help" data-persona-worldbook></p>
 <details class="memo-card memo-option-group" data-persona-source-audit><summary>原书条目源码安全审计与单条屏蔽开关</summary><p class="memo-help">仅对源码不含 EJS/阶段脚本的纯静态单人条目允许内存接管；取消勾选可单独放行某一条目。所有含 EJS 或公共世界观条目永久保护放行，永不修改磁盘原卡。</p><div data-persona-source-audit-list></div></details></details>
 <details class="memo-card"><summary>本轮动态人设注入</summary><p data-persona-injected-info></p><div class="memo-packet" data-persona-injected-text></div></details>
+</section><section data-persona-library data-view="persona-profiles" hidden><div class="memo-top"><h3>角色 YAML 档案库</h3><button type="button" data-jump="people">返回人物</button></div>
+<div class="memo-actions"><button type="button" data-persona-profile-prev>上一组人物</button><button type="button" data-persona-profile-next>下一组人物</button><span data-persona-profile-page></span></div><div data-persona-profiles></div>
 </section>`;
 }
 
@@ -90,19 +101,14 @@ export function personaCardSections(p) {
   ].join('');
 }
 
-export function personaProfilesHTML() {
-  return `<section data-persona-library><div class="memo-top"><h3>人物档案</h3></div>
-<div class="memo-actions"><button type="button" data-persona-profile-prev>上一组人物</button><button type="button" data-persona-profile-next>下一组人物</button><span data-persona-profile-page></span></div><div data-persona-profiles></div>
-</section>`;
-}
-
 export function mountDynamicPersona({ panel, app, run, host = globalThis }) {
   const $ = s => panel.querySelector?.(s);
-  const root = $('[data-persona-workflow]');
+  const root = $('[data-view="dynamic-persona"]');
   const drafts = new Map();
   let scope = '';
   let profilePage = 0;
-  const selected = new Set();
+  let startDirty = false;
+  let promptDirty = false;
   let manualDirty = false;
   let manualPage = 0;
   let manualStamp = '';
@@ -117,34 +123,31 @@ export function mountDynamicPersona({ panel, app, run, host = globalThis }) {
   $('[data-persona-source-audit]')?.addEventListener('toggle', () => { auditStamp = ''; paint(view()); });
   const bind = (s, fn) => $(s)?.addEventListener('click', e => run(fn, { name: 'dynamic-persona', button: e.currentTarget }));
 
-  function updateSelection(){
-    const size=selected.size;
-    $('[data-persona-selected]').textContent=`已选 ${size} 批`;
-    for(const node of root.querySelectorAll('[data-select-persona-batch]')) node.checked=selected.has(node.dataset.selectPersonaBatch);
-    for(const button of root.querySelectorAll('[data-persona-bulk]'))button.disabled=!size||Boolean(view().dynamicPersona?.busy);
-  }
-  $('[data-persona-manual-items]').addEventListener('change',e=>{
-    const key=e.target?.dataset?.selectPersonaBatch;
-    if(!key)return;
-    if(e.target.checked)selected.add(key);else selected.delete(key);
-    updateSelection();
+  $('[data-persona-start]')?.addEventListener('input', () => { startDirty = true; });
+  $('[data-persona-prompt]')?.addEventListener('input', () => { promptDirty = true; });
+
+  const save = async () => {
+    const patch = {
+      dynamicPersonaEvery: Number($('[data-setting="dynamicPersonaEvery"]')?.value),
+      dynamicPersonaKeepRecent: Number($('[data-setting="dynamicPersonaKeepRecent"]')?.value),
+      dynamicPersonaShieldStatic: Boolean($('[data-setting="dynamicPersonaShieldStatic"]')?.checked),
+    };
+    await app.saveSettings(patch);
+    await app.setDynamicPersonaStart(Number($('[data-persona-start]').value));
+    startDirty = false;
+  };
+  bind('[data-persona-save]', save);
+  bind('[data-persona-default]', () => {
+    $('[data-persona-prompt]').value = DYNAMIC_PERSONA_PROMPT;
+    promptDirty = true;
   });
-  $('[data-persona-select-page]').addEventListener('click',()=>{
-    for(const node of root.querySelectorAll('[data-select-persona-batch]'))selected.add(node.dataset.selectPersonaBatch);
-    updateSelection();
+  bind('[data-persona-budget-save]', async () => {
+    await app.saveSettings({ dynamicPersonaPrompt: $('[data-persona-prompt]').value });
+    promptDirty = false;
   });
-  $('[data-persona-clear]').addEventListener('click',()=>{selected.clear();updateSelection();});
-  for(const button of root.querySelectorAll('[data-persona-bulk]'))button.addEventListener('click',()=>run(async()=>{
-    const before=scope,keys=[...selected],action=button.dataset.personaBulk;
-    if(!keys.length)return;
-    if(action!=='retry'&&!await host.confirm?.(`${action==='delete'?'删除并按快照恢复':'按楼层顺序重新生成'}所选 ${keys.length} 批人物档案？`))return;
-    if(before!==JSON.stringify(view().core?.scope))throw new Error('聊天已切换，请重新选择批次');
-    const result=await app.manageDynamicPersonaBatches(keys,action);
-    selected.clear();paint(view());
-    return result;
-  },{name:'dynamic-persona',button}));
+
   const selectedManualChars = () =>
-    [...(root.querySelectorAll?.('[data-persona-manual-char]:checked') ?? [])]
+    [...(panel.querySelectorAll?.('[data-persona-manual-char]:checked') ?? [])]
       .map(el => el.value)
       .filter(Boolean);
 
@@ -161,6 +164,18 @@ export function mountDynamicPersona({ panel, app, run, host = globalThis }) {
 
   for (const sel of ['start', 'end', 'size', 'handoff']) {
     $('[data-persona-manual-' + sel + ']')?.addEventListener('input', () => { manualDirty = true; });
+  }
+
+  for (const tab of root.querySelectorAll('[data-persona-tab]')) {
+    tab.addEventListener('click', () => {
+      const manual = tab.dataset.personaTab === 'manual';
+      $('[data-persona-auto]').hidden = manual;
+      $('[data-persona-manual]').hidden = !manual;
+      for (const button of root.querySelectorAll('[data-persona-tab]')) {
+        button.setAttribute('aria-pressed', String(button === tab));
+      }
+      if (manual) run(() => app.inspectDynamicPersona(), { name: 'dynamic-persona' });
+    });
   }
 
   bind('[data-persona-manual-start-run]', async () => {
@@ -217,7 +232,7 @@ export function mountDynamicPersona({ panel, app, run, host = globalThis }) {
         });
       }
     }
-    return [...map.values()].sort((a, b) => Number(a.playerControlled) - Number(b.playerControlled) || b.weight - a.weight || a.name.localeCompare(b.name, 'zh-CN'));
+    return [...map.values()].sort((a, b) => Number(a.playerControlled) - Number(b.playerControlled) || b.weight - a.weight || a.name.localeCompare(b.name, 'zh-CN')).slice(0, 16);
   }
 
   function paint(s) {
@@ -227,8 +242,7 @@ export function mountDynamicPersona({ panel, app, run, host = globalThis }) {
       scope = nextScope;
       manualStamp = auditStamp = charPickerStamp = '';
       profilesRef = null;
-      selected.clear();
-      manualDirty = false;
+      startDirty = promptDirty = manualDirty = false;
       profilePage = manualPage = 0;
       drafts.clear();
       $('[data-persona-profiles]')?.replaceChildren();
@@ -241,6 +255,8 @@ export function mountDynamicPersona({ panel, app, run, host = globalThis }) {
     $('[data-persona-status]').textContent = `${s.settings.dynamicPersonaEnabled ? '已启用' : '未启用'} · ${d.message ?? '打开聊天后读取动态人设档案'}`;
     $('[data-persona-failure]').hidden = !d.failureDetails;
     if (d.failureDetails) $('[data-persona-failure-text]').textContent = dynamicPersonaFailureText(d);
+    if (!startDirty && $('[data-persona-start]')) $('[data-persona-start]').value = d.startFloor ?? 1;
+    if (!promptDirty && $('[data-persona-prompt]')) $('[data-persona-prompt]').value = s.settings.dynamicPersonaPrompt || DYNAMIC_PERSONA_PROMPT;
     if (!manualDirty) {
       $('[data-persona-manual-start]').value = d.startFloor ?? 1;
       $('[data-persona-manual-end]').value = s.autoLastIndex ?? d.lastIndex ?? '';
@@ -248,6 +264,7 @@ export function mountDynamicPersona({ panel, app, run, host = globalThis }) {
     if (!manualDirty && $('[data-persona-manual-size]')) {
       $('[data-persona-manual-size]').value = s.settings?.dynamicPersonaEvery ?? 40;
     }
+    // The shield checkbox is a normal [data-setting] field: product-view fill() owns it with dirty tracking.
 
     // Render 1-on-1 character checkboxes
     const picker = $('[data-persona-manual-chars]');
@@ -276,35 +293,35 @@ export function mountDynamicPersona({ panel, app, run, host = globalThis }) {
     $('[data-persona-manual-pause]').disabled = manual?.status !== 'running';
     $('[data-persona-manual-pause]').hidden = manual?.status !== 'running';
     $('[data-persona-manual-discard]').disabled = !unfinished || Boolean(d.busy);
-    const candidates = items.filter(it=>!['saved','skipped'].includes(it.status));
-    const ranges = new Set(candidates.map(b=>b.startIndex+'-'+b.endIndex));
-    const rows = [...candidates.map(b=>({b,key:personaBatchKey(b,true)})),
-      ...(d.batches??[]).filter(b=>b.kind==='floor_batch'&&!ranges.has(b.startIndex+'-'+b.endIndex)).map(b=>({b,key:personaBatchKey(b,false)}))]
-      .sort((x,y)=>y.b.startIndex-x.b.startIndex||y.b.endIndex-x.b.endIndex);
-    for (const key of selected) if (!rows.some(row=>row.key===key)) selected.delete(key);
-    const pagesCount = Math.max(1,Math.ceil(rows.length/10));
-    manualPage = Math.min(manualPage,pagesCount-1);
-    $('[data-persona-manual-page]').textContent = `${manualPage+1}/${pagesCount} 页 · ${rows.length} 批`;
-    $('[data-persona-manual-prev]').disabled = manualPage===0;
-    $('[data-persona-manual-next]').disabled = manualPage>=pagesCount-1;
+    $('[data-persona-manual-discard]').hidden = !unfinished;
     $('[data-persona-manual-start-run]').disabled=Boolean(d.busy||unfinished);
-    $('[data-persona-manual-discard]').disabled=!unfinished;
-    const onPage = rows.slice(manualPage*10,manualPage*10+10);
-    const stamp = JSON.stringify([onPage,manualPage,Boolean(d.busy)]);
-    if (manualStamp!==stamp) {
-      manualStamp=stamp;
-      $('[data-persona-manual-items]').innerHTML=onPage.map(({b,key})=>{
-        const complete=(b.characterResults??[]).filter(r=>r.status==='saved').length;
-        const range=`${b.startIndex}–${b.endIndex} 楼`;
-        return `<article class="memo-card memo-batch-row" data-persona-batch="${esc(key)}">
-          <label><input type="checkbox" data-select-persona-batch="${esc(key)}"${selected.has(key)?' checked':''}> ${esc(range)}</label>
-          <span class="memo-batch-status" data-state="${esc(b.status)}">${batchStateText(b)}</span>
-          <small>${complete} 人更新</small>
-          ${b.error?`<p class="memo-batch-error">${esc(b.error)}</p>`:''}
-        </article>`;
-      }).join('') || '<p class="memo-help">暂无人物批次。</p>';
+    const manualPages = Math.max(1, Math.ceil(items.length / 10));
+    manualPage = Math.min(manualPage, manualPages - 1);
+    $('[data-persona-manual-page]').textContent = items.length ? `${manualPage + 1}/${manualPages} 页` : '';
+    $('[data-persona-manual-prev]').disabled = manualPage === 0;
+    $('[data-persona-manual-next]').disabled = manualPage >= manualPages - 1;
+
+    const nextManualStamp = JSON.stringify([manual?.id, manual?.status, items.slice(manualPage * 10, manualPage * 10 + 10), manualPage]);
+    if (manualStamp !== nextManualStamp) {
+      manualStamp = nextManualStamp;
+      $('[data-persona-manual-items]').innerHTML = items.slice(manualPage * 10, manualPage * 10 + 10)
+        .map(b => {
+          if (b.kind === 'floor_batch' || !b.name) {
+            const doneChars = (b.characterResults ?? []).filter(r => r.status === 'saved').length;
+            const totalChars = b.characters?.length ?? b.characterResults?.length ?? 0;
+            const state = b.status === 'saved'
+              ? (totalChars ? `已完成（更新 ${doneChars}/${totalChars} 人）` : '已完成（本批无新增出场，0 API）')
+              : b.status === 'failed'
+                ? '未完成：' + esc(b.error ?? '可重试')
+                : b.status === 'running'
+                  ? '正在处理'
+                  : '等待按序处理';
+            return `<p>${b.startIndex}–${b.endIndex} 楼 · ${state}</p>`;
+          }
+          return `<p>${esc(b.name ?? '角色')}（${b.startIndex}–${b.endIndex} 楼）· ${b.status === 'saved' ? (b.unchanged ? '无实质变化' : '已更新 YAML') : b.status === 'skipped' ? '无新增出场，已跳过（未调用模型）' : b.status === 'failed' ? '未完成：' + esc(b.error ?? '可继续重试') : '等待深雕'}</p>`;
+        })
+        .join('');
     }
-    updateSelection();
 
     const wb = d.worldbook;
     $('[data-persona-worldbook-read]').textContent = wb

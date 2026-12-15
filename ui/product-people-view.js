@@ -209,7 +209,8 @@ export function peopleGroups(snapshot = {}) {
 
 export function peopleHTML() {
   return `<section data-view="people" hidden class="memo-people">
-    <div class="memo-top"><h3>人物</h3><span data-people-count class="memo-help" role="status"></span></div>
+    <div class="memo-top"><h3>人物</h3><span data-people-count class="memo-help" role="status"></span><button type="button" data-page="persona-profiles">人物档案</button></div>
+    <div data-quick-slot="people"></div>
     <div class="memo-people-wrap">
       <div class="memo-people-catalog" data-people-catalog><div class="memo-person-directory" data-people-strip role="region" aria-label="人物卡片">
         <div class="memo-people-toolbar"><input type="search" data-people-search placeholder="搜角色" aria-label="查找人物" autocomplete="off"><button type="button" data-people-add="person">新角色</button></div><div class="memo-people-role-filters" data-people-role-filters></div><div class="memo-person-grid" data-people-grid></div><div data-people-minor-wrap></div>

@@ -27,7 +27,7 @@ export function eventMemoryHTML(ev, open = false) {
   const people = [...new Set(ev.participants ?? [])];
   const beats = ev.beats?.length > 1 ? ev.beats : [ev];
   const body = beats.map(row=>'<div class="memo-memory-beat" data-memory-id="'+esc(row.id)+'"><p>'+esc(plainMemory(row.description || row.recallSummary))+'</p>'
-    +(row.readonly?'':memoryActions(row.id))+'</div>').join('');
+    +(row.isFocusArchive||row.readonly?'':memoryActions(row.id))+'</div>').join('');
   return '<details class="memo-card memo-event-card memo-memory-card" data-memory-id="'+esc(ev.eventKey || ev.id)+'"'+(open?' open':'')+'><summary><strong>'+esc(plainMemory(ev.title || recordTitle(ev)))+'</strong>'
     +'<div class="memo-chip-row">'+chips.map(c=>'<span class="memo-tag">'+esc(c)+'</span>').join('')+'</div></summary>'
     +(people.length?'<p class="memo-help">'+esc(people.join('、'))+'</p>':'')+body
@@ -35,7 +35,7 @@ export function eventMemoryHTML(ev, open = false) {
     +(known.length?'<p class="memo-help">知情人 · '+esc(known.join('、'))+'</p>':'')
     +(gap?'<p class="memo-help">'+esc(plainMemory(gap))+'</p>':'')
     +(ev.aftermath?'<p>'+esc(plainMemory(ev.aftermath))+'</p>':'')
-    +(ev.isFocusArchive?'<button type="button" data-ev-pin="'+esc(ev.id)+'">'+(ev.pinned?'取消置顶':'置顶')+'</button>':'')+'</details>';
+    +'</details>';
 }
 
 function followMemory(app, paint, listeners, category) {
@@ -137,11 +137,6 @@ export function mountMemo2Timeline({ panel, app, run, host } = {}) {
       render();
       return;
     }
-    const pinBtn = event.target.closest?.('[data-ev-pin]');
-    if (pinBtn && app && run) {
-      void run(() => app.togglePinFocusArchive(pinBtn.dataset.evPin), { name: 'focus-pin', button: pinBtn });
-      return;
-    }
   });
 
   function paint(s) {
@@ -191,6 +186,7 @@ export function mountEventDirectory({ panel, app, run }) {
   const root = panel.querySelector?.('[data-event-directory]');
   if (!root) return { paint() {} };
   const $ = s => root.querySelector?.(s);
+  const listeners=[],listen=listenMemory(listeners);
   let lastRev = null, filter = 'all', page = 1, editingId = null, cachedRows = [];
   const PAGE_SIZE = 18;
 
@@ -225,14 +221,14 @@ export function mountEventDirectory({ panel, app, run }) {
 
     const list = $('[data-directory-list]');
     if (list) {
-      list.innerHTML = slice.map(row => {
+      patchMemoryList(list, slice.map(row => {
         const actorText = row.participants?.length ? `${row.participants.join('、')}：` : '';
         const displayLine = row.summary.startsWith(row.participants?.[0] ?? '\0')
           ? row.summary
           : `${actorText}${row.summary}`;
         const knownText = row.knownBy?.length ? row.knownBy.join('、') : (row.participants?.length ? row.participants.join('、') : '');
         const isEditing = editingId === row.id;
-        return `<article class="memo-card memo-dir-row" data-dir-kind="${esc(row.kind)}" ${row.pinned ? 'data-pinned="true"' : ''}>
+        return `<article class="memo-card memo-dir-row" data-memory-id="${esc(row.id)}" data-dir-kind="${esc(row.kind)}" ${row.pinned ? 'data-pinned="true"' : ''}>
           <div class="memo-dir-head">
             ${row.kind === 'focus' ? '<span class="memo-tag">重点</span>' : ''}
             ${row.pinned ? '<span class="memo-tag">置顶</span>' : ''}
@@ -243,7 +239,7 @@ export function mountEventDirectory({ panel, app, run }) {
           <p class="memo-help memo-dir-meta">
             ${knownText ? `知情人：${esc(knownText)} · ` : ''}依据：${esc(row.floorLabel)}
           </p>
-          ${isEditing ? `<div class="memo-dir-edit-box">
+          ${row.kind==='focus' ? '' : isEditing ? `<div class="memo-dir-edit-box">
             <input type="text" maxlength="140" data-dir-edit-input="${esc(row.id)}" value="${esc(row.summary)}" aria-label="编辑速查">
             <div class="memo-actions">
               <button type="button" class="memo-primary" data-dir-save-id="${esc(row.id)}">保存</button>
@@ -256,7 +252,7 @@ export function mountEventDirectory({ panel, app, run }) {
             <button type="button" data-dir-hide-id="${esc(row.id)}" data-dir-hide-next="${row.hidden ? 'false' : 'true'}">${row.hidden ? '取消隐藏' : '隐藏'}</button>
           </div>`}
         </article>`;
-      }).join('') || `<p class="memo-empty">${filter === 'hidden' ? '暂无已隐藏条目' : '暂无事件速查'}</p>`;
+      }).join('') || `<p class="memo-empty">${filter === 'hidden' ? '暂无已隐藏条目' : '暂无事件速查'}</p>`);
     }
 
     const pager = $('[data-directory-pager]');
@@ -268,11 +264,11 @@ export function mountEventDirectory({ panel, app, run }) {
     }
   }
 
-  $('[data-directory-search]')?.addEventListener('input', () => { page = 1; render(); });
-  $('[data-directory-prev]')?.addEventListener('click', () => { page--; render(); });
-  $('[data-directory-next]')?.addEventListener('click', () => { page++; render(); });
+  listen($('[data-directory-search]'),'input', () => { page = 1; render(); });
+  listen($('[data-directory-prev]'),'click', () => { page--; render(); });
+  listen($('[data-directory-next]'),'click', () => { page++; render(); });
 
-  root.addEventListener('click', event => {
+  listen(root,'click', event => {
     const filterBtn = event.target.closest?.('[data-directory-filter]');
     if (filterBtn) {
       filter = filterBtn.dataset.directoryFilter;
@@ -345,7 +341,7 @@ export function mountEventDirectory({ panel, app, run }) {
     render();
   }
 
-  return { paint };
+  return followMemory(app,paint,listeners,'events');
 }
 
 export function longThreadsHTML() {
