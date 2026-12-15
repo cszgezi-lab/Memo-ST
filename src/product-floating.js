@@ -94,7 +94,8 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
   const taskActions=documentRef.createElement('div');taskActions.className='memo-host-task-actions';
   const taskOpen=documentRef.createElement('button');taskOpen.type='button';taskOpen.textContent='详情';taskOpen.setAttribute('aria-label','打开拾忆查看任务详情');
   const taskStop=documentRef.createElement('button');taskStop.type='button';taskStop.textContent='停止';taskStop.setAttribute('data-host-task-stop','');
-  taskActions.append(taskOpen,taskStop);taskBar.append(taskText,taskActions);
+  const taskDismiss=documentRef.createElement('button');taskDismiss.type='button';taskDismiss.textContent='隐藏';taskDismiss.setAttribute('data-host-task-dismiss','');taskDismiss.setAttribute('aria-label','隐藏进度条，任务继续在后台运行');
+  taskActions.append(taskOpen,taskStop,taskDismiss);taskBar.append(taskText,taskActions);
   // Navigation and feedback must not scroll away with a long API form.
   const nav=panel.querySelector('.memo-nav');
   header.append(grip);if(theatre)header.append(searchButton,settingsButton);header.append(closeButton); windowEl.append(header);if(nav&&!phone)windowEl.append(nav);windowEl.append(content,dock);if(phoneControls)windowEl.append(phoneControls);layer.append(launcher, windowEl,taskBar); documentRef.body.appendChild(layer);
@@ -113,7 +114,7 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
   let disposed = false, raf = null, unsubscribe = null;
   const cancelDrags = [];
   const cleanup = [];
-  let taskStatus=hostTaskStatus(),taskStopping=false,taskSignature=JSON.stringify(taskStatus),busy=false;
+  let taskStatus=hostTaskStatus(),taskStopping=false,taskDismissed=false,taskSignature=JSON.stringify(taskStatus),busy=false;
   function listen(target, type, fn, options) { target?.addEventListener?.(type, fn, options); cleanup.push(() => target?.removeEventListener?.(type, fn, options)); }
   listen(stopButton,'click',onStop);
   listen(logButton,'click',onLogs);
@@ -125,6 +126,7 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
     listen(phoneClose,'click',()=>hide());listen(notificationTask,'click',onTaskDetails);
   }
   listen(taskStop,'click',async()=>{if(taskStopping||!taskStatus.canStop)return;taskStopping=true;paintTask();try{await onStop();}finally{taskStopping=false;if(!disposed)paintTask();}});
+  listen(taskDismiss,'click',()=>{taskDismissed=true;paintTask();});
   // A touch opens on pointerup and hides its target. Some WebViews then retarget
   // the compatibility click to the newly exposed window control under the finger.
   // Consume only that gesture's click; a new pointerdown or keyboard click is free.
@@ -174,7 +176,7 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
   function paintTask(){
     if(theatre){dockTask.hidden=!taskStatus.visible;dockTaskText.textContent=[taskStatus.title,taskStatus.detail].filter(Boolean).join(' · ');dockTaskProgress.hidden=!taskStatus.canStop;if(taskStatus.progress){dockTaskProgress.max=taskStatus.progress.max;dockTaskProgress.value=taskStatus.progress.value;}else dockTaskProgress.removeAttribute('value');stopButton.hidden=!taskStatus.canStop&&!busy;}
 
-    taskBar.hidden=!windowEl.hidden||!taskStatus.visible;
+    taskBar.hidden=!windowEl.hidden||!taskStatus.visible||taskDismissed;
     for(const [node,value]of [[taskTitle,taskStatus.title],[taskDetail,taskStatus.detail],[taskHint,taskStatus.hint]]){if(node.textContent!==value)node.textContent=value;node.hidden=!value;}
     taskStop.hidden=!taskStatus.canStop&&!taskStopping;taskStop.disabled=taskStopping;taskStop.textContent=taskStopping?'正在停止…':'停止';taskStop.setAttribute('aria-busy',String(taskStopping));
     taskProgress.hidden=!taskStatus.canStop;
@@ -303,7 +305,7 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
   launcher.hidden = !preferences.showLauncher; layout();
   return { layer, launcher, window: windowEl, content, shortcut, show, hide,
     setPhonePage({title='拾忆',home=false,canBack=false}={}){if(!phone)return;const label=String(title??'').trim()||'拾忆';grip.textContent=label;grip.setAttribute('aria-label',`移动拾忆窗口 · ${label}`);windowEl.setAttribute('aria-label',`拾忆手机 · ${label}`);windowEl.setAttribute('data-phone-at-home',String(Boolean(home)));backButton.disabled=!canBack;homeButton.disabled=Boolean(home);homeButton.setAttribute('aria-current',home?'page':'false');},
-    setTaskMonitor(monitor){const next=hostTaskStatus(monitor),signature=JSON.stringify(next);if(signature===taskSignature)return;taskSignature=signature;taskStatus=next;paintTask();},
+    setTaskMonitor(monitor){const next=hostTaskStatus(monitor),signature=JSON.stringify(next);if(!next.visible)taskDismissed=false;if(signature===taskSignature)return;taskSignature=signature;taskStatus=next;paintTask();},
     setNotice(text,level='info'){notice.textContent=text;notice.dataset.level=level;launcher.dataset.notice=level;launcher.title=`打开拾忆 · ${text}`;paintPhoneNotice();},
     setBusy(value){busy=Boolean(value);stopButton.hidden=!busy;paintPhoneNotice();},
     destroy() { disposed = true; if (raf !== null) win.cancelAnimationFrame(raf); observer?.disconnect(); for (const off of cleanup) off(); Promise.resolve().then(() => unsubscribe?.()).catch(() => {}); layer.remove(); shortcut.remove(); } };
