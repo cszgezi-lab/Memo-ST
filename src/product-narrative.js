@@ -23,20 +23,53 @@ export function recordTitle(card) {
   const body=String(card.description??card.text??card.content??card.action??'记忆');
   const first=body.split(/[。！？\n]/)[0];return first.length<=48?first:`${first.slice(0,48)}…`;
 }
+const sourceTicks = new WeakMap();
+
+function locatorFloor(ref) {
+  const id = String(ref.sourceId ?? '');
+  if (!id) return undefined;
+  const saved = sourceTicks.get(ref);
+  if (saved?.id === id) return saved.floor;
+  const match = /^message:(\d+):[a-f\d]+$/i.exec(id);
+  const floor = match ? Number(match[1]) : undefined;
+  sourceTicks.set(ref, {id, floor});
+  return floor;
+}
+
 export function sourceFloors(card) {
-  const floors=Array.isArray(card.sourceFloors)?[...card.sourceFloors]:[];
+  const floors=[];
+  let ordered=true;
+  const add=n=>{
+    if(!Number.isSafeInteger(n)||n<0)return;
+    const last=floors[floors.length-1];
+    if(n===last)return;
+    if(n<last){
+      if(ordered&&n>=floors[0]&&last-floors[0]+1===floors.length)return;
+      ordered=false;
+    }
+    floors.push(n||0);
+  };
+  if(Array.isArray(card.sourceFloors)){
+    for(const f of card.sourceFloors){
+      if(!Number.isSafeInteger(f)||f<0)continue;
+      if(!floors.length||f>floors[floors.length-1])floors.push(f||0);
+      else add(f);
+    }
+  }
   if(Array.isArray(card.floorSpans)){
     for(const sp of card.floorSpans){
       if(Array.isArray(sp)&&sp.length>=2&&Number.isSafeInteger(sp[0])&&Number.isSafeInteger(sp[1])&&sp[0]>=0&&sp[1]>=sp[0]){
         const cap=Math.min(sp[1],sp[0]+500);
-        for(let f=sp[0];f<=cap;f++)floors.push(f);
+        const last=floors[floors.length-1];
+        const covered=ordered&&sp[0]>=floors[0]&&last-floors[0]+1===floors.length;
+        for(let f=covered?Math.max(sp[0],last+1):sp[0];f<=cap;f++)add(f);
       }
     }
   }
-  if(Number.isSafeInteger(card.floorIndex))floors.push(card.floorIndex);
+  add(card.floorIndex);
   // Older TT host locators included the absolute floor; arbitrary IDs don't.
-  for(const ref of card.sourceRefs??[]){const m=/^message:(\d+):[a-f\d]+$/i.exec(ref.sourceId??'');if(m)floors.push(Number(m[1]));}
-  return [...new Set(floors.filter(n=>Number.isSafeInteger(n)&&n>=0))].sort((a,b)=>a-b);
+  for(const ref of card.sourceRefs??[])add(locatorFloor(ref));
+  return ordered?floors:[...new Set(floors)].sort((a,b)=>a-b);
 }
 export function sourceLabel(card) {
   const floors=sourceFloors({...card,sourceFloors:[...(card.sourceFloors??[])]}),ranges=[];

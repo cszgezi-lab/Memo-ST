@@ -1,6 +1,7 @@
 import { documentPartKey } from '../product-workspace.js';
 import { mvuContext } from '../product-custom-modules.js';
 import { sourceKey } from '../product-sources.js';
+import { manualNoteKnowledge } from '../repository.js';
 import { batchRecords, MEMORY_CATEGORIES, editedMemoryFields, hasDuplicateSummaryBatchRanges, consolidateSummaryBatches } from '../product-batches.js';
 import { QUALITY_STORE_KEY, qualityStatus, qualityEntryCurrent, projectQualityRecords } from '../product-memory-quality.js';
 import { RETROSPECTIVE_STORE_KEY, projectRetrospectiveRecords } from '../product-memory-retrospective.js';
@@ -141,7 +142,7 @@ async function refresh({savedOnly=false,recheckSources=false,boundOnly=false,sum
 async function syncModulesQuietly(){
     if(!appScope.workspace?.isCurrent()||appScope.state.stale||!appScope.state.modules.some(m=>m.mode==='mvu'&&m.enabled&&!m.archived))return;
     const token=appScope.epoch,version=appScope.cancelVersion,bound=appScope.workspace,current=()=>!appScope.disposed&&token===appScope.epoch&&version===appScope.cancelVersion&&appScope.workspace===bound&&bound.isCurrent();
-    try{const different=await appScope.modules.sync();if(!current())return;appScope.rememberModuleSources();if(!different)return;appScope.state.cards=projectMergedCards(appScope.modules.cards(memoryCards(appScope.state.records,{hidden:appScope.state.hidden,includeAwareness:true})),appScope.state.records,appScope.mergeDecisions).filter(c=>!appScope.state.hidden.includes(c.id));appScope.recallChanged();appScope.notify();}
+    try{const different=await appScope.modules.sync();if(!current()||!different)return;appScope.state.cards=projectMergedCards(appScope.modules.cards(memoryCards(appScope.state.records,{hidden:appScope.state.hidden,includeAwareness:true})),appScope.state.records,appScope.mergeDecisions).filter(c=>!appScope.state.hidden.includes(c.id));appScope.recallChanged();appScope.notify();}
     catch(error){if(!current())return;void appScope.reportError(error,{task:'background',stage:'background'});appScope.state.cards=appScope.state.cards.filter(c=>!c.readonly);appScope.recallChanged();appScope.setMessage('MVU 读取未完成，旧变量未注入；请重新加载当前聊天或刷新变量');}
   }
 
@@ -175,7 +176,7 @@ async function readBatches(view,{check:parentCheck,rows}={}){
       const scheduled=item.status==='queued'&&item.freshStart;
       const cutoff=view.controls?.automation?.summaryHold;
       const abandonedTail=Boolean(cutoff&&item.replacement&&cutoff.id===item.replacement.id&&item.endIndex>cutoff.endIndex);
-      const running=appScope.activeSummaryBatchId===item.id||appScope.activeSummaryOperation?.parallelBatchIds?.has(item.id);
+      const running=appScope.activeSummaryBatchId===item.id;
       const status=abandonedTail?'deleted':scheduled?'queued':mode==='active'?'saved':mode==='deleted'?'deleted':item.status==='running'&&!running?'interrupted':item.status;
       return {...item,status,...(!scheduled&&mode==='active'?{error:null,savedOperationId:item.operationId}:{}),records,counts:Object.fromEntries(MEMORY_CATEGORIES.map(k=>[k,records[k].length]))};
     });
@@ -260,22 +261,183 @@ async function deletePerson(input){
     });
   }
 
+const patchListeners = new Set();
+
+function subscribeMemoryPatch(listener) {
+  patchListeners.add(listener);
+  return () => patchListeners.delete(listener);
+}
+
+function patchRecords(records, controls, added, restored, ids) {
+  const next = { ...records };
+  const eventRefs = r => [r.eventRef, ...(r.eventRefs ?? [])].filter(Boolean);
+  for (const key of MEMORY_CATEGORIES) {
+    const rows = records?.[key] ?? [];
+    const changes = [...(added?.[key] ?? []), ...(restored?.[key] ?? [])];
+    const changed = r => ids.has(r.id) || (key === 'awarenessChanges' && eventRefs(r).some(id => ids.has(id)));
+    if (!changes.length && !rows.some(changed)) continue;
+    const projected = [];
+    const sources = key === 'awarenessChanges' ? new Map((records?.events ?? []).filter(r=>ids.has(r.id)).map(r=>[r.id,r])) : null;
+    for (const row of [...rows, ...changes]) {
+      if (controls.deletedRecords?.[row.id] || (key === 'awarenessChanges' && eventRefs(row).some(id => controls.deletedRecords?.[id]))) continue;
+      const edit = controls.edits?.[row.id];
+      if (edit && ids.has(row.id)) projected.push({ ...row, ...edit, epistemicStatus:'user_asserted' });
+      else if (sources?.has(row.eventRef)) projected.push(manualNoteKnowledge(row,sources.get(row.eventRef),controls));
+      else projected.push(row);
+    }
+    next[key] = projected;
+  }
+  return next;
+}
+
+function publishMemory({ added = {}, patch = {}, restored = {}, focusArchives, ids = [] }) {
+  const state = appScope.state;
+  const controls = { ...state.memoryControls };
+  for (const key of ['edits','deletedRecords']) controls[key] = { ...controls[key], ...patch[key] };
+  const changed = new Set([...ids, ...Object.keys(patch.edits ?? {}), ...Object.keys(patch.deletedRecords ?? {}),
+    ...Object.values(added).flat().map(r => r.id), ...Object.values(restored).flat().map(r => r.id)]);
+  const deleted = [...(state.deletedRecords ?? [])].filter(r => controls.deletedRecords[r.id]);
+  for (const category of MEMORY_CATEGORIES) for (const row of state.records?.[category] ?? []) {
+    if (patch.deletedRecords?.[row.id]) deleted.push({ ...row, category });
+  }
+  const raw = patchRecords(state.rawRecords ?? state.records, controls, added, restored, changed);
+  const projected = patchRecords(state.records, controls, added, restored, changed);
+  const hidden = state.hidden ?? [];
+  const linked = row => changed.has(row.id) || [row.eventRef, row.eventId, row.completionOf, row.correctionOf, row.supersedes, ...(row.eventRefs ?? [])].some(id => changed.has(id));
+  const affected = new Set();
+  for (const key of MEMORY_CATEGORIES) {
+    for (const row of [...(state.records?.[key] ?? []), ...(projected[key] ?? [])]) if (linked(row)) affected.add(key);
+  }
+  if (['events','awarenessChanges','summaryView','commitmentChanges'].some(c => affected.has(c))) {
+    for (const k of ['events','awarenessChanges','summaryView','commitmentChanges']) affected.add(k);
+  }
+  const subset = Object.fromEntries([...affected].map(key => [key, projected[key] ?? []]));
+  const localCards = memoryCards(subset, { hidden, includeAwareness:true });
+  const merged = affected.has('events') ? projectMergedCards(localCards, projected, appScope.mergeDecisions, state.merges) : localCards;
+  const byId = new Map(merged.filter(c=>!hidden.includes(c.id)).map(c=>[c.id,c]));
+  const cards = [];
+  const archives = focusArchives ?? state.focusArchives ?? [];
+  const previous = state.cards ?? [];
+  for (const card of previous) {
+    if (card.isFocusArchive) continue;
+    if (card.customModuleId || card.readonly || !affected.has(card.category)) {
+      cards.push(card);
+      byId.delete(card.id);
+      continue;
+    }
+    const replacement = byId.get(card.id);
+    if (replacement) cards.push(changed.has(card.id) || linked(card) || stableStringify(card)!==stableStringify(replacement) ? replacement : card);
+    byId.delete(card.id);
+  }
+  for (const card of byId.values()) if (!card.customModuleId && !card.readonly) cards.push(card);
+  state.rawRecords = raw;
+  state.records = projected;
+  state.deletedRecords = deleted;
+  state.memoryControls = controls;
+  state.focusArchives = archives;
+  state.cards = [...projectFocusArchiveCards(archives).filter(c=>!hidden.includes(c.id)), ...cards];
+  if (state.batches?.length) state.batches = state.batches.map(batch => {
+    if (!Object.values(batch.records ?? {}).some(rows => rows.some(r => changed.has(r.id)))) return batch;
+    const records = patchRecords(batch.records, controls, {}, {}, changed);
+    return { ...batch, records, counts:Object.fromEntries(MEMORY_CATEGORIES.map(k => [k, records[k]?.length ?? 0])) };
+  });
+  appScope.recallChanged({clear:true, deferVectors:true});
+  appScope.committedRecall = appScope.captureRecallSnapshot();
+  const categories = new Set();
+  for (const list of [previous,state.cards]) for (const card of list) if (linked(card)) categories.add(card.category);
+  if (focusArchives || categories.has('awarenessChanges')) categories.add('events');
+  for (const listener of patchListeners) {
+    try { listener({ids:[...changed], categories:[...categories], revision:appScope.committedRecall?.revision}); }
+    catch (error) { void appScope.reportError(error,{task:'operation',stage:'display'}); }
+  }
+  return [...changed];
+}
+
+async function writeMemory(task) {
+  appScope.assertCurrent();
+  if (appScope.state.stale || appScope.active || appScope.retrospectiveOperation || appScope.recallBusy) throw new Error('请等当前任务完成后再保存');
+  const op = appScope.begin();
+  appScope.recallBusy++;
+  try {
+    const change = await task(op.check);
+    op.check();
+    const ids = publishMemory(change);
+    return { status:'saved', ids, id:change.result?.eventId ?? ids[0] };
+  } catch (error) {
+    if (op.token === appScope.epoch && (error.code === 'PERSISTENCE_ERROR' || error.code === 'CANCELED')) {
+      appScope.recallChanged({clear:true, deferVectors:true});
+      appScope.state.stale = true;
+    }
+    throw error;
+  } finally {
+    appScope.recallBusy--;
+    op.finish({silent:true});
+  }
+}
+
+function memoryEdits(edits) {
+  const controls = appScope.state.memoryControls ?? {};
+  return Object.fromEntries(Object.entries(edits ?? {}).map(([id, edit]) => [id, {
+    ...controls.edits?.[id], ...edit, user_authored:true, author:'user_authored', protected:true, editedAt:new Date().toISOString(),
+  }]));
+}
+
+function changeMemory({ edits = {}, deletedRecords = {} }, restored) {
+  return writeMemory(async check => {
+    const patch = { edits:memoryEdits(edits), deletedRecords };
+    await appScope.core.updateMemoryControls(patch,{check});
+    return { patch, restored };
+  });
+}
+
+function rememberMemory(text, people = '', options = {}) {
+  return writeMemory(async () => {
+    const patch = options.controlsPatch ? { ...options.controlsPatch, edits:memoryEdits(options.controlsPatch.edits) } : undefined;
+    const observedTick = Math.max(0, Number(appScope.state.savedThrough) || 0);
+    const result = await appScope.core.remember(text,{ ...options, people, controlsPatch:patch, observedTick });
+    return { result, added:result.added, patch };
+  });
+}
+
+function quickAddMemory(input = {}) {
+  const category = ({event:'events',thread:'commitmentChanges',fact:'entityFactChanges',keepsake:'entityFactChanges',relationship:'relationshipChanges'})[input.kind];
+  if (!category || typeof category !== 'string') throw new Error('请选择记忆类型');
+  const subject = String(input.subject ?? '').trim(), target = String(input.target ?? '').trim();
+  const people = String(input.people ?? subject).trim();
+  const field = input.kind === 'keepsake' ? '随身物品' : String(input.field ?? '').trim();
+  const title = String(input.title ?? '').trim();
+  if ([subject,target,field,title].some(s => s.length > 160)) throw new Error('名称最多 160 字');
+  if (input.kind === 'fact' && !field) throw new Error('请填写属性名称');
+  return rememberMemory(input.text,people,{category,subject:category==='events'?'':subject,target,field,title,keepsake:input.kind==='keepsake'});
+}
+
 async function deleteRecords(selected,{keepsakes=[]}={}){
-    appScope.assertCurrent();if(appScope.active)throw new Error('请先停止总结');
     const {ids,edits}=prepareRecordDeletion(selected,keepsakes);
-    const op=appScope.begin();
-    try{const view=await appScope.core.readMemoryView();op.check();for(const id of Object.keys(edits))edits[id]={...view.controls?.edits?.[id],...edits[id]};await appScope.core.updateMemoryControls({deletedRecords:Object.fromEntries(ids.map(key=>[key,true])),edits});op.check();}
-    finally{op.finish();}
-    await refresh();appScope.setMessage('选中记忆已移入回收站；指定心迹/台词已移除，共享事件和聊天原文保留');
+    return changeMemory({deletedRecords:Object.fromEntries(ids.map(key=>[key,true])),edits});
   }
 
-async function restoreRecord(id){appScope.assertCurrent();await appScope.core.updateMemoryControls({deletedRecords:{[id]:false}});await refresh();}
+async function restoreRecord(id) {
+  const row = appScope.state.deletedRecords?.find(r=>r.id===id);
+  if (!row) throw new Error('找不到这条记忆');
+  return writeMemory(async check => {
+    const patch = {deletedRecords:{[id]:false}};
+    const saved = await appScope.core.updateMemoryControls(patch,{check,returnView:true});
+    const restored = {};
+    for (const key of MEMORY_CATEGORIES) {
+      const rows = (saved?.memoryView?.records?.[key] ?? []).filter(r => (r.id===id || (key==='awarenessChanges' && r.eventRef===id)) && !(r.sourceRefs??[]).some(ref=>appScope.autoInvalidSources?.has(sourceKey(ref))));
+      if (rows.length) restored[key]=rows;
+    }
+    if (!saved?.memoryView && row.category) restored[row.category]=[row];
+    return { patch, restored };
+  });
+}
 
 async function editRecord(id,text,metadata={}){
     appScope.assertCurrent();if(appScope.active)throw new Error('请先停止总结');
     const record=appScope.state.cards.find(c=>c.id===id);if(!record)throw new Error('记忆不存在');
     if(record.mergedIds?.length)throw new Error('这是合并视图，请先在记录 → 事件合并中撤销合并，再修改对应原记录。');
     const patch=editedMemoryFields(record.category,record,text);
+    if (record.category==='awarenessChanges') Object.assign(patch,{description:text.trim(),recallSummary:null});
     if(record.category==='entityFactChanges'&&!record.customModuleId){
       for(const [name,aliases]of [['entity',['entity','entityId']],['field',['field','key']]])if(Object.hasOwn(metadata,name)){
         if(typeof metadata[name]!=='string'||!metadata[name].trim()||metadata[name].length>160)throw new Error('人物和属性名称需要 1–160 字');
@@ -287,13 +449,18 @@ async function editRecord(id,text,metadata={}){
         Object.assign(patch,{to:value,value,newValue:value});
       }
       // Derived aliases must not survive a manual identity/value rewrite.
-      patch.entities=[];patch.recallSummary=null;
+      patch.entities=[];patch.recallSummary=null;patch.description=text.trim();
     }
     for(const name of ['title','recallSummary'])if(Object.hasOwn(metadata,name)){if(typeof metadata[name]!=='string'||metadata[name].length>(name==='title'?160:2000))throw new Error('标题或召回速览过长');patch[name]=metadata[name].trim()||null;}
     if(Object.hasOwn(metadata,'tags'))patch.tags=normalizeTags(metadata.tags);
-    const existing=await appScope.core.readMemoryView();appScope.assertCurrent();
-    await appScope.core.updateMemoryControls({edits:{[id]:{...existing.controls?.edits?.[id],...patch}}});
-    await refresh();appScope.setMessage('修改已保存，后续召回使用新内容');
+    if (metadata.expected && sha256(record) !== metadata.expected) throw new Error('这条记忆已更新，请重新打开');
+    if (record.category === 'commitmentChanges') {
+      if (metadata.title) patch.threadTitle = metadata.title.trim();
+      if (record.mutable_progress) patch.mutable_progress={...(typeof record.mutable_progress==='object'?record.mutable_progress:{}),delta:text.trim()};
+    }
+    if (record.category === 'relationshipChanges') patch.stage = text.trim();
+    if (record.category === 'events' && record.evolutionSteps?.length) patch.evolutionSteps=[text.trim()];
+    return changeMemory({edits:{[id]:patch}});
   }
 
 async function editPersonProfile(subject,rows){
@@ -310,17 +477,12 @@ async function editPersonProfile(subject,rows){
         if(row.expected!==sha256(record))throw new Error('人物属性已被更新，请重新打开档案后修改');
         if(row.remove){deletedRecords[row.id]=true;continue;}
         if(factKey(record)===row.field.trim()&&stableStringify(factValue(record))===stableStringify(value))continue;
-        edits[row.id]={...editedMemoryFields('entityFactChanges',record,row.text),field:row.field.trim(),key:row.field.trim(),fieldLabel:null,to:value,value,newValue:value,title:null,recallSummary:null,entities:[]};
+        edits[row.id]={...editedMemoryFields('entityFactChanges',record,row.text),description:row.text.trim(),field:row.field.trim(),key:row.field.trim(),fieldLabel:null,to:value,value,newValue:value,title:null,recallSummary:null,entities:[]};
       }else if(!row.remove){if(!row.text.trim())throw new Error('新增属性内容不能为空');added.push({field:row.field.trim(),value});}
     }
-    const op=appScope.begin();
-    try{
-      const controlsPatch={edits,deletedRecords};
-      if(added.length)await appScope.core.remember('用户编辑人物档案',{category:'entityFactChanges',subject,profileFacts:added,controlsPatch});
-      else await appScope.core.updateMemoryControls(controlsPatch);
-      op.check();
-    }finally{op.finish();}
-    await refresh();appScope.setMessage('人物档案已保存；原始来源与删除记录可追溯');
+    const controlsPatch={edits,deletedRecords};
+    if (added.length) return rememberMemory('用户编辑人物档案','',{category:'entityFactChanges',subject,profileFacts:added,controlsPatch});
+    return changeMemory(controlsPatch);
   }
 
 async function saveCharacterKeepsake(input){
@@ -333,10 +495,7 @@ async function saveCharacterKeepsake(input){
       if(record.mergedIds?.length)throw new Error('请先在事件合并中撤销合并，再修改原记录的台词');
       edits[record.id]={...edits[record.id],...editKeepsakePatch({...record,...edits[record.id]},{...input,index:row.index})};
     }
-    const op=appScope.begin();
-    try{const view=await appScope.core.readMemoryView();op.check();for(const id of Object.keys(edits))edits[id]={...view.controls?.edits?.[id],...edits[id]};await appScope.core.updateMemoryControls({edits});op.check();}
-    finally{op.finish();}
-    await refresh();appScope.setMessage(input.remove?'已移除此项，原事件和聊天原文保留':'角色记录已保存，后续注入使用新内容');
+    return changeMemory({edits});
   }
 
 async function hideRecord(id){appScope.assertCurrent();const ids=appScope.state.cards.find(c=>c.id===id)?.mergedIds??[id];appScope.recallBusy++;appScope.recallChanged();try{appScope.state.hidden=await appScope.workspace.update('hidden',list=>[...new Set([...list,...ids])],[]);await refresh();}finally{appScope.recallBusy--;}}
@@ -344,6 +503,7 @@ async function hideRecord(id){appScope.assertCurrent();const ids=appScope.state.
 async function restoreHidden(){appScope.assertCurrent();appScope.state.hidden=await appScope.workspace.write('hidden',[]);await refresh();}
 async function saveFocusArchive(input){
     appScope.assertCurrent();
+    const token=appScope.epoch;
     const item=normalizeFocusArchive(input);
     const list=await appScope.workspace.update(FOCUS_ARCHIVE_STORE_KEY,rows=>{
       const arr=Array.isArray(rows)?rows.map(normalizeFocusArchive):[];
@@ -352,11 +512,11 @@ async function saveFocusArchive(input){
       else arr.unshift(item);
       return arr;
     },[]);
-    appScope.state.focusArchives=list;
-    await refresh();
-    appScope.setMessage(`重点事件已保存：${item.title}`);
+    appScope.assertCurrent(token);
+    publishMemory({focusArchives:list,ids:[item.id]});
     return item;
   }
+
 
 async function editFocusArchive(id,patch={}){
     appScope.assertCurrent();
@@ -367,12 +527,13 @@ async function editFocusArchive(id,patch={}){
 
 async function deleteFocusArchive(id){
     appScope.assertCurrent();
+    const token=appScope.epoch;
     const list=await appScope.workspace.update(FOCUS_ARCHIVE_STORE_KEY,rows=>(Array.isArray(rows)?rows:[]).filter(x=>x.id!==id),[]);
-    appScope.state.focusArchives=list;
-    await refresh();
-    appScope.setMessage('已删除重点事件');
+    appScope.assertCurrent(token);
+    publishMemory({focusArchives:list,ids:[id]});
     return {deleted:id};
   }
+
 
 async function togglePinFocusArchive(id){
     appScope.assertCurrent();
@@ -386,11 +547,10 @@ async function updateThreadStatus(id,state){
     if(!['accepted','in_progress','completed','canceled'].includes(state))throw new Error('无效的伏笔状态');
     const card=appScope.state.cards.find(c=>c.id===id&&c.category==='commitmentChanges');
     if(!card)throw new Error('找不到这条长期伏笔');
-    const existing=await appScope.core.readMemoryView();appScope.assertCurrent();
-    await appScope.core.updateMemoryControls({edits:{[id]:{...existing.controls?.edits?.[id],state,editedAt:new Date().toISOString()}}});
-    await refresh();
-    appScope.setMessage(`伏笔状态已更新为：${({accepted:'进行中',in_progress:'推进中',completed:'已完结',canceled:'已取消'})[state]}`);
+    const delta=card.mutable_progress && typeof card.mutable_progress === 'object' ? {mutable_progress:{...card.mutable_progress,status:state}} : {};
+    return changeMemory({edits:{[id]:{state,...delta}}});
   }
+
 async function toggleStarFloor(input={}){
     appScope.assertCurrent();
     const floorIndex=Number(input?.floorIndex);
@@ -523,5 +683,5 @@ async function saveDirectoryOverride(id,patch={}){
     appScope.setMessage(patch?.reset?'已恢复该条大事记速查默认内容':'大事记速查已更新，后续召回自动生效');
     return merged[key]??null;
   }
-  return Object.freeze({ migrateWorkspace, refresh, syncModulesQuietly, normalizeBatchRanges, readBatches, deleteRecord, deletePerson, deleteRecords, restoreRecord, editRecord, editPersonProfile, saveCharacterKeepsake, hideRecord, restoreHidden, saveFocusArchive, editFocusArchive, deleteFocusArchive, togglePinFocusArchive, updateThreadStatus, toggleStarFloor, markStarFloorsFocused, saveDirectoryOverride });
+  return Object.freeze({ subscribeMemoryPatch, rememberMemory, quickAddMemory, migrateWorkspace, refresh, syncModulesQuietly, normalizeBatchRanges, readBatches, deleteRecord, deletePerson, deleteRecords, restoreRecord, editRecord, editPersonProfile, saveCharacterKeepsake, hideRecord, restoreHidden, saveFocusArchive, editFocusArchive, deleteFocusArchive, togglePinFocusArchive, updateThreadStatus, toggleStarFloor, markStarFloorsFocused, saveDirectoryOverride });
 }

@@ -1,7 +1,6 @@
-import {MAX_PARALLEL_SUMMARY_BATCHES,shouldPauseProviderBatch} from '../provider-scheduler.js';
 import { HostAdapter } from '../host-adapter.js';
 import { sha256, makeId, stableStringify } from '../utils.js';
-import { numberedSummaryBatches, planSummaryRanges, batchRecords, MEMORY_CATEGORIES, batchOperationIds, sameBatchRange, savedBatchOperation, summaryOverwritePlan, canRetryInParallel, canRegenerateInParallel } from '../product-batches.js';
+import { numberedSummaryBatches, planSummaryRanges, batchRecords, MEMORY_CATEGORIES, batchOperationIds, sameBatchRange, savedBatchOperation, summaryOverwritePlan, batchErrorKind, retrySequentialRequest } from '../product-batches.js';
 import { failureText } from '../product-feedback.js';
 import { createWorkspace } from '../product-workspace.js';
 import { summaryCoverage, missingSummaryRanges, retireIncompleteSyncTails } from '../product-auto-summary.js';
@@ -13,8 +12,7 @@ import { sourceFloors, narrativeText, recordTitle } from '../product-narrative.j
 import { resolveStarredFloors } from '../product-starred-floors.js';
 import { extractCleanNarrativeText, buildExistingEventIndex } from '../memo2-summary.js';
 import { renderSummaryStateSnapshot } from '../memo2-yaml.js';
-import { activeSummaryPreset } from '../summary-presets.js';
-import { applySummaryArmor, normalizeSummaryArmor, summaryToolContent } from '../summary-armor.js';
+import { applySummaryArmor, bufferMemo2Response } from '../summary-armor.js';
 import { mvuContext } from '../product-custom-modules.js';
 
 const QUIET_SUMMARY_PHASES = new Set(['preparation', 'plan', 'range', 'response_saved', 'floors', 'commit']);
@@ -32,9 +30,62 @@ export function shouldRecordSummaryDiagnostic(event) {
 
 /** summary orchestration. Dependencies are limited by service-contracts.js. */
 export function createSummaryService(appScope) {
-let parallelPreview=null;
 let manualPreview=null;
-let activeParallel=null;
+let pausedAt = null;
+let releasePause = null;
+let queueGeneration = 0;
+let selectedQueue = false;
+let savingControl = false;
+
+function discardWaiting() {
+  savingControl = true;
+  try { for (const entry of [...batchActions]) entry.op.abort(); }
+  finally { savingControl = false; }
+}
+
+function releaseQueue() {
+  pausedAt = null;
+  releasePause?.();
+  releasePause = null;
+  appScope.state.summaryQueuePaused = false;
+}
+async function batchBoundary(check, generation, signal) {
+  check();
+  if (pausedAt && pausedAt.epoch !== appScope.epoch) releaseQueue();
+  if (pausedAt) {
+    const abort = () => releaseQueue();
+    signal?.addEventListener('abort', abort, {once:true});
+    try { await pausedAt.promise; }
+    finally { signal?.removeEventListener('abort', abort); }
+  }
+  check();
+  if (generation !== queueGeneration) throw Object.assign(new Error('CANCELED'), {code:'CANCELED'});
+}
+async function queueControl(action) {
+  if (action === 'pause') {
+    if (!pausedAt) pausedAt = { epoch: appScope.epoch, promise: new Promise(resolve => { releasePause = resolve; }) };
+    appScope.state.summaryQueuePaused = true;
+  } else {
+    savingControl = true;
+    try {
+      if (action === 'cancel') {
+        queueGeneration++;
+        for (const entry of [...batchActions]) entry.op.abort();
+        const active = appScope.activeSummaryOperation;
+        if (active) {
+          active.abort();
+          await appScope.core.cancelSummary?.();
+        }
+      }
+    } finally {
+      releaseQueue();
+      savingControl = false;
+      wakeBatchActions();
+    }
+  }
+  appScope.notify();
+  return { status: action === 'pause' ? 'paused' : action === 'resume' ? 'running' : 'canceled' };
+}
 const batchActions=[];
 let drainingBatchActions=false;
 async function prepareSummaryChat({preview=false}={}){
@@ -52,23 +103,20 @@ async function prepareSummaryChat({preview=false}={}){
   }
 
 async function previewSummary(options={}){
-    if(options.parallelConcurrency!==undefined)return previewParallel(options);
     await prepareSummaryChat({preview:true});
     const check=appScope.continuationCheck(),lastIndex=await appScope.core.historyTail();check();
     const list=await appScope.workspace.read('summary-batches',[],{check});check();
     const size=options.batchSize??appScope.core.settings.summaryBatchSize;
+    if(options.startIndex!=null&&options.endIndex==null)options={...options,endIndex:lastIndex};
     const ranges=planSummaryRanges({...options,count:options.count??appScope.core.settings.messageCount,lastIndex,batchSize:size});
     const plan=summaryOverwritePlan(ranges,list,size,lastIndex);
     const previewHash=appScope.overwriteHash(plan);
-    manualPreview={previewHash,requested:plan.requested,plannedBatches:plan.plannedBatches,selection:parallelSelection(options),settings:batchActionSettings(),check};
+    manualPreview={previewHash,requested:plan.requested,plannedBatches:plan.plannedBatches,selection:summarySelection(options),settings:batchActionSettings(),check};
     return {...plan,previewHash,waiting:Boolean(appScope.active||batchActions.length)};
   }
 
-const parallelSelection=options=>[options.count,options.startIndex,options.endIndex,options.batchSize,options.focus??'',options.parallelConcurrency,options.retryBatchIds,options.regenerateBatchIds];
-const overlaps=(a,b)=>a.startIndex<=b.endIndex&&a.endIndex>=b.startIndex;
-const unfinished=b=>['queued','running','failed','interrupted'].includes(b.status);
-const batchFingerprint=rows=>rows.map(b=>[b.id,b.startIndex,b.endIndex,b.status,b.operationId,b.savedOperationId,b.partialSummary?.savedFloors,b.focus,b.parallelSourceRevision,b.parallelRecipe,b.replacement?.id,b.parallelRegeneration]);
-const parallelFootprint=(rows,requested,selected)=>rows.filter(b=>selected?selected.some(row=>overlaps(b,row)):overlaps(b,requested));
+const summarySelection=options=>[options.count,options.startIndex,options.endIndex,options.batchSize,options.focus??''];
+const batchFingerprint=rows=>rows.map(b=>[b.id,b.startIndex,b.endIndex,b.status,b.operationId,b.savedOperationId,b.partialSummary?.savedFloors,b.focus,b.replacement?.id]);
 
 function batchActionSettings(){
     const settings=appScope.core.settings;
@@ -78,7 +126,7 @@ function batchActionSettings(){
 
 function showBatchQueue(){
     appScope.state.queuedBatchActions=batchActions.flatMap(item=>(item.ids??[]).map(id=>({id,action:item.batchAction??item.action})));
-    appScope.state.queuedSummaryPlans=batchActions.filter(item=>item.action==='summary').map(({requested,plannedBatches,parallel})=>({requested,plannedBatches,parallel}));
+    appScope.state.queuedSummaryPlans=batchActions.filter(item=>item.action==='summary').map(({requested,plannedBatches})=>({requested,plannedBatches}));
   }
 
 function finishBatchAction(entry){
@@ -106,45 +154,43 @@ function queueBatchAction(ids,action,options={}){
     const rows=[...new Set(ids)].map(id=>appScope.state.batches.find(b=>b.id===id));
     if(!rows.length||rows.some(b=>!b||b.status==='deleted'||b.replacedBy||!Number.isInteger(b.startIndex)||!Number.isInteger(b.endIndex)))
       throw new Error('请选择可处理的批次');
-    if(rows.some(b=>b.status==='running'||b.id===appScope.activeSummaryBatchId||appScope.activeSummaryOperation?.parallelBatchIds?.has(b.id)))
+    if(rows.some(b=>b.status==='running'||b.id===appScope.activeSummaryBatchId))
       return {status:'running',requests:0,level:'info'};
     if(rows.some(b=>batchActions.some(entry=>entry.ids?.includes(b.id))))return {status:'queued',requests:0,level:'info'};
     return addBatchAction({ids:rows.map(b=>b.id),action,options:{...options},fingerprint:stableStringify(batchFingerprint(rows))},
       `${action==='regenerate'?'重新生成':'重试'} ${rows.length} 批已排队，当前任务结束后处理。`);
   }
 
-function queueManualSummary(options,suppliedPlan=null){
-    const parallel=options.parallelConcurrency!==undefined,preview=suppliedPlan??(parallel?parallelPreview:manualPreview);
+function queueManualSummary(options){
+    const preview=manualPreview;
     if(!preview||!options.previewHash||options.previewHash!==preview.previewHash||
-      stableStringify(preview.selection)!==stableStringify(parallelSelection(options))||!parallel&&preview.settings!==batchActionSettings())
+      stableStringify(preview.selection)!==stableStringify(summarySelection(options))||preview.settings!==batchActionSettings())
       throw new Error('请重新预览待排队的总结范围');
     preview.check();
-    const {requested}=preview,plannedBatches=parallel?preview.planned.length:preview.plannedBatches;
+    const {requested,plannedBatches}=preview;
     if(!plannedBatches)return {status:'complete',batches:0,requests:0};
-    const ids=preview.selectedRows?preview.planned.map(row=>row.id):null;
-    const submission=sha256([requested,options.focus??'',options.batchSize,options.parallelConcurrency,ids]);
+    const submission=sha256([requested,options.focus??'',options.batchSize]);
     if(appScope.activeSummaryOperation?.submission===submission||batchActions.some(entry=>entry.submission===submission)){
       appScope.summaryFeedback('info','相同范围的总结已在处理队列中。','manual');
       return {status:'queued',requests:0,level:'info'};
     }
-    if(!suppliedPlan){if(parallel)parallelPreview=null;else manualPreview=null;}
-    const frozen=parallel?{...options}:{...options,...requested};
-    return addBatchAction({action:'summary',ids,batchAction:ids?(preview.regenerate?'regenerate':'retry'):null,
-      options:frozen,plan:parallel?preview:null,parallel,requested,plannedBatches,submission},
+    manualPreview=null;
+    return addBatchAction({action:'summary',options:{...options,...requested},requested,plannedBatches,submission},
       `已排队 ${requested.startIndex}–${requested.endIndex} 楼，共 ${plannedBatches} 批。当前任务结束后处理。`);
   }
 
 function wakeBatchActions(){
-    if(drainingBatchActions||!batchActions.length||appScope.active||appScope.opening)return;
+    if(pausedAt&&pausedAt.epoch!==appScope.epoch)releaseQueue();
+    if(savingControl||pausedAt||selectedQueue||drainingBatchActions||!batchActions.length||appScope.active||appScope.opening)return;
     drainingBatchActions=true;
     void (async()=>{
-      while(batchActions.length&&!appScope.active&&!appScope.opening){
+      while(!pausedAt&&batchActions.length&&!appScope.active&&!appScope.opening){
         const entry=batchActions[0];
         try{
           entry.op.check();
           if(entry.action==='summary'){
             if(batchActionSettings()!==entry.settings)throw new Error('总结设置已变化，请重新预览');
-            await executeSummary(entry.options,entry.plan);
+            await executeSummary(entry.options);
             finishBatchAction(entry);
             continue;
           }
@@ -153,267 +199,19 @@ function wakeBatchActions(){
           const rows=entry.ids.map(id=>appScope.state.batches.find(b=>b.id===id));
           if(rows.some(b=>!b)||stableStringify(batchFingerprint(rows))!==entry.fingerprint||batchActionSettings()!==entry.settings)
             throw new Error('排队批次或总结设置已变化，请重新选择');
-          if(entry.ids.length===1&&!entry.options.parallelOnly){
-            const action=entry.action==='regenerate'?regenerateBatch:retryBatch;
-            await action(entry.ids[0],{check:entry.op.check,dispatchQueued:true});
-          }else await manageBatchesTask(entry.ids,entry.action,{...entry.options,dispatchQueued:true},entry.op.check);
+          await manageBatchesTask(entry.ids,entry.action,{...entry.options,dispatchQueued:true},entry.op.check);
         }catch(error){
           if(!entry.op.signal.aborted&&error.code!=='CHAT_CHANGED'){
             appScope.summaryFeedback('warning',`排队操作未完成：${failureText(error)}`,'manual');
+          }
+          if(batchErrorKind(error)==='stop') {
+            for (const pending of [...batchActions]) finishBatchAction(pending);
+            break;
           }
         }
         finishBatchAction(entry);
       }
     })().finally(()=>{drainingBatchActions=false;wakeBatchActions();});
-  }
-
-function parallelRuntimes(check,{previewOnly=false}={}){
-    const runtimes=new Map();
-    return {
-      get(focus){
-        if(!runtimes.has(focus))runtimes.set(focus,appScope.core.prepareParallelSummary({focus,check,previewOnly}));
-        return runtimes.get(focus);
-      },
-      signatures:()=>[...runtimes].map(([focus,runtime])=>[focus,runtime.signature]),
-    };
-  }
-
-async function buildParallelPlan(options){
-    await prepareSummaryChat({preview:true});
-    const check=appScope.continuationCheck();
-    const concurrency=options.parallelConcurrency;
-    if(!Number.isInteger(concurrency)||concurrency<1||concurrency>MAX_PARALLEL_SUMMARY_BATCHES)throw new Error(`并行批数应为 1–${MAX_PARALLEL_SUMMARY_BATCHES} 的整数`);
-    const batchSize=options.batchSize??appScope.core.settings.summaryBatchSize;
-    const lastIndex=await appScope.core.historyTail();check();
-    if(!appScope.active)await appScope.refresh({check});check();
-    const allRows=appScope.active?await appScope.workspace.read('summary-batches',[],{check}):appScope.state.batches;
-    check();
-    let selectedRows=null;
-    const regenerate=options.regenerateBatchIds!==undefined;
-    const ids=regenerate?options.regenerateBatchIds:options.retryBatchIds;
-    if(ids!==undefined){
-      if(!Array.isArray(ids)||!ids.length)throw new Error('请选择要处理的批次');
-      selectedRows=[...new Set(ids)].map(id=>allRows.find(b=>b.id===id));
-      if(selectedRows.some(b=>regenerate?!canRegenerateInParallel(b):!b||b.status!=='saved'&&!canRetryInParallel(b)))
-        throw new Error('请分开选择并行批次和顺序批次');
-      if(!regenerate)selectedRows=selectedRows.filter(canRetryInParallel);
-      if(!selectedRows.length)return {view:{concurrency,plannedBatches:0,maxRequests:0,ranges:[]}};
-      selectedRows.sort((a,b)=>a.startIndex-b.startIndex);
-    }
-    const selected=selectedRows??planSummaryRanges({...options,count:options.count??appScope.core.settings.messageCount,lastIndex,batchSize});
-    const requested={startIndex:selected[0].startIndex,endIndex:selected.reduce((end,row)=>Math.max(end,row.endIndex),0)};
-    const rows=parallelFootprint(allRows,requested,selectedRows);
-    const coverage=summaryCoverage(rows,{startFloor:requested.startIndex,lastIndex:requested.endIndex,keepRecent:0,batchSize});
-    const retryTargets=selectedRows;
-    const pending=rows.filter(b=>unfinished(b)&&coverage.missingRanges.some(r=>overlaps(b,r))&&(!retryTargets||retryTargets.some(r=>overlaps(b,r))));
-    if(pending.some(b=>!b.parallelBatch&&(b.operationId||b.replacement)))throw new Error('选区有原先未完成的总结。请在批次列表重试或撤下原批次，再并行补缺口。');
-    const prior=retryTargets??pending.filter(b=>b.parallelBatch);
-    if(prior.some(b=>(regenerate||b.parallelRegeneration)&&savedBatchOperation(b)
-      ?rows.some(other=>other.id!==b.id&&savedBatchOperation(other)&&overlaps(b,other))
-      :!coverage.missingRanges.some(r=>b.startIndex>=r.startIndex&&b.endIndex<=r.endIndex)))
-      throw new Error('选区切到了未完成的并行批次。请选完整批次，或从批次列表单独重试。');
-    const gaps=retryTargets?retryTargets.map(row=>({startIndex:row.startIndex,endIndex:row.endIndex,prior:row})):coverage.missingRanges.flatMap(gap=>{
-      const within=prior.filter(b=>overlaps(gap,b)).sort((a,b)=>a.startIndex-b.startIndex);
-      const parts=[];let cursor=gap.startIndex;
-      for(const row of within){
-        if(row.startIndex<cursor)throw new Error('已有重叠的并行批次，请从批次列表处理');
-        if(cursor<row.startIndex)parts.push({startIndex:cursor,endIndex:row.startIndex-1});
-        parts.push({startIndex:row.startIndex,endIndex:row.endIndex,prior:row});
-        cursor=row.endIndex+1;
-      }
-      if(cursor<=gap.endIndex)parts.push({startIndex:cursor,endIndex:gap.endIndex});
-      return parts;
-    });
-    if(retryTargets?.some((row,i)=>i>0&&overlaps(row,retryTargets[i-1])))throw new Error('所选批次有重叠，请先处理其中一批');
-    const runtimes=parallelRuntimes(check,{previewOnly:true});
-    const planned=[];
-    async function admit(range){
-      check();
-      const prior=range.prior;
-      const focus=(retryTargets?prior.focus:options.focus)??'';
-      const runtime=runtimes.get(focus);
-      let operationId=regenerate?makeId('product-summary'):prior?.operationId??makeId('product-summary');
-      let sourceRevision;
-      try{sourceRevision=await runtime.inspect({...range,operationId});}
-      catch(error){
-        if(error.code!=='INPUT_BUDGET_EXCEEDED'||prior||range.startIndex===range.endIndex)throw error;
-        const middle=Math.floor((range.startIndex+range.endIndex)/2);
-        await admit({startIndex:range.startIndex,endIndex:middle});
-        await admit({startIndex:middle+1,endIndex:range.endIndex});
-        return;
-      }
-      if(prior&&(prior.parallelRecipe!==runtime.recipe||prior.parallelSourceRevision!==sourceRevision))operationId=makeId('product-summary');
-      const oldOperation=regenerate?savedBatchOperation(prior):prior?.parallelRegeneration;
-      const attempts=prior?batchOperationIds(prior).filter(id=>id!==operationId&&id!==oldOperation):[];
-      planned.push({id:prior?.id??makeId('summary-batch'),operationId,startIndex:range.startIndex,endIndex:range.endIndex,
-        ...(oldOperation?{savedOperationId:oldOperation,previousOperation:oldOperation,parallelRegeneration:oldOperation}:{}),
-        ...(attempts.length?{attempts}:{}),
-        parallelBatch:true,parallelRecipe:runtime.recipe,parallelSourceRevision:sourceRevision,focus,trigger:'manual',
-        status:'queued',freshStart:true,createdAt:prior?.createdAt??Date.now(),error:null});
-    }
-    for(const gap of gaps)for(const range of gap.prior?[gap]:planSummaryRanges({...gap,lastIndex,batchSize}))await admit(range);
-    check();
-    const selection=parallelSelection(options),fingerprint=batchFingerprint(rows),signature=runtimes.signatures();
-    const previewHash=sha256([appScope.workspace.scope,requested,selection,fingerprint,planned,signature]);
-    const plan={previewHash,requested,selection,fingerprint,signature,planned,concurrency,selectedRows:Boolean(selectedRows),
-      retry:Boolean(retryTargets)&&!regenerate,regenerate,check};
-    const joinsParallel=Boolean(selectedRows&&activeParallel?.canJoin(planned));
-    return {plan,view:{previewHash,requested,concurrency:joinsParallel?activeParallel.concurrency:concurrency,plannedBatches:planned.length,maxRequests:planned.length,
-      ranges:planned.map(({startIndex,endIndex})=>({startIndex,endIndex})),coveredFloors:coverage.coveredFloors,
-      joinsParallel,waiting:Boolean(appScope.active||batchActions.length)&&!joinsParallel}};
-  }
-
-async function previewParallel(options){
-    const {plan,view}=await buildParallelPlan(options);
-    parallelPreview=plan;
-    return view;
-  }
-
-function assertParallelPlan(plan,options){
-    if(!plan||plan.previewHash!==options.previewHash||stableStringify(plan.selection)!==stableStringify(parallelSelection(options)))
-      throw new Error('请重新预览并行批次');
-    plan.check();
-  }
-
-async function runParallel(options,diagnosticRun,queuedPlan=null){
-    await prepareSummaryChat();
-    const plan=queuedPlan??parallelPreview;
-    if(!queuedPlan)parallelPreview=null;
-    assertParallelPlan(plan,options);
-    if(!plan.planned.length)return {status:'complete',batches:0,requests:0};
-    const op=appScope.begin(),concurrency=plan.concurrency,group=makeId('summary-parallel');
-    op.submission=sha256([plan.requested,options.focus??'',options.batchSize,options.parallelConcurrency,plan.selectedRows?plan.planned.map(row=>row.id):null]);
-    op.parallelBatchIds=new Set();
-    op.monitor={trigger:'manual',phase:'preparing',completedBatches:0,totalBatches:0,requestNumber:0,...plan.requested};
-    appScope.activeSummaryOperation=op;
-    const jobs=[],reservations=new Set(),workers=new Set(),admissions=new Set();
-    let saved=0,requests=0,cursor=0,failed=0,pauseError=null,saveTail=Promise.resolve(),accepting=true;
-    const check=()=>op.check();
-    const saveRow=async row=>{
-      await op.workspace.update('summary-batches',rows=>rows.map(b=>b.id===row.id&&b.operationId===row.operationId?row:b),[],{check});
-      appScope.state.batches=appScope.state.batches.map(b=>b.id===row.id?{...b,...row}:b);
-      appScope.notify();
-    };
-    async function register(batchPlan){
-      batchPlan.check();check();
-      const runtimes=parallelRuntimes(check);
-      for(const row of batchPlan.planned)runtimes.get(row.focus);
-      if(stableStringify(runtimes.signatures())!==stableStringify(batchPlan.signature))throw new Error('总结设置已变化，请重新预览');
-      const selected=batchPlan.selectedRows?batchPlan.planned:null;
-      const recorded=await op.workspace.update('summary-batches',rows=>{
-        const footprint=parallelFootprint(rows,batchPlan.requested,selected);
-        if(stableStringify(batchFingerprint(footprint))!==stableStringify(batchPlan.fingerprint))
-          throw new Error('已保存范围或批次已变化，请重新预览');
-        const max=Math.max(0,...rows.map(b=>b.number??0));
-        const next=batchPlan.planned.map((row,i)=>({...row,number:rows.find(b=>b.id===row.id)?.number??max+i+1}));
-        const ids=new Set(next.map(b=>b.id));
-        return [...rows.filter(b=>!ids.has(b.id)),...next];
-      },[],{check});
-      check();
-      const rows=batchPlan.planned.map(row=>recorded.find(b=>b.id===row.id));
-      appScope.state.batches=[...appScope.state.batches.filter(b=>!rows.some(row=>row.id===b.id)),...rows];
-      for(const row of rows){
-        op.parallelBatchIds.add(row.id);
-        jobs.push({row,runtime:runtimes.get(row.focus),independent:batchPlan.retry||batchPlan.regenerate});
-      }
-      appScope.summaryMonitor(op,{phase:'running',totalBatches:jobs.length});
-    }
-    const canJoin=rows=>accepting&&!pauseError&&!op.signal.aborted&&rows.every(row=>
-      !jobs.some(job=>op.parallelBatchIds.has(job.row.id)&&overlaps(job.row,row))&&
-      ![...reservations].some(other=>overlaps(row,other)));
-    const pool={
-      concurrency,canJoin,
-      holds:id=>op.parallelBatchIds.has(id)||[...reservations].some(row=>row.id===id),
-      async join(batchPlan){
-        if(!canJoin(batchPlan.planned))return false;
-        for(const row of batchPlan.planned)reservations.add(row);
-        const pending=register(batchPlan);
-        admissions.add(pending);
-        try{
-          await pending;
-          appScope.summaryFeedback('running',`已加入并行${batchPlan.regenerate?'重生':'重试'} ${batchPlan.planned.length} 批 · 同时最多 ${concurrency} 批`,'manual');
-          pump();
-          return true;
-        }finally{
-          admissions.delete(pending);
-          for(const row of batchPlan.planned)reservations.delete(row);
-        }
-      },
-    };
-    const title=plan.regenerate?'并行重新生成':plan.retry?'并行重试':'并行补总结';
-    async function worker(){
-      while(!pauseError&&!op.signal.aborted&&cursor<jobs.length){
-        const job=jobs[cursor++],row={...job.row,status:'running',freshStart:false},runtime=job.runtime;
-        let generating=false;
-        try{
-          await saveRow(row);check();
-          if(pauseError){await saveRow({...row,status:'queued',freshStart:true});return;}
-          generating=true;
-          let rowModelMs=null;
-          const result=await runtime.generate(row,{signal:op.signal,parallelGroup:group,parallelLimit:concurrency,onDiagnostic:event=>{
-            if(event.phase==='request'&&event.level==='info')requests++;
-            if(event.phase==='wait_complete'&&Number.isSafeInteger(event.details?.modelMs))rowModelMs=event.details.modelMs;
-            if(!shouldRecordSummaryDiagnostic(event))return;
-            const mergedModelMs=['response','repair_response'].includes(event.phase)&&rowModelMs!==null?{modelMs:rowModelMs}:{};
-            if(['response','repair_response'].includes(event.phase))rowModelMs=null;
-            appScope.runtimeLog.record({run:diagnosticRun,task:'summary',...event,details:{...mergedModelMs,...event.details,batchNumber:row.number}});
-          }});
-          generating=false;
-          const save=saveTail.then(async()=>{
-            check();
-            await runtime.save(row,result);check();
-            saved++;
-            await saveRow({...row,status:'saved',savedOperationId:row.operationId,parallelRegeneration:null,requests:result.requests});
-            appScope.summaryMonitor(op,{phase:'saving',completedBatches:saved,requestNumber:requests});
-            await appScope.refresh({check,summaryCommit:true});
-            appScope.summaryFeedback('running',`并行总结 · 已保存 ${saved}/${jobs.length} 批`,'manual');
-          });
-          saveTail=save.catch(()=>{});
-          await save;
-        }catch(error){
-          failed++;
-          if(!job.independent||!generating||shouldPauseProviderBatch(error)||
-            ['PERSISTENCE_ERROR','CHAT_CHANGED','CANCELED'].includes(error.code)||
-            ['invalid_api_key','insufficient_quota','outbound_host_denied'].includes(error.details?.upstreamCode))pauseError??=error;
-          if(!op.signal.aborted)await saveRow({...row,status:'failed',error:failureText(error)}).catch(()=>{});
-        }finally{op.parallelBatchIds.delete(row.id);}
-      }
-    }
-    function pump(){
-      while(!pauseError&&!op.signal.aborted&&cursor<jobs.length&&workers.size<concurrency){
-        const running=worker();
-        workers.add(running);
-        void running.then(()=>workers.delete(running),()=>workers.delete(running));
-      }
-    }
-    try{
-      await appScope.refresh({check});check();
-      await register(plan);
-      activeParallel=pool;
-      appScope.summaryFeedback('running',`${title} · 共 ${jobs.length} 批 · 同时最多 ${concurrency} 批`,'manual');
-      pump();
-      while(workers.size||admissions.size){
-        await Promise.race([...workers,...admissions].map(pending=>pending.catch(()=>{})));
-        pump();
-      }
-      accepting=false;check();
-      await appScope.refresh({check,summaryCommit:true});
-      if(pauseError){
-        appScope.summaryFeedback('warning',`${title}已暂停，保存 ${saved}/${jobs.length} 批。未完成批次可继续。${failureText(pauseError)}`,'manual');
-        return {status:'paused',batches:saved,requests,failed,level:'warning'};
-      }
-      if(failed){
-        appScope.summaryFeedback('warning',`${title}已保存 ${saved} 批，${failed} 批失败，可在批次列表继续处理。`,'manual');
-        return {status:'partial',batches:saved,requests,failed,level:'warning'};
-      }
-      appScope.summaryFeedback('success',`${title}已保存 ${saved} 批。`,'manual');
-      return {status:'saved',batches:saved,requests};
-    }finally{
-      accepting=false;
-      if(activeParallel===pool)activeParallel=null;
-      if(appScope.activeSummaryOperation===op)appScope.activeSummaryOperation=null;
-      op.finish();
-    }
   }
 
 async function publishSummaryReplacement(replacement,op){
@@ -449,32 +247,20 @@ async function publishSummaryReplacement(replacement,op){
     return true;
   }
 
-function executeSummary(options,queuedPlan=null){
-    return appScope.logged('summary',run=>options.parallelConcurrency!==undefined
-      ?runParallel(options,run,queuedPlan):summarizeTask({...options,diagnosticRun:run}),{trigger:options.trigger??'manual'});
-  }
-
-async function submitParallelSelection(options,plan,{dispatchQueued=false}={}){
-    assertParallelPlan(plan,options);
-    if(plan.planned.some(row=>activeParallel?.holds(row.id)))return {status:'running',requests:0,level:'info'};
-    if(!dispatchQueued&&plan.planned.some(row=>batchActions.some(entry=>entry.ids?.includes(row.id))))return {status:'queued',requests:0,level:'info'};
-    if(activeParallel&&await activeParallel.join(plan))return {status:'joined',requests:0};
-    if(!dispatchQueued&&(appScope.active||batchActions.length))return queueManualSummary(options,plan);
-    return executeSummary(options,plan);
+function executeSummary(options){
+    return appScope.logged('summary',run=>summarizeTask({...options,diagnosticRun:run}),{trigger:options.trigger??'manual'});
   }
 
 async function summarize(options={}){
-    if(options.regenerateBatchIds||options.retryBatchIds){
-      const plan=parallelPreview;parallelPreview=null;
-      return submitParallelSelection(options,plan);
-    }
+    if(options.retryBatchIds||options.regenerateBatchIds)return manageBatches(options.retryBatchIds??options.regenerateBatchIds,options.retryBatchIds?'retry':'regenerate');
     const newManual=(options.trigger??'manual')==='manual'&&!options.replaceBatchId&&!options.missingOnly&&!options.retryBatchIds;
-    if(newManual&&(appScope.active||batchActions.length))return queueManualSummary(options);
+    if(newManual&&(pausedAt||selectedQueue||appScope.active||batchActions.length))return queueManualSummary(options);
     if(newManual&&options.previewHash&&options.previewHash===manualPreview?.previewHash)manualPreview.check();
     return executeSummary(options);
   }
 
-async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigger='manual',replaceBatchId=null,resume=false,rebuildCandidate=false,missingOnly=false,fullBatchesOnly=false,previewHash=null,diagnosticRun,allowInvalidToolRetry=false}={}){
+async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigger='manual',replaceBatchId=null,resume=false,rebuildCandidate=false,missingOnly=false,fullBatchesOnly=false,previewHash=null,diagnosticRun}={}){
+    const generation = queueGeneration;
     const taskStarted=Date.now();let firstRequestAt=null,modelMs=0,publishMs=0;
     if(trigger==='manual'&&!replaceBatchId){
       const version=appScope.cancelVersion;
@@ -504,7 +290,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
       }
       const missing=missingOnly?missingSummaryRanges(coverage,batchSize,{fullBatchesOnly}):null;
       let ranges=missingOnly?missing.map(r=>({...r,startIndex:Math.max(r.startIndex,startIndex??r.startIndex),endIndex:Math.min(r.endIndex,endIndex??r.endIndex)})).filter(r=>r.startIndex<=r.endIndex):planSummaryRanges({count:count??appScope.core.settings.messageCount,startIndex,endIndex,lastIndex,batchSize});
-      if(ranges.length)op.submission=sha256([{startIndex:ranges[0].startIndex,endIndex:ranges.at(-1).endIndex},focus,batchSize,undefined]);
+      if(ranges.length)op.submission=sha256([{startIndex:ranges[0].startIndex,endIndex:ranges.at(-1).endIndex},focus,batchSize]);
       if(!ranges.length){appScope.summaryFeedback('success','当前可处理楼层没有缺口；没有调用总结模型。',trigger);return {status:'complete',batches:0};}
       let groupId=makeId('summary-group');
       const list=await appScope.workspace.read('summary-batches',[]);
@@ -543,6 +329,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
       }
       if(planned.length>1)appScope.runtimeLog.record({run:diagnosticRun,task:'summary',phase:'queue_plan',details:{trigger,startIndex:plan.startIndex,endIndex:plan.endIndex,batchSize:plan.batchSize,plannedBatches:planned.length}});
       for(let i=0;i<planned.length;i++){
+        await batchBoundary(op.check,generation,op.signal);
         remainingPlanned=planned.length-i-1;
         op.check();const item=planned[i],continuing=resume&&!item.freshStart&&Boolean(item.operationId),operationId=continuing?item.operationId:makeId('product-summary');
         const oldOperation=item.status==='deleted'?null:savedBatchOperation(item);
@@ -560,7 +347,9 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
         currentBatch={...currentBatch,freshStart:false};
         await appScope.workspace.update('summary-batches',rows=>rows.map(b=>b.id===item.id?currentBatch:b),[]);op.check();
         let lastRequestModelMs=null;
-        const result=await appScope.core.startSummary({focus,confirmedFocus:true,trigger,operationId,resume:continuing,excludeOperations:[...currentBatch.attempts,...(currentBatch.excludeOperations??[])],requireFloorSummaries:true,allowInvalidToolRetry,onDiagnostic:event=>{
+        const result=await retrySequentialRequest(async attempt=>{
+          await batchBoundary(op.check,generation,op.signal);
+        const outcome=await appScope.core.startSummary({focus,confirmedFocus:true,trigger,operationId,resume:continuing||attempt>0,excludeOperations:[...currentBatch.attempts,...(currentBatch.excludeOperations??[])],requireFloorSummaries:true,onDiagnostic:event=>{
           // A settings edit during the request applies to future work. It must
           // not append another paid review/merge after a two-pass generation.
           usedVerification ||= event.details.purpose==='summary_verification';
@@ -593,7 +382,14 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
           if(event.phase==='recovery_compact')appScope.summaryFeedback('running',`接口响应异常，正在压缩无关历史后重试 · #${item.startIndex}–${item.endIndex}`,trigger);
           if(event.phase==='retry_wait')appScope.summaryFeedback('running',`接口暂时异常，${Math.max(1,Math.ceil(event.details.retryDelayMs/1000))} 秒后重试当前片段；已保存内容不重做`,trigger);
         }});
-        op.check();if(result.status!=='saved')throw Object.assign(new Error((appScope.core.readViewState?.()??appScope.core.state).errorMessage??'总结未保存'),{code:result.failure?.code??result.errorCode??'SUMMARY_RESPONSE_ERROR',details:result.errorDetails});
+          op.check();
+          if(outcome.status!=='saved')throw Object.assign(new Error((appScope.core.readViewState?.()??appScope.core.state)?.errorMessage??'SUMMARY_FAILED'),{
+            code:outcome.errorCode??outcome.failure?.code??'SUMMARY_RESPONSE_ERROR',details:{...outcome.failure,...outcome.errorDetails}});
+          return outcome;
+        },{ signal:op.signal,check:op.check,onRetry:details=>{
+          appScope.runtimeLog.record({run:diagnosticRun,task:'summary',phase:'retry_wait',level:'warning',details});
+          appScope.summaryFeedback('running',`第 ${i+1} 批正在重试（${details.attempt}/2）`,trigger);
+        }});
         if(result.partialSummary&&(currentBatch.replacement||oldOperation&&oldOperation!==operationId))throw Object.assign(new Error('覆盖候选只有部分有效内容，尚未替换旧正式记忆；可从失败缓存查看。'),{code:'COVERAGE_INCOMPLETE'});
         const publishingAt=Date.now();let publishedView=null;
         if(currentBatch.replacement){
@@ -632,6 +428,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
       if(op.token===appScope.epoch)appScope.summaryFeedback(bookkeepingWarning||deferredRecords||skippedRecords||skippedLinks?'warning':'success',`总结成功并已保存：#${ranges[0].startIndex}–${ranges.at(-1).endIndex}，共 ${saved} 批。${skippedRecords?`已跳过 ${skippedRecords} 条无效明细，未写入正式记忆；详情见运行日志。`:''}${skippedLinks?`已忽略 ${skippedLinks} 处无效事件关联，摘要正文已保留。`:''}${deferredRecords?`${deferredRecords} 条记忆待核对，暂不注入；可在记忆 → 内容校对中单独修正。`:''}${bookkeepingWarning?'批次进度资料待恢复，记忆正文已确认保存，无需重新生成。':''}`,trigger);
       return {status:'saved',batches:saved,level:bookkeepingWarning||deferredRecords||skippedRecords||skippedLinks?'warning':'success',timings:{prepareMs:(firstRequestAt??Date.now())-taskStarted,modelMs,publishMs}};
     }catch(error){
+      if(batchErrorKind(error)==='stop')discardWaiting();
       // Report the API failure before potentially slow native bookkeeping.
       // The final log also carries the durable logical-batch count, not just
       // a model/validation success or a commit-start marker.
@@ -655,32 +452,19 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
     }finally{if(appScope.activeSummaryOperation===op){appScope.activeSummaryOperation=null;appScope.activeSummaryBatchId=null;}op.finish();}
   }
 
-async function regenerateBatch(id,{trigger='manual',check:parentCheck,dispatchQueued=false,parallelConcurrency=2}={}){
+async function regenerateBatch(id,{trigger='manual',check:parentCheck,dispatchQueued=false}={}){
     const check=appScope.continuationCheck(parentCheck);check();const rows=await appScope.workspace.read('summary-batches',[]);check();const row=rows.find(b=>b.id===id);
     if(!row)throw new Error('批次不存在');
     if(row.replacedBy||row.status==='deleted'&&rows.some(b=>b.id!==row.id&&b.status==='saved'&&b.startIndex<=row.endIndex&&b.endIndex>=row.startIndex))throw new Error('旧批次已被范围覆盖，请从手动总结选择需要重新覆盖的范围');
     if(!Number.isInteger(row.startIndex)||!Number.isInteger(row.endIndex))throw new Error('旧版未保存楼层范围，请在手动总结中指定范围重新整理');
-    if(trigger==='manual'&&canRegenerateInParallel(row)&&!appScope.core.settings.summaryStaged&&!appScope.core.settings.summaryReviewEnabled){
-      if(appScope.activeSummaryOperation?.parallelBatchIds?.has(id)||batchActions.some(entry=>entry.ids?.includes(id)&&!dispatchQueued))
-        return {status:'running',requests:0,level:'info'};
-      const options={regenerateBatchIds:[id],parallelConcurrency};
-      const {plan,view}=await buildParallelPlan(options);check();
-      return submitParallelSelection({...options,previewHash:view.previewHash},plan,{dispatchQueued});
-    }
-    if(!dispatchQueued&&trigger==='manual'&&(appScope.active||batchActions.length))return queueBatchAction([id],'regenerate');
+    if(!dispatchQueued&&trigger==='manual')return manageBatches([id],'regenerate');
     check();
     return summarize({startIndex:row.startIndex,endIndex:row.endIndex,batchSize:row.endIndex-row.startIndex+1,focus:row.focus,replaceBatchId:id,trigger,rebuildCandidate:Boolean(row.replacement&&row.status!=='saved'&&row.status!=='deleted')});
   }
 
-async function retryBatch(id,{check:parentCheck,explicit=true,dispatchQueued=false,parallelConcurrency=2}={}){
+async function retryBatch(id,{check:parentCheck,explicit=true,dispatchQueued=false}={}){
     const check=appScope.continuationCheck(parentCheck);check();
-    if(explicit&&activeParallel&&canRetryInParallel(appScope.state.batches.find(row=>row.id===id))){
-      const options={retryBatchIds:[id],parallelConcurrency};
-      const {plan,view}=await buildParallelPlan(options);check();
-      if(!plan)return {status:'saved',requests:0};
-      return submitParallelSelection({...options,previewHash:view.previewHash},plan,{dispatchQueued});
-    }
-    if(!dispatchQueued&&explicit&&(appScope.active||batchActions.length))return queueBatchAction([id],'retry');
+    if(explicit&&!dispatchQueued)return manageBatches([id],'retry');
     // A stale retry button can be clicked again before the busy UI paints.
     // Keep the current operation (and its progress) intact; never start a twin.
     // The skip stays silent to the caller but tells the user why nothing ran.
@@ -690,12 +474,6 @@ async function retryBatch(id,{check:parentCheck,explicit=true,dispatchQueued=fal
     if(!row)throw new Error('批次不存在');
     if(row.status==='saved'){appScope.summaryFeedback('info','该批总结已保存，无需重复总结；索引未完成时可单独补建。','manual');return {status:'saved',requests:0};}
     if(!['failed','interrupted','queued'].includes(row.status))throw new Error('此批次当前不能续跑');
-    if(canRetryInParallel(row)){
-      const options={retryBatchIds:[row.id],parallelConcurrency:1};
-      const {plan,view}=await buildParallelPlan(options);check();
-      if(!plan)return {status:'saved',requests:0};
-      return submitParallelSelection({...options,previewHash:view.previewHash},plan,{dispatchQueued});
-    }
     if(!row.replacementReady&&!row.freshStart&&row.operationId&&appScope.core.inspectSummaryResume){
       const recovery=await appScope.core.inspectSummaryResume(row.operationId,{focus:row.focus});check();
       if((!recovery.frozen||recovery.revisionChanged)&&!recovery.hasCachedResponse&&!recovery.hasCommittedChildren){
@@ -709,7 +487,7 @@ async function retryBatch(id,{check:parentCheck,explicit=true,dispatchQueued=fal
       const op=appScope.begin();try{const applied=await publishSummaryReplacement(row.replacement,op);check();await appScope.refresh({check});check();return {status:applied?'saved':'staged',requests:0};}finally{op.finish();}
     }
     check();
-    return summarize({startIndex:row.startIndex,endIndex:row.endIndex,batchSize:row.endIndex-row.startIndex+1,focus:row.focus,replaceBatchId:id,resume:true,trigger:row.trigger??'manual',allowInvalidToolRetry:explicit});
+    return summarize({startIndex:row.startIndex,endIndex:row.endIndex,batchSize:row.endIndex-row.startIndex+1,focus:row.focus,replaceBatchId:id,resume:true,trigger:row.trigger??'manual'});
   }
 
 async function retryIncompleteBatches(){
@@ -795,13 +573,8 @@ async function applySummaryPrefix(id,{previewHash}={}){
 
 async function manageBatches(ids,action,options={}){
     appScope.assertCurrent();
-    if(action==='regenerate'&&ids.length&&!appScope.core.settings.summaryStaged&&!appScope.core.settings.summaryReviewEnabled&&
-      ids.every(id=>canRegenerateInParallel(appScope.state.batches.find(row=>row.id===id)))){
-      const request={regenerateBatchIds:ids,parallelConcurrency:options.parallelConcurrency??2};
-      const {plan,view}=await buildParallelPlan(request);
-      return submitParallelSelection({...request,previewHash:view.previewHash},plan);
-    }
-    if(['retry','regenerate'].includes(action)&&(appScope.active||batchActions.length))return queueBatchAction(ids,action,options);
+    if(['pause','resume','cancel'].includes(action))return queueControl(action);
+    if(['retry','regenerate'].includes(action)&&(pausedAt||selectedQueue||appScope.active||batchActions.length))return queueBatchAction(ids,action,options);
     if(appScope.active)throw new Error('请先停止总结');
     if(!['delete','restore'].includes(action))return manageBatchesTask(ids,action,options,appScope.continuationCheck());
     const op=appScope.begin();
@@ -838,23 +611,44 @@ async function manageBatchesTask(ids,action,options,check){
     const token=appScope.epoch,version=appScope.cancelVersion;
     if(action==='regenerate'||action==='retry'){
       if(targets.some(b=>!Number.isInteger(b.startIndex)||!Number.isInteger(b.endIndex)))throw new Error('所选旧批次没有楼层范围，请取消选择');
-      if(action==='retry'&&targets.some(canRetryInParallel)&&targets.every(b=>b.status==='saved'||canRetryInParallel(b))){
-        const request={retryBatchIds:selected,parallelConcurrency:options.parallelConcurrency??2};
-        const {plan,view}=await buildParallelPlan(request);check();
-        if(!plan)return {processed:0,failed:0,requests:0};
-        const result=await submitParallelSelection({...request,previewHash:view.previewHash},plan,{dispatchQueued:options.dispatchQueued});
-        return {...result,processed:result.batches,failed:result.failed??0};
-      }
-      if(options.parallelOnly)throw new Error('请选择独立的并行批次');
+      if(selectedQueue)return queueBatchAction(ids,action,options);
+      selectedQueue=true;
+      const splitIds=new Set();
+      const generation=queueGeneration,queue=targets.slice().sort((a,b)=>a.startIndex-b.startIndex||a.endIndex-b.endIndex);
       let failed=0,processed=0;
-      for(const row of targets.sort((a,b)=>a.startIndex-b.startIndex)){
-        appScope.assertCurrent(token);if(version!==appScope.cancelVersion)throw new Error('已停止');
-        try{await (action==='retry'?retryBatch(row.id,{check,dispatchQueued:options.dispatchQueued}):regenerateBatch(row.id,{check,dispatchQueued:options.dispatchQueued}));processed++;}
-        catch(error){if(action!=='retry'||version!==appScope.cancelVersion||['CANCELED','CHAT_CHANGED','SOURCE_INVALIDATED'].includes(error.code))throw error;failed++;}
-      }
-      await appScope.refresh();const pending=action==='retry'?appScope.state.batches.filter(b=>selected.includes(b.id)&&!['saved','deleted'].includes(b.status)).length:0;
-      const text=action==='retry'?`续跑已结束：已处理 ${processed} 批，${failed} 批失败，${pending} 批尚未应用；覆盖候选可继续所选，或明确应用已完成前段。`:`已重新生成 ${targets.length} 批`;
-      appScope.setMessage(text);appScope.state.feedback={id:++appScope.feedbackSequence,level:failed||pending?'warning':'success',text};appScope.notify();return {processed,failed};
+      try {
+        while(queue.length){
+          await batchBoundary(check,generation);
+          const row=queue.shift();
+          appScope.assertCurrent(token);
+          if(version!==appScope.cancelVersion)throw Object.assign(new Error('CANCELED'),{code:'CANCELED'});
+          try {
+            const run=action==='retry'||splitIds.has(row.id)?retryBatch:regenerateBatch;
+            const result=await run(row.id,{check,dispatchQueued:true});
+            if(result?.status==='running')throw Object.assign(new Error('CANCELED'),{code:'CANCELED'});
+            processed++;
+          } catch(error) {
+            check();
+            const kind=batchErrorKind(error);
+            if(kind==='stop'||generation!==queueGeneration)throw error;
+            if(kind==='truncated'&&!appScope.core.settings.summaryReviewEnabled&&row.endIndex-row.startIndex>=2){
+              const split=await splitSummaryBatch(row.id);
+              const rows=await appScope.workspace.read('summary-batches',[],{check});check();
+              const children=split.ids.map(id=>rows.find(b=>b.id===id));
+              if(children.some(child=>!child||child.endIndex-child.startIndex>=row.endIndex-row.startIndex))throw error;
+              for(const child of children)splitIds.add(child.id);
+              queue.unshift(...children);
+              continue;
+            }
+            failed++;
+            if(targets.length===1&&!splitIds.has(row.id))throw error;
+          }
+        }
+        await appScope.refresh({check});check();
+        const text=`已按楼层顺序处理 ${processed} 批，${failed} 批待重试`;
+        appScope.setMessage(text);appScope.state.feedback={id:++appScope.feedbackSequence,level:failed?'warning':'success',text};appScope.notify();
+        return {status:failed?'failed':'saved',processed,failed,batches:processed};
+      }finally{selectedQueue=false;wakeBatchActions();}
     }
     if(!['delete','restore'].includes(action))throw new Error('未知批量操作');
     const operations={};
@@ -948,7 +742,7 @@ async function runFocusSummary({ startIndex, endIndex, topic = '', pinned = fals
       const starredFloorItems = [];
       let rawMessages = [];
       if (starredInRange.length > 0) {
-        for (const star of starredInRange.slice(0, 24)) {
+        for (const star of starredInRange) {
           op.check();
           let liveBody = '';
           let liveBefore = '';
@@ -963,7 +757,7 @@ async function runFocusSummary({ startIndex, endIndex, topic = '', pinned = fals
             const prev = (sub?.messages ?? []).find(m => m.index === star.floorIndex - 1);
             if (msg && String(msg.text ?? '').trim()) {
               const hashMatches = !star.hashPrefix || !msg.hash || String(msg.hash).startsWith(star.hashPrefix);
-              if (hashMatches || !star.cachedText) {
+              if (hashMatches) {
                 liveBody = cleanStory(msg);
                 liveSpeaker = msg.speaker || liveSpeaker || (msg.role === 'user' ? '玩家' : '剧情');
                 liveRole = msg.role || liveRole;
@@ -980,7 +774,8 @@ async function runFocusSummary({ startIndex, endIndex, topic = '', pinned = fals
             // Hidden >20 floors fallback to cached snapshot seamlessly
           }
           const finalText = liveBody || (star.cachedText ? cleanStory(star.cachedText) : '');
-          if (!finalText) continue;
+          op.check();
+          if (!finalText) throw Object.assign(new Error('FOCUS_SOURCE_MISSING'), { code: 'FOCUS_SOURCE_MISSING', floorIndex: star.floorIndex });
           starredFloorItems.push({
             floorIndex: star.floorIndex,
             speaker: liveSpeaker || (liveRole === 'user' ? '玩家' : '剧情'),
@@ -1115,7 +910,6 @@ async function runFocusSummary({ startIndex, endIndex, topic = '', pinned = fals
         ? renderSummaryStateSnapshot({ existingEvents: existingEventIndex.items })
         : '';
 
-      const focusArmor = normalizeSummaryArmor(activeSummaryPreset(settings.summaryPresets ?? '')?.armor);
       const rawPayload = buildFocusSummaryRequest({
         messages: rawMessages,
         starredFloorItems,
@@ -1131,31 +925,13 @@ async function runFocusSummary({ startIndex, endIndex, topic = '', pinned = fals
         stripRpg,
         extraExcludedTags,
       });
-      const payload = applySummaryArmor(rawPayload, focusArmor, { task: 'summary', format: 'yaml' });
+      const payload = applySummaryArmor(rawPayload);
       const response = await c.chatCompletions(payload, { signal: op.signal, timeoutMs: c.profile.timeoutMs, allowUnmarkedJson: true });
       op.check();
-      let rawText = '';
-      const directTool = (response && typeof response === 'object' && response.choices)
-        ? summaryToolContent(response, { enabled: focusArmor.antiTruncation })
-        : null;
-      if (typeof directTool === 'string') rawText = directTool;
-      else if (typeof response === 'string') rawText = response;
-      else if (typeof response?.body === 'string') rawText = response.body;
-      else if (response?.choices?.[0]?.message?.content) rawText = String(response.choices[0].message.content);
-      else if (Array.isArray(response?.candidates?.[0]?.content?.parts)) rawText = response.candidates[0].content.parts.map(p => p?.text ?? '').join('');
-      else if (typeof response?.text === 'function') rawText = await response.text();
-      const trimmed = rawText.trim();
-      if (trimmed.startsWith('{')) {
-        try {
-          const env = JSON.parse(trimmed);
-          const unwrapped = summaryToolContent(env, { enabled: focusArmor.antiTruncation });
-          if (typeof unwrapped === 'string') rawText = unwrapped;
-          else if (typeof env?.choices?.[0]?.message?.content === 'string') rawText = env.choices[0].message.content;
-          else if (Array.isArray(env?.candidates?.[0]?.content?.parts)) rawText = env.candidates[0].content.parts.map(p => p?.text ?? '').join('');
-        } catch { /* plain json or yaml */ }
-      }
       const coveredStarFloors = starredFloorItems.map(x => x.floorIndex);
-      const entry = parseFocusSummaryResponse(rawText, {
+      const buffered = await bufferMemo2Response(response);
+      op.check();
+      const entry = parseFocusSummaryResponse(buffered, {
         startIndex: start,
         endIndex: end,
         starredFloors: coveredStarFloors,

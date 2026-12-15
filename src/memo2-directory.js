@@ -13,7 +13,8 @@
 
 import { estimateUnits } from './utils.js';
 import { sourceFloors, narrativeText, recordTitle } from './product-narrative.js';
-import { consolidateEvolvingEvents, extractKnownBy, formatFloorSpans } from './memo2-schema.js';
+import { consolidateEvolvingEvents, extractKnownBy, extractLatestPointTime, formatFloorSpans, toFloorSpans } from './memo2-schema.js';
+import { clipNarrative, cleanClauseLine } from './memo2-render.js';
 import { stripProvenanceFloors } from './memo2-yaml.js';
 import { foldName } from './persona-identity.js';
 import { resolveStarredFloors, isCardStarred } from './product-starred-floors.js';
@@ -25,7 +26,7 @@ export function normalizeDirectoryOverrides(raw = {}) {
   const out = {};
   for (const [id, val] of Object.entries(raw)) {
     if (!id || !val || typeof val !== 'object') continue;
-    const summary = typeof val.summary === 'string' ? val.summary.trim().slice(0, 140) : '';
+    const summary = typeof val.summary === 'string' ? clipNarrative(val.summary,140) : '';
     const pinned = Boolean(val.pinned);
     const hidden = Boolean(val.hidden);
     if (!summary && !pinned && !hidden) continue;
@@ -39,12 +40,7 @@ export function normalizeDirectoryOverrides(raw = {}) {
   return out;
 }
 
-const spanMemo = new WeakMap();
 function cardFloorSpan(card) {
-  if (card && typeof card === 'object') {
-    const hit = spanMemo.get(card);
-    if (hit) return hit;
-  }
   const floors = sourceFloors(card).filter(Number.isInteger);
   let res = [-1, -1];
   if (floors.length) res = [Math.min(...floors), Math.max(...floors)];
@@ -54,7 +50,6 @@ function cardFloorSpan(card) {
   } else if (Number.isInteger(card?.floorIndex)) {
     res = [card.floorIndex, card.floorIndex];
   }
-  if (card && typeof card === 'object') spanMemo.set(card, res);
   return res;
 }
 
@@ -66,66 +61,112 @@ function formatFloorLabel(lo, hi) {
 function cardTime(card) {
   const t = card?.temporal ?? card?.time;
   if (!t) return '';
-  if (typeof t === 'string') return t.trim().slice(0, 48);
-  return narrativeText(t.occurredAt ?? t.actualAt ?? t.plannedFor ?? t).trim().slice(0, 48);
+  const raw = typeof t === 'string' ? t : narrativeText(t.occurredAt ?? t.actualAt ?? t.plannedFor ?? t);
+  return cleanClauseLine(card.deltaId ? extractLatestPointTime(raw) : raw,48);
 }
 
 function firstCleanSentence(text, maxLen = 72) {
-  const raw = String(text ?? '')
-    .replace(/【[^】]{1,24}】/gu, '')
-    .replace(/\s+/gu, ' ')
-    .trim();
-  if (!raw) return '';
-  if (raw.length <= maxLen) return raw;
-  const cut = raw.slice(0, maxLen + 4);
-  const punc = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('；'), cut.lastIndexOf('，'));
-  if (punc >= Math.floor(maxLen * 0.45)) return cut.slice(0, punc).trim();
-  return `${raw.slice(0, maxLen).trimEnd()}…`;
+  return cleanClauseLine(text, maxLen);
 }
 
 function eventOneLiner(card, overrideSummary = '') {
   if (overrideSummary) return overrideSummary;
   const title = String(recordTitle(card) ?? '').replace(/\s+/gu, ' ').trim();
-  const body = firstCleanSentence(card?.recallSummary || card?.description || '', 68);
+  const last = Array.isArray(card.evolutionSteps) ? String(card.evolutionSteps.at(-1) ?? '').trim() : '';
+  const body = String(card.description || card.recallSummary || '');
+  const supported = card.provenance?.linked || card.pivot != null || card.salience >= 4;
+  if (body && supported) return cleanClauseLine(body,76,card);
+  if (card.updatesEventId && last) return cleanClauseLine(last,76);
   if (title && title.length >= 10 && title.length <= 72) return title;
-  if (title && body && !body.startsWith(title)) {
-    const joined = `${title}：${body}`;
-    return joined.length <= 76 ? joined : `${joined.slice(0, 75).trimEnd()}…`;
-  }
-  return body || title || '剧情记录';
+  if (!title || body.startsWith(title)) return cleanClauseLine(body || last,76);
+  if (title.length > 42 || !body) return cleanClauseLine(title,76);
+  return title + '：' + cleanClauseLine(body,75-title.length);
 }
 
-const directoryLru = new Map();
+function rowEvidence(card) {
+  const linked = card.provenance?.linked === true;
+  const asymmetric = card.provenance?.asymmetric === true;
+  const weight = Number.isInteger(card.salience) && card.salience >= 1 && card.salience <= 5 ? card.salience : 0;
+  const importance = Math.max(0,Math.min(10,Number(card.importance ?? card.importanceLevel) || 0));
+  return {
+    linked, asymmetric, salience:weight, importance,
+    rank:Number(linked)*256 + Number(asymmetric)*128 + weight*16 + importance,
+  };
+}
 
-/**
- * Build the complete chronological Event Quick-Reference Directory from cards.
- * Zero LLM calls; O(1) LRU-cached across unchanged revisions.
- */
+function priorityScore(row) {
+  return Number(!!(row.pinned || row.kind === 'focus'))*512 + (row.rank ?? 0) + Number(!!row.starred)*12;
+}
+
+export function projectEventDeltas(events, macros = []) {
+  const batches = new Map();
+  for (const macro of macros) {
+    const span = cardFloorSpan(macro);
+    for (const id of macro.eventRefs ?? []) {
+      if (!batches.has(id)) batches.set(id, { id: macro.id, span });
+    }
+  }
+  const deltas = new Map();
+  for (const ev of events) {
+    for (const beat of ev.beats?.length ? ev.beats : [ev]) {
+      if (deltas.has(beat.id)) continue;
+      const batch = batches.get(beat.id);
+      let floors = sourceFloors(beat);
+      const [lo, hi] = batch?.span ?? [-1, -1];
+      const local = floors.filter(f => f >= lo && f <= hi);
+      const mismatch = lo >= 0 && floors.length > 0 && !local.length;
+      if (local.length) floors = local;
+      let spans = toFloorSpans(floors);
+      let coarse = false;
+      if (!spans.length) {
+        const [start, end] = cardFloorSpan(beat);
+        if (start >= 0) spans = [[start, end]];
+        else if (lo >= 0) {
+          spans = [[lo, hi]];
+          coarse = true;
+        }
+      }
+      const first = spans[0]?.[0] ?? -1;
+      const last = spans.at(-1)?.[1] ?? -1;
+      const batchId = batch?.id ?? 'window-' + Math.floor(Math.max(0, last - 1) / 20);
+      deltas.set(beat.id, {
+        ...beat,
+        deltaId: beat.beat_id ?? beat.id,
+        timelineId: ev.id,
+        batchId,
+        localSpans: spans,
+        sourceFloors: floors,
+        first, last, coarse, mismatch,
+        memberIds: [beat.id],
+        isFocusEvent: Boolean(ev.isFocusEvent || ev.isFocusArchive || ev.priorityTier === 'focus'),
+      });
+    }
+  }
+  return [...deltas.values()];
+}
+
 export function buildEventDirectory(cards = [], {
   starredFloors = [],
   overrides = {},
   liveChat = null,
+  deltaEvents,
 } = {}) {
   const arr = (Array.isArray(cards) ? cards : []).filter(c => c && !['retracted', 'superseded'].includes(c.lifecycleState));
   const normOverrides = normalizeDirectoryOverrides(overrides);
   const { floorSet: starredFloorSet, list: resolvedStars } = resolveStarredFloors(starredFloors, liveChat);
 
-  const starSig = resolvedStars.map(s => `${s.floorIndex}:${s.focusedArchiveId ?? ''}`).join(',');
-  const ovSig = Object.entries(normOverrides).map(([k, v]) => `${k}:${v.pinned ? 1 : 0}${v.hidden ? 1 : 0}${v.summary ?? ''}`).join('|');
-  const cacheKey = `${arr.length}|${arr[0]?.id ?? ''}|${arr.at(-1)?.id ?? ''}|${starSig}|${ovSig}`;
-  if (directoryLru.has(cacheKey)) return directoryLru.get(cacheKey);
-
-  const consolidatedEvents = consolidateEvolvingEvents(arr, { includeFocus: true });
+  const consolidatedEvents = deltaEvents ?? consolidateEvolvingEvents(arr, { includeFocus: true });
   const rows = [];
 
   // Event-Centric Quick-Reference: ONE clean row per consolidated event (floors shown as internal evidence)
   for (const ev of consolidatedEvents) {
     const fl = ev.sourceFloors ?? [];
-    const [lo, hi] = fl.length ? [fl[0], fl.at(-1)] : cardFloorSpan(ev);
+    const [lo, hi] = ev.localSpans?.length ? [ev.first, ev.last] : fl.length ? [fl[0], fl.at(-1)] : cardFloorSpan(ev);
     const ov = normOverrides[ev.id] ?? {};
     const hitStars = fl.filter(f => starredFloorSet.has(f));
     const isFocus = Boolean(ev.isFocusEvent || ev.isFocusArchive || ev.priorityTier === 'focus');
     const isStarred = isFocus || hitStars.length > 0 || isCardStarred(ev, starredFloorSet);
+    let oneLine;
     rows.push({
       id: ev.id,
       kind: isFocus ? 'focus' : isStarred ? 'starred' : 'event',
@@ -133,22 +174,25 @@ export function buildEventDirectory(cards = [], {
       endFloor: hi,
       floorLabel: ev.floorSpanText || formatFloorSpans(fl) || formatFloorLabel(lo, hi),
       time: cardTime(ev),
+      ...rowEvidence(ev),
+      spans: ev.localSpans ?? toFloorSpans(fl),
       eventStatus: ev.eventStatus || '进行中',
       participants: (ev.participants ?? []).slice(0, 6),
       knownBy: (ev.knownBy?.length ? ev.knownBy : extractKnownBy(ev)).slice(0, 6),
-      summary: eventOneLiner(ev, ov.summary),
+      get summary() { return oneLine ??= eventOneLiner(ev, ov.summary); },
       starred: isStarred,
       pinned: Boolean(ev.pinned || ov.pinned),
-      hidden: Boolean(ov.hidden),
+      hidden: Boolean(ov.hidden || normOverrides[ev.timelineId]?.hidden),
       redundantWithStarRow: false,
       coveredCardIds: ev.memberIds?.length ? ev.memberIds : [ev.id],
       starredFloorsInRow: hitStars,
     });
   }
 
-  // Fallback for macro-only archives without any event cards
-  if (!rows.length) {
-    const nativeMacros = arr.filter(c => c.category === 'summaryView' && c.summaryTier === 'macro');
+  {
+    const members = new Set(rows.flatMap(row => row.coveredCardIds));
+    const nativeMacros = arr.filter(c => c.category === 'summaryView' && c.summaryTier === 'macro' &&
+      (!members.size || (c.eventRefs?.length && !c.eventRefs.some(id => members.has(id)))));
     for (const macro of nativeMacros) {
       const [lo, hi] = cardFloorSpan(macro);
       const ov = normOverrides[macro.id] ?? {};
@@ -156,6 +200,7 @@ export function buildEventDirectory(cards = [], {
       rows.push({
         id: macro.id,
         kind: 'event',
+        orphan: true,
         startFloor: lo,
         endFloor: hi,
         floorLabel: formatFloorLabel(lo, hi),
@@ -181,8 +226,6 @@ export function buildEventDirectory(cards = [], {
     ((kindRank[a.kind] ?? 9) - (kindRank[b.kind] ?? 9))
   );
 
-  directoryLru.set(cacheKey, rows);
-  if (directoryLru.size > 4) directoryLru.delete(directoryLru.keys().next().value);
   return rows;
 }
 
@@ -210,17 +253,17 @@ function formatColdDirectoryLine(row) {
 export function selectColdDirectoryForRecall(directoryRows = [], {
   warmCutoff = 0,
   excludedCardIds = new Set(),
+  demotedCardIds = new Set(),
   budgetUnits = 1200,
   maxLines = 45,
 } = {}) {
-  if (!Array.isArray(directoryRows) || !directoryRows.length || warmCutoff <= 0 || budgetUnits <= 0) {
+  if (!Array.isArray(directoryRows) || !directoryRows.length || budgetUnits <= 0 || maxLines <= 0) {
     return { lines: [], usedUnits: 0, rowCount: 0, foldedEraCount: 0 };
   }
 
   const eligible = directoryRows.filter(row => {
     if (!row || row.hidden || row.redundantWithStarRow) return false;
-    // Strictly Cold history (>100 rounds ago) — never duplicate Hot/Warm!
-    if (row.endFloor < 0 || row.endFloor >= warmCutoff) return false;
+    if (!row.orphan && !demotedCardIds.has(row.id) && (row.endFloor < 0 || row.endFloor >= warmCutoff)) return false;
     // Skip if already expanded in full in `重点精记` or `远期关联记忆` this turn!
     if (excludedCardIds.has(row.id)) return false;
     if (Array.isArray(row.coveredCardIds) && row.coveredCardIds.length > 0 &&
@@ -232,30 +275,30 @@ export function selectColdDirectoryForRecall(directoryRows = [], {
 
   if (!eligible.length) return { lines: [], usedUnits: 0, rowCount: 0, foldedEraCount: 0 };
 
-  const priorityRows = eligible.filter(r => r.pinned || r.kind === 'focus' || r.kind === 'starred');
-  const ordinaryRows = eligible.filter(r => !(r.pinned || r.kind === 'focus' || r.kind === 'starred'));
-
-  // Cap priority rows to newest/pinned 24 if user starred hundreds of cold floors
-  const keptPriority = priorityRows.length <= 24
-    ? priorityRows
-    : [
-      ...priorityRows.filter(r => r.pinned),
-      ...priorityRows.filter(r => !r.pinned).slice(-Math.max(4, 24 - priorityRows.filter(r => r.pinned).length)),
-    ];
-
-  const remainingSlots = Math.max(8, maxLines - keptPriority.length);
+  const priority = r => demotedCardIds.has(r.id) || r.orphan || r.pinned || r.kind === 'focus' || r.starred ||
+    r.linked || r.asymmetric || r.salience >= 4;
+  const rank = (a,b) => Number(demotedCardIds.has(b.id)) - Number(demotedCardIds.has(a.id)) ||
+    priorityScore(b) - priorityScore(a) || b.endFloor - a.endFloor || String(a.id).localeCompare(String(b.id));
+  const priorityRows = eligible.filter(priority).sort(rank);
+  const reserved = priorityRows.filter(r => demotedCardIds.has(r.id) || r.pinned || r.kind === 'focus' || r.linked).length;
+  const keptPriority = priorityRows.slice(0,Math.min(maxLines,Math.max(24,reserved)));
+  const chosen = new Set(keptPriority);
+  const ordinaryRows = eligible.filter(r => !chosen.has(r));
+  const remainingSlots = Math.max(0,maxLines - keptPriority.length);
   let selectedEntries = [];
   let foldedEraCount = 0;
 
-  if (ordinaryRows.length <= remainingSlots) {
+  if (!remainingSlots) {
+    selectedEntries = keptPriority;
+  } else if (ordinaryRows.length <= remainingSlots) {
     selectedEntries = [...keptPriority, ...ordinaryRows];
   } else {
     // 2,000–3,000+ floor anti-bloat: keep latest ~16 cold batches at 1-per-batch,
     // and fold older cold batches into condensed era summary rows!
     const recentDirectCount = Math.min(16, Math.floor(remainingSlots * 0.55));
-    const recentDirect = ordinaryRows.slice(-recentDirectCount);
+    const recentDirect = recentDirectCount ? ordinaryRows.slice(-recentDirectCount) : [];
     const olderPool = ordinaryRows.slice(0, ordinaryRows.length - recentDirectCount);
-    const eraSlots = Math.max(2, remainingSlots - recentDirect.length);
+    const eraSlots = Math.max(1, remainingSlots - recentDirect.length);
     const groupSize = Math.max(2, Math.ceil(olderPool.length / eraSlots));
 
     const foldedEras = [];
@@ -270,7 +313,8 @@ export function selectColdDirectoryForRecall(directoryRows = [], {
       const lastT = [...chunk].reverse().find(c => c.time)?.time ?? '';
       const timeSpan = firstT && lastT && firstT !== lastT ? `${firstT}–${lastT}` : (firstT || lastT);
       const actors = [...new Set(chunk.flatMap(c => c.participants ?? []))].slice(0, 4);
-      const keyPoints = [chunk[0].summary, chunk.at(-1).summary]
+      const representatives = [...chunk].sort(rank).slice(0,2).sort((a,b) => a.startFloor - b.startFloor);
+      const keyPoints = representatives.map(row => row.summary)
         .filter(Boolean)
         .filter((v, idx, a) => a.indexOf(v) === idx)
         .map(s => firstCleanSentence(s, 34))
@@ -297,7 +341,7 @@ export function selectColdDirectoryForRecall(directoryRows = [], {
     .map(row => ({
       row,
       line: formatColdDirectoryLine(row),
-      isPriority: Boolean(row.pinned || row.kind === 'focus' || row.starred),
+      isPriority: priority(row),
     }))
     .filter(x => x.line.length > 0);
 
@@ -306,10 +350,11 @@ export function selectColdDirectoryForRecall(directoryRows = [], {
   let usedUnits = headerUnits;
   const acceptedSet = new Set();
 
-  for (const item of formatted) {
+  for (const item of [...formatted].sort((a,b) => rank(a.row,b.row))) {
     if (!item.isPriority) continue;
+    if (acceptedSet.size >= maxLines) break;
     const u = estimateUnits(item.line) + 3;
-    if (usedUnits + u > budgetUnits && acceptedSet.size >= 3) break;
+    if (usedUnits + u > budgetUnits) continue;
     acceptedSet.add(item);
     usedUnits += u;
   }
@@ -326,15 +371,18 @@ export function selectColdDirectoryForRecall(directoryRows = [], {
   // Restore chronological order & deduplicate identical lines
   const seenLines = new Set();
   const finalLines = [];
+  const renderedIds = [];
   for (const item of formatted) {
     if (!acceptedSet.has(item)) continue;
     if (seenLines.has(item.line)) continue;
     seenLines.add(item.line);
     finalLines.push(item.line);
+    if (item.row.kind !== 'era') renderedIds.push(item.row.id);
   }
 
   return {
     lines: finalLines,
+    renderedIds,
     usedUnits: finalLines.length ? usedUnits : 0,
     rowCount: finalLines.length,
     foldedEraCount,
@@ -354,10 +402,10 @@ export function selectDirectoryForSummarySnapshot(directoryRows = [], mentionedP
     .filter(r => r && !r.hidden && !r.redundantWithStarRow && r.endFloor >= 0 && r.endFloor < maxFloorExclusive)
     .map(row => {
       const actorHits = (row.participants ?? []).filter(p => mentionedPeopleSet.has(foldName(p))).length;
-      const score = (row.pinned || row.kind === 'focus' ? 5 : 0) + (row.starred ? 4 : 0) + actorHits * 3;
+      const score = priorityScore(row) + Math.min(3,actorHits) * 32;
       return { row, actorHits, score };
     })
-    .filter(x => x.score > 0 || !mentionedPeopleSet.size)
+    .filter(x => !mentionedPeopleSet.size || x.actorHits || x.row.linked || x.row.pinned || x.row.kind === 'focus' || x.row.starred)
     .sort((a, b) => b.score - a.score || b.row.endFloor - a.row.endFloor)
     .slice(0, limit)
     .sort((a, b) => a.row.startFloor - b.row.startFloor);

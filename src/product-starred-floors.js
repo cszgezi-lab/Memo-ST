@@ -17,15 +17,15 @@ export function normalizeStarredFloor(entry = {}) {
   const now = Date.now();
   return {
     floorIndex: floorNum,
-    sourceId: String(entry.sourceId ?? '').trim().slice(0, 160),
+    sourceId: String(entry.sourceId ?? '').trim(),
     hashPrefix: String(entry.hashPrefix ?? '').trim().slice(0, 32),
-    speaker: String(entry.speaker ?? '').trim().slice(0, 120),
+    speaker: String(entry.speaker ?? '').trim(),
     role: ['user', 'assistant', 'system'].includes(entry.role) ? entry.role : '',
-    note: String(entry.note ?? '').trim().slice(0, 240),
-    cachedText: String(entry.cachedText ?? '').trim().slice(0, 4500),
+    note: String(entry.note ?? '').trim(),
+    cachedText: String(entry.cachedText ?? '').trim(),
     contextBefore: String(entry.contextBefore ?? '').trim().slice(0, 400),
     focusedArchiveId: typeof entry.focusedArchiveId === 'string' && entry.focusedArchiveId.trim()
-      ? entry.focusedArchiveId.trim().slice(0, 160)
+      ? entry.focusedArchiveId.trim()
       : null,
     createdAt: Number.isFinite(entry.createdAt) ? entry.createdAt : now,
     updatedAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : now,
@@ -86,7 +86,7 @@ export function extractStarFloorSnapshot({
     const explicitId = liveMsg.id ?? liveMsg.messageId ?? liveMsg.uuid ?? liveMsg.sourceId;
     const sourceId = explicitId != null && String(explicitId).trim() ? String(explicitId).trim() : '';
     const hashPrefix = rawText ? sha256(rawText).slice(0, 16) : '';
-    const cachedText = clean(rawText).slice(0, 4500);
+    const cachedText = clean(rawText);
 
     let contextBefore = '';
     if (idx > 0 && liveChat[idx - 1]) {
@@ -116,7 +116,7 @@ export function extractStarFloorSnapshot({
     const isUser = domMesNode.getAttribute?.('is_user') === 'true' || domMesNode.dataset?.isUser === 'true';
     const speaker = String(nameNode?.textContent ?? (isUser ? '玩家' : '剧情')).trim();
     const hashPrefix = rawDomText ? sha256(rawDomText).slice(0, 16) : '';
-    const cachedText = clean(rawDomText).slice(0, 4500);
+    const cachedText = clean(rawDomText);
 
     let contextBefore = '';
     const prevNode = domMesNode.previousElementSibling?.matches?.('.mes[mesid]')

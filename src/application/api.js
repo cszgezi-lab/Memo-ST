@@ -94,7 +94,7 @@ const application={previewSummary: appScope.previewSummary,runFocusSummary:(...a
     excludeVector: appScope.excludeVector,
     addDocument:input=>appScope.logged('import',()=>appScope.addDocument(input)),
     preview:(...args)=>appScope.logged('recall',()=>appScope.preview(...args)),
-    async remember(text,people='',options={}){appScope.assertCurrent();await appScope.core.remember(text,{people,...options});await appScope.refresh();appScope.setMessage('记事已保存');},
+    remember:appScope.rememberMemory,quickAddMemory:appScope.quickAddMemory,subscribeMemoryPatch:appScope.subscribeMemoryPatch,
     get draftContext(){return `global:${appScope.state.conversationId}`;},
     async exportGlobalBackup(){await appScope.loadApiSettings();return {kind:'shiyi-global-backup',version:1,modules:clone(appScope.state.modules),settings:persistedProductSettings(appScope.core.settings),documents:await Promise.all(appScope.state.documents.map(async d=>({...d,parts:await Promise.all(Array.from({length:d.chunks},(_,i)=>appScope.globalWorkspace.read(documentPartKey(d,i)))),analysis:await appScope.globalWorkspace.read(documentPartKey(d,'analysis'),[])}))),conversations:await Promise.all(appScope.state.conversations.map(async c=>({...c,messages:await appScope.globalWorkspace.read(`assistant-${c.id}`,[])})))};},
     async setDraft(value,context=`global:${appScope.state.conversationId}`){await appScope.loadApiSettings();if(context!==`global:${appScope.state.conversationId}`)return;appScope.state.draft=value;await appScope.saveUi();},

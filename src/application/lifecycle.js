@@ -10,7 +10,122 @@ import { rewriteContext } from '../product-rewrite-context.js';
 import { PROMPT_KEY } from './shared.js';
 
 /** lifecycle orchestration. Dependencies are limited by service-contracts.js. */
+const sourceEvents = ['CHAT_CHANGED','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_SWIPED','MESSAGE_DELETED','MESSAGE_SWIPE_DELETED'];
+
+export function createFloorWatcher(app, reload) {
+  const pending = new Set(), indexes = new Set();
+  let handle, running, stopped = false, generation = 0;
+  const same = (a,b) => a && b && Object.keys(a).every(k => a[k] === b[k]);
+  async function settle(names, touched, token) {
+    const epoch = app.epoch;
+    const live = () => !stopped && !app.disposed && token === generation && epoch === app.epoch;
+    const reason = names.has('CHAT_CHANGED') ? 'CHAT_CHANGED' : names.values().next().value;
+    if (!app.workspace?.isCurrent() || app.state.stale) return reload(reason);
+    const context = mvuContext(app.host);
+    const chat = context?.chat;
+    const id = context?.getCurrentChatId?.() ?? context?.chatId;
+    if (names.has('CHAT_CHANGED') || !id) {
+      const ref = await app.hostAdapter.currentRef();
+      if (!live()) return;
+      if (!ref || stableStringify(ref) !== app.boundRefKey) return reload('CHAT_CHANGED');
+    }
+    if (app.moduleSourceChatId && id !== app.moduleSourceChatId) return reload('CHAT_CHANGED');
+    const old = app.moduleSourceBaseline;
+    if (!Array.isArray(chat) || !old) return reload(reason);
+    const count = chat.length, last = count - 1, end = old.length - 1;
+    const at = i => i >= 0 && chat[i] && app.moduleStamp(chat[i]);
+    const changed = i => !same(old[i], at(i));
+    const mutation = [...names].some(n => !['MESSAGE_SENT','MESSAGE_RECEIVED'].includes(n));
+    let first = Math.min(count, old.length);
+    if (mutation && (touched.has(-1) || names.has('CHAT_CHANGED') || names.has('MESSAGE_DELETED'))) {
+      for (let i = 0; i < first; i++) if (changed(i)) { first = i; break; }
+    } else {
+      for (const i of touched) if (i < first && changed(i)) first = i;
+      if (end >= 0 && end < first && changed(end)) first = end;
+    }
+    if (first === count && end === last) {
+      if (names.has('MESSAGE_UPDATED') && app.state.modules?.some(m => m.enabled && m.mode === 'mvu' && !m.archived)) await app.syncModulesQuietly();
+      return;
+    }
+    const dp = app.state.dynamicPersona ?? {};
+    let protectedEnd = Math.max(app.core.sourceEndIndex ?? -1, app.state.savedThrough ?? -1);
+    for (const group of [app.state.batches, dp.batches, dp.manualPlan?.items, dp.profiles]) {
+      for (const r of group ?? []) protectedEnd = Math.max(protectedEnd, r.endIndex ?? r.through ?? -1);
+    }
+    if (first <= protectedEnd || (first <= end && (app.active || app.opening || !app.sourcePrefixVerified))) return reload('MESSAGE_EDITED');
+    if (!live()) return;
+    old.length = first;
+    for (let i = first; i < count; i++) old.push(at(i));
+    if (app.sourceContextComplete) app.state.autoLastIndex = last;
+    if (app.state.modules?.some(m => m.enabled && m.mode === 'mvu' && !m.archived)) await app.syncModulesQuietly();
+    if (!live()) return;
+    app.queueAutomaticSummary(last);
+    app.dynamicPersona.wake();
+    app.notify();
+  }
+  async function flush() {
+    clearTimeout(handle);
+    while (running) await running;
+    if (stopped || app.disposed || !pending.size) return;
+    const names = new Set(pending), touched = new Set(indexes), token = generation, epoch = app.epoch;
+    pending.clear();
+    indexes.clear();
+    const task = settle(names,touched,token).catch(error => {
+      if (stopped || app.disposed || token !== generation || epoch !== app.epoch) return;
+      void app.reportError(error,{task:'background',stage:'source_check'});
+      reload('CHAT_CHANGED');
+    });
+    running = task;
+    try { await task; } finally { if (running === task) running = null; }
+  }
+  function schedule(name, detail) {
+    if (app.disposed || stopped) return;
+    pending.add(name);
+    const index = detail?.index ?? detail?.messageId ?? detail;
+    if (Number.isSafeInteger(index) && index >= 0) indexes.add(index);
+    else if (name !== 'MESSAGE_SENT' && name !== 'MESSAGE_RECEIVED') indexes.add(-1);
+    clearTimeout(handle);
+    handle = setTimeout(flush, 240);
+  }
+  function dispose() {
+    stopped = true;
+    generation++;
+    clearTimeout(handle);
+    indexes.clear();
+    pending.clear();
+  }
+  return { schedule, flush, dispose };
+}
+
 export function createLifecycleService(appScope) {
+  let watcher, detachWatcher;
+  function watch(list) {
+    detachWatcher?.();
+    const current = watcher = createFloorWatcher(appScope, reason => {
+      if (!appScope.state.stale && appScope.workspace) {
+        appScope.core.invalidateBoundSource?.(reason);
+        invalidate(reason);
+      }
+      if (appScope.tracking) requestChatFollow();
+    });
+    const listeners = [];
+    detachWatcher = () => {
+      current.dispose();
+      for (const off of listeners.splice(0)) {
+        try { Promise.resolve(off()).catch(error=>appScope.reportError(error,{stage:'source_cleanup'})); }
+        catch (error) { void appScope.reportError(error,{stage:'source_cleanup'}); }
+      }
+    };
+    list.push(detachWatcher);
+    for (const name of sourceEvents) {
+      try {
+        const off = appScope.hostAdapter.subscribe(name, payload => current.schedule(name, payload));
+        if (off) listeners.push(typeof off === "function" ? off : () => off.unsubscribe?.());
+      } catch (error) {
+        if (error?.code === "CANCELED") throw error;
+      }
+    }
+  }
 async function personaPromptManager() {
     const exposed=appScope.host.promptManager??mvuContext(appScope.host)?.promptManager;
     if(exposed)return exposed;
@@ -60,7 +175,7 @@ function wakeChatFollower(){
 function requestChatFollow({content=false,retryDelay=0}={}){
     if(appScope.disposed)return;
     if(!retryDelay)appScope.followReadAttempts=0;
-    appScope.followNotBefore=retryDelay?Date.now()+retryDelay:content?Date.now()+100:0;clearTimeout(appScope.followTimer);appScope.followTimer=null;
+    appScope.followNotBefore=retryDelay?Date.now()+retryDelay:content?Date.now()+240:0;clearTimeout(appScope.followTimer);appScope.followTimer=null;
     appScope.followVersion++;appScope.followPending=true;wakeChatFollower();
   }
 
@@ -78,7 +193,7 @@ async function runChatFollower(){
         appScope.followReadAttempts=0;
       }catch(error){
         if(appScope.disposed||version!==appScope.followVersion)return;
-        if(error?.code==='CHAT_CHANGED'){requestChatFollow();return;}
+        if(error?.code==='CHAT_CHANGED'&&++appScope.followReadAttempts<=3){requestChatFollow({retryDelay:250});return;}
         if(error?.code==='HISTORY_UNAVAILABLE'&&++appScope.followReadAttempts<=3){requestChatFollow({retryDelay:[250,750,1500][appScope.followReadAttempts-1]});return;}
         if(error?.code!=='CANCELED'){
           void appScope.reportError(error,{task:'background',stage:'background'});
@@ -100,28 +215,7 @@ async function startChatTracking(){
     appScope.trackingStart=(async()=>{
       await appScope.loadApiSettings();appScope.hostAdapter??=new HostAdapter(appScope.host);await appScope.hostAdapter.ready?.();if(appScope.disposed)return;
       bindGenerationLifecycle();appScope.tracking=true;
-      for(const name of ['CHAT_CHANGED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_SWIPED','MESSAGE_DELETED','MESSAGE_SWIPE_DELETED','MESSAGE_RECEIVED']){
-        try{appScope.chatListeners.push(appScope.hostAdapter.subscribe(name,async()=>{
-          if(appScope.disposed)return;
-          if(name==='MESSAGE_RECEIVED'){
-            if(!appScope.workspace?.isCurrent()||appScope.state.stale)requestChatFollow({content:true});
-            else if(!sourceEventRelevant(name))rememberModuleSources();
-            return;
-          }
-          if(name==='MESSAGE_UPDATED'&&moduleMetadataOnly()){void appScope.syncModulesQuietly();return;}
-          let sameRef=false;
-          if(name==='CHAT_CHANGED'&&appScope.workspace?.isCurrent()&&!appScope.state.stale){
-            const epoch=appScope.epoch;
-            try{
-              const ref=await appScope.hostAdapter.currentRef();
-              sameRef=Boolean(ref)&&stableStringify(ref)===appScope.boundRefKey;
-            }catch{/* Unavailable identity retains the reload path. */}
-            if(appScope.disposed||epoch!==appScope.epoch)return;
-          }
-          if(!sourceEventRelevant(name,{sameRef})){rememberModuleSources();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();return;}
-          invalidate(name);requestChatFollow({content:name!=='CHAT_CHANGED'});
-        }));}catch{/* Opening the panel still verifies the current ref. */}
-      }
+      watch(appScope.chatListeners);
       requestChatFollow();
     })();
     try{await appScope.trackingStart;}catch(error){appScope.trackingStart=null;throw error;}
@@ -142,7 +236,7 @@ async function followCurrentChat({returnState=true}={}){
 function rememberModuleSources(){
     const context=mvuContext(appScope.host),chat=context?.chat;
     appScope.moduleSourceBaseline=Array.isArray(chat)?chat.map(appScope.moduleStamp):null;
-    try{const id=context?.getCurrentChatId?.();appScope.moduleSourceChatId=typeof id==='string'&&id?id:null;}catch{appScope.moduleSourceChatId=null;}
+    try{const id=context?.getCurrentChatId?.()??context?.chatId;appScope.moduleSourceChatId=typeof id==='string'&&id?id:null;}catch{appScope.moduleSourceChatId=null;}
   }
 
 function sourceEventRelevant(reason,{sameRef=false}={}){
@@ -241,7 +335,7 @@ async function open({enable = true, expectedRef, passive=false,rebind=false} = {
     await stopListeners(); checkOpen(); await clearPrompt(); checkOpen();
     appScope.hostAdapter ??= new HostAdapter(appScope.host);
     appScope.workspace=null;appScope.boundScope=null;appScope.boundRefKey=null;appScope.state.cards=[];appScope.state.records={};appScope.state.batches=[];appScope.state.deletedRecords=[];appScope.state.progress='';appScope.modules.clear();appScope.state.status='loading';appScope.notify();
-    const result = await appScope.core.bindCurrentChat({rebind,expectedRef:target,signal:opener.signal,check:checkOpen});
+    const result = await appScope.core.bindCurrentChat({rebind,externalSourceWatcher:true,expectedRef:target,signal:opener.signal,check:checkOpen});
     await checkTarget();
     if (result.status !== 'ready' || result.persistence !== 'available') throw Object.assign(new Error((appScope.core.readViewState?.()??appScope.core.state).errorMessage ?? '当前聊天尚未保存或宿主存储不可用'),{code:result.errorCode??'PERSISTENCE_UNAVAILABLE'});
     checkOpen();
@@ -263,9 +357,7 @@ async function open({enable = true, expectedRef, passive=false,rebind=false} = {
     await appScope.migrateWorkspace();
     const normalizedBatchRows=await appScope.normalizeBatchRanges(openingBatchRows);
     checkOpen();
-    for (const name of ['CHAT_CHANGED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_SWIPED','MESSAGE_DELETED','MESSAGE_SWIPE_DELETED']) {
-      try { appScope.bindings.push(appScope.hostAdapter.subscribe(name, async () => {if(appScope.tracking)return;if(name==='MESSAGE_UPDATED'&&moduleMetadataOnly()){await appScope.syncModulesQuietly();return;}if(!sourceEventRelevant(name)){rememberModuleSources();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();return;}invalidate(name);})); } catch { /* no automatic activation without final hook */ }
-    }
+    if (!appScope.tracking) watch(appScope.bindings);
     appScope.state.status = 'ready';
     const [memoryResult,personaResult]=await Promise.allSettled([
       appScope.refresh({boundOnly:true,savedOnly:true,openingBatchRows:normalizedBatchRows}),
@@ -299,6 +391,8 @@ async function open({enable = true, expectedRef, passive=false,rebind=false} = {
         appScope.personaWorldbook.applyCardPrompt(payload,appScope.enabled&&appScope.core.settings.dynamicPersonaEnabled&&!auxiliaryInjectionReason({messages:payload?.chat})?appScope.dynamicPersona.profiles():[]);
       }));}catch{/* Original card remains when the host has no structured prompt event. */}
       appScope.bindings.push(appScope.hostAdapter.subscribe('CHAT_COMPLETION_SETTINGS_READY', async payload => {
+        await watcher?.flush();
+        if(appScope.state.stale)return;
         if(auxiliaryInjectionReason(payload)){
           if(appScope.injectedPayloads.has(payload))return;
           await appScope.personaWorldbook.finalize(payload,[]);
@@ -342,9 +436,6 @@ async function open({enable = true, expectedRef, passive=false,rebind=false} = {
         }finally{preparation.finish();appScope.injecting--;appScope.providerScheduler.setForeground?.(appScope.foregroundBusy());if(!appScope.foregroundBusy()){wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();}}
       }));
       try{appScope.bindings.push(appScope.hostAdapter.subscribe('WORLDINFO_ENTRIES_LOADED',async payload=>{if(!appScope.enabled)return;try{const enabled=appScope.core.settings.dynamicPersonaEnabled;if(enabled)await appScope.dynamicPersona.ensureSources();await appScope.personaWorldbook.applyLoaded(payload,enabled&&appScope.core.settings.dynamicPersonaEnabled?appScope.dynamicPersona.profiles():[],{shieldEnabled:appScope.core.settings.dynamicPersonaShieldStatic!==false,unshieldedAddrs:new Set(appScope.state.dynamicPersona?.unshieldedAddrs??[])});}catch(error){void appScope.reportError(error,{task:'persona',stage:'prepare'});}}));}catch{/* Optional capability must not disable automatic summary. */}
-      // TT awaits event listeners. Never attach the model's lifetime to the
-      // reply-render/save event; coalesce notifications into one background job.
-      appScope.bindings.push(appScope.hostAdapter.subscribe('MESSAGE_RECEIVED',messageId=>{void Promise.resolve().then(appScope.syncModulesQuietly);appScope.queueAutomaticSummary(messageId);appScope.dynamicPersona.wake();}));
       const events=appScope.host.Mvu?.events;
       for(const name of [events?.VARIABLE_INITIALIZED??'mag_variable_initiailized',events?.VARIABLE_UPDATE_ENDED??'mag_variable_update_ended']){
         const eventOn=appScope.host.eventOn??appScope.host.TavernHelper?.eventOn,eventRemove=appScope.host.eventRemoveListener??appScope.host.TavernHelper?.eventRemoveListener;

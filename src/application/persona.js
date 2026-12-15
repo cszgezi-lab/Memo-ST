@@ -28,18 +28,20 @@ function queueDynamicPersona({catchUp=false}={}){
     return appScope.personaLaunch;
   }
 
-function retryDynamicPersonaManualBatch(options){
-    assertNoRetrospective();
-    if(appScope.personaLaunch)return appScope.personaLaunch;
-    const token=appScope.epoch,command=appScope.personaCommandVersion;
-    const guard=()=>{appScope.assertCurrent(token);if(command!==appScope.personaCommandVersion||!appScope.enabled)throw Object.assign(new Error('人设单批重试已取消'),{code:'CANCELED'});};
-    const work=appScope.logged('persona',async()=>{
-      guard();await appScope.dynamicPersona.load();guard();
-      if(!appScope.core.settings.dynamicPersonaEnabled)await appScope.saveSettings({dynamicPersonaEnabled:true});guard();
-      return appScope.dynamicPersona.resumeManualBatch(options);
+function retryDynamicPersonaManualBatch(options = {}){
+    return reservePersonaCommand(async () => {
+      if (!appScope.enabled) throw new Error('请先启用插件');
+      const guard = appScope.personaCommandVersion;
+      await appScope.dynamicPersona.load({savedOnly:true});
+      appScope.assertCurrent();
+      if (guard !== appScope.personaCommandVersion) throw Object.assign(new Error('CANCELED'),{code:'CANCELED'});
+      const plan = appScope.dynamicPersona.state.manualPlan;
+      const selected = plan?.items?.find((row,i) => options.id ? row.id === options.id :
+        Number.isInteger(options.index) ? i === options.index :
+        row.startIndex === options.startIndex && row.endIndex === options.endIndex);
+      if (!selected) throw new Error('请选择未完成的人物批次');
+      return appScope.dynamicPersona.manageBatches([appScope.dynamicPersona.batchKeyOf(selected,true)],'retry');
     });
-    appScope.personaLaunch=work.finally(()=>{appScope.personaLaunch=null;appScope.dynamicPersona.wake();appScope.notify();});
-    return appScope.personaLaunch;
   }
 
 async function manageDynamicPersonaCandidate(action,options){

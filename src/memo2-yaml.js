@@ -4,6 +4,7 @@
  * Zero external dependencies; designed for LLM output resilience.
  */
 
+import { SummaryResponseError } from './errors.js';
 import { cleanMemo2RenderedBlock } from './memo2-prose-cleaner.js';
 
 const TOP_SECTION_ALIASES = new Map([
@@ -54,6 +55,9 @@ const TOP_SECTION_ALIASES = new Map([
 ]);
 
 const EVENT_FIELD_ALIASES = new Map([
+  ['thread_ids', 'thread_ids'], ['threadIds', 'thread_ids'], ['importance', 'importance'], ['importanceLevel', 'importanceLevel'],
+  ['source_spans', 'source_spans'], ['source_refs', 'source_refs'], ['quote_refs', 'quote_refs'],
+  ['salience', 'salience'], ['QUOTES', 'keyDialogues'], ['quotes', 'keyDialogues'],
   ['目标', 'targetEvent'], ['目标事件', 'targetEvent'], ['对应事件', 'targetEvent'], ['事件编号', 'targetEvent'], ['targetEvent', 'targetEvent'],
   ['标题', 'title'], ['事件', 'title'], ['事件名', 'title'], ['title', 'title'],
   ['状态', 'status'], ['事件状态', 'status'], ['进度', 'status'], ['status', 'status'],
@@ -82,6 +86,8 @@ const SECTION_FIELD_ALIASES = Object.freeze({
   ]),
   microSummaries: EVENT_FIELD_ALIASES,
   characterUpdates: new Map([
+    ['salience','salience'], ['proof_refs','proof_refs'],
+    ...['item_id', 'kind', 'expires_at', 'op', 'holder', 'from', 'recipient', 'tracked', 'thread_ref', 'epoch', 'rev'].map(k => [k, k]),
     ['姓名', 'name'], ['人物', 'name'], ['角色', 'name'], ['名称', 'name'], ['name', 'name'],
     ['定位', 'role'], ['角色定位', 'role'], ['剧情定位', 'role'], ['role', 'role'],
     ['属性', 'attributes'], ['人物属性', 'attributes'], ['核心属性', 'attributes'], ['attributes', 'attributes'],
@@ -92,6 +98,7 @@ const SECTION_FIELD_ALIASES = Object.freeze({
     ['时间', 'time'], ['故事时间', 'time'], ['time', 'time'],
   ]),
   relationshipShifts: new Map([
+    ['salience','salience'], ['proof_refs','proof_refs'],
     ['双方', 'pair'], ['人物', 'pair'], ['关系双方', 'pair'], ['pair', 'pair'],
     ['楼层', 'floors'], ['依据楼层', 'floors'], ['来源楼层', 'floors'], ['floors', 'floors'],
     ['时间', 'time'], ['time', 'time'],
@@ -100,6 +107,10 @@ const SECTION_FIELD_ALIASES = Object.freeze({
     ['知情', 'knownBy'], ['知情人', 'knownBy'], ['knownBy', 'knownBy'],
   ]),
   longThreads: new Map([
+    ['salience','salience'], ['proof_refs','proof_refs'],
+    ...['immutable_anchor', 'mutable_progress', 'thread_id', 'prev_ref', 'epoch', 'op'].map(k => [k, k]),
+    ['原始约定', 'immutable_anchor'], ['原始原话', 'immutable_anchor'], ['原约定', 'immutable_anchor'], ['原委', 'immutable_anchor'],
+    ['最新动向', 'mutable_progress'], ['最新进展', 'mutable_progress'], ['动向', 'mutable_progress'],
     ['标题', 'title'], ['线索', 'title'], ['约定', 'title'], ['title', 'title'],
     ['状态', 'status'], ['进度', 'status'], ['status', 'status'],
     ['楼层', 'floors'], ['依据楼层', 'floors'], ['来源楼层', 'floors'], ['floors', 'floors'],
@@ -121,6 +132,7 @@ const SECTION_FIELD_ALIASES = Object.freeze({
 });
 
 const DIALOGUE_SUBFIELD_ALIASES = new Map([
+  ['quote', 'text'], ['dialogue', 'text'], ['subkey', 'text'],
   ['说话人', 'speaker'], ['发言人', 'speaker'], ['角色', 'speaker'], ['speaker', 'speaker'],
   ['对谁', 'to'], ['对象', 'to'], ['受话人', 'to'], ['听者', 'to'], ['to', 'to'],
   ['原话', 'text'], ['台词', 'text'], ['内容', 'text'], ['句子', 'text'], ['text', 'text'],
@@ -129,9 +141,33 @@ const DIALOGUE_SUBFIELD_ALIASES = new Map([
   ['楼层', 'floors'], ['依据楼层', 'floors'], ['floors', 'floors'],
 ]);
 
-const LIST_FIELDS = new Set(['participants', 'searchCues', 'knownBy', 'pair', 'keyDialogues', 'evolution']);
+const LIST_FIELDS = new Set(['participants', 'searchCues', 'knownBy', 'pair', 'keyDialogues', 'evolution', 'thread_ids', 'source_spans', 'source_refs', 'quote_refs', 'proof_refs']);
+
+export function validThreadId(raw) {
+  return typeof raw === 'string' && /^[\p{L}\p{N}_.:/-]{1,192}$/u.test(raw) ? raw : '';
+}
+
+export function threadIds(raw) {
+  return parseInlineList(Array.isArray(raw) ? raw.filter(i => typeof i === 'string') : typeof raw === 'string' ? raw : '').filter(validThreadId);
+}
+
+export function priorityValue(raw, max = 5) {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return undefined;
+  return /^(?:[1-9]|10)$/u.test(String(raw)) && Number(raw) <= max ? Number(raw) : undefined;
+}
+
+function normalizeMetadata(node) {
+  for (const k of ['salience', 'importance', 'importanceLevel']) {
+    if (!Object.hasOwn(node, k)) continue;
+    const n = priorityValue(node[k], k === 'importance' ? 10 : 5);
+    if (n === undefined) delete node[k];
+    else node[k] = n;
+  }
+  if (Object.hasOwn(node, 'thread_ids')) node.thread_ids = threadIds(node.thread_ids);
+  for (const k of ['thread_id', 'prev_ref']) if (Object.hasOwn(node, k) && !validThreadId(node[k])) delete node[k];
+}
 const OPTIONAL_LIST_FIELDS = new Set(['location']);
-const PROSE_FIELDS = new Set(['summary', 'body', 'change', 'content', 'infoGap', 'aftermath', 'value', 'personaShift', 'innerLife']);
+const PROSE_FIELDS = new Set(['summary', 'body', 'change', 'content', 'immutable_anchor', 'mutable_progress', 'infoGap', 'aftermath', 'value', 'personaShift', 'innerLife']);
 
 function trimQuotes(text) {
   const s = String(text ?? '').trim();
@@ -158,7 +194,7 @@ export function parseInlineList(raw) {
 
 export function parseFloorSpan(raw) {
   if (Array.isArray(raw)) {
-    const nums = raw.map(Number).filter(n => Number.isInteger(n) && n >= 0);
+    const nums = raw.map(Number).filter(n => Number.isSafeInteger(n) && n >= 0);
     return [...new Set(nums)].sort((a, b) => a - b);
   }
   const s = String(raw ?? '').trim();
@@ -169,6 +205,7 @@ export function parseFloorSpan(raw) {
     const range = /^(\d+)\s*[-–—~至到]\s*(\d+)$/u.exec(clean);
     if (range) {
       const a = Number(range[1]), b = Number(range[2]);
+      if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) continue;
       const lo = Math.min(a, b), hi = Math.max(a, b);
       if (hi - lo <= 500) {
         for (let i = lo; i <= hi; i++) floors.add(i);
@@ -179,7 +216,7 @@ export function parseFloorSpan(raw) {
       continue;
     }
     const single = /^(\d+)$/u.exec(clean);
-    if (single) floors.add(Number(single[1]));
+    if (single && Number.isSafeInteger(Number(single[1]))) floors.add(Number(single[1]));
   }
   return [...floors].sort((a, b) => a - b);
 }
@@ -190,6 +227,7 @@ export function parseFloorSpan(raw) {
  */
 export function stripProvenanceFloors(text) {
   if (typeof text !== 'string' || !text) return '';
+  if (!/\d|来源|楼层|批次|floorIndex|sourceFloors|[ \t]{2}|\n{3}/iu.test(text)) return text.trim();
   return text
     .replace(/[（(]\s*(?:来源[:：]?\s*)?(?:第\s*\d+(?:\s*[-–—~至]\s*\d+)?\s*楼|#\s*\d+(?:\s*[-–—~]\s*#?\d+)?|MVU\s*#\d+[^）)]*)\s*[）)]/gu, '')
     .replace(/\[\s*(?:来源[:：]?\s*)?(?:第\s*\d+(?:\s*[-–—~至]\s*\d+)?\s*楼|#\s*\d+(?:\s*[-–—~]\s*#?\d+)?|批次\s*\d+)\s*\]/gu, '')
@@ -197,16 +235,16 @@ export function stripProvenanceFloors(text) {
     .replace(/第\s*\d{1,4}(?:\s*[-–—~至]\s*\d{1,4})?\s*楼(?:\s*[:：])?/gu, '')
     .replace(/(?<![0-9一二三四五六七八九十零第])[1-9]\d{1,3}\s*楼(?!梯|道|顶|下|上|层|房|宇|阁|栋|号)/gu, '')
     .replace(/\b(?:floor|floorIndex)\s*[:=]\s*\d+\b/giu, '')
-    .replace(/(?<![\u4e00-\u9fff0-9])#\d{1,5}(?![\u4e00-\u9fff0-9])/gu, '')
+    .replace(/(?<![一-鿿0-9])#\d{1,5}(?![一-鿿0-9])/gu, '')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
 function unwrapCodeFence(rawText) {
-  let text = String(rawText ?? '').replace(/\r\n?/g, '\n').trim();
+  let text = String(rawText ?? '').replace(/\r\n?/g, '\n').trimStart();
   const fenced = /```(?:yaml|yml|json)?\s*\n([\s\S]*?)```/i.exec(text);
-  if (fenced) text = fenced[1].trim();
+  if (fenced) text = fenced[1].trimStart();
   return text;
 }
 
@@ -225,6 +263,89 @@ function splitKeyVal(line) {
 
 const BOGUS_BLOCK_MARKER_RE = /^(?:\||\|-|\|\+|>|>-|>\+)$/u;
 
+const BLOCK_HEADER = /^([|>])([1-9][+-]?|[+-][1-9]?)?(?:[ \t]+#.*)?$/u;
+
+function quoteScalar(raw) {
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    try { return JSON.parse(raw); } catch { return raw.slice(1, -1); }
+  }
+  if (raw.startsWith("'") && raw.endsWith("'")) return raw.slice(1, -1).replace(/''/g, "'");
+  return raw;
+}
+
+function dialogueList(raw) {
+  if (/^(?:无|空|null|none|\[\]|\{\}|-)$/iu.test(raw)) return [];
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    try { return sanitizeKeyDialogues(JSON.parse(raw)); } catch { return parseInlineList(raw); }
+  }
+  const text = quoteScalar(raw);
+  return [text !== raw && BLOCK_HEADER.test(text) ? { text, style: 'quoted' } : text];
+}
+
+function readListBlock(lines, headerRow, base, marker) {
+  const format = marker[1], flags = marker[2] ?? '';
+  const digit = Number(flags.match(/[1-9]/u)?.[0] ?? 0);
+  let indent = digit ? base + digit : null;
+  const parts = [];
+  let next = headerRow + 1;
+  for (; next < lines.length; next++) {
+    const line = lines[next];
+    const spaces = line.match(/^ */u)[0].length;
+    if (line[spaces] === '\t' && (indent == null || spaces < indent)) throw new Error('INVALID_INDENT@' + (next + 1));
+    if (line.trim()) {
+      if (spaces <= base) break;
+      indent ??= spaces;
+      if (spaces < indent) throw new Error('INVALID_INDENT@' + (next + 1));
+    }
+    parts.push(line);
+  }
+  const body = parts.map(line => line.slice(indent ?? line.length));
+  if (next < lines.length && body.length) body.push('');
+  let text = body.join('\n');
+  if (format === '>') text = text.replace(/([^\n]+)(\n+)(?=[^\s])/gu, (all, line, breaks) =>
+    /^[ \t]/u.test(line) ? all : line + (breaks.length === 1 ? ' ' : breaks.slice(1)));
+  if (!flags.includes('+')) {
+    const keep = !flags.includes('-') && text.endsWith('\n') && text.trim();
+    text = text.replace(/\n+$/u, '') + (keep ? '\n' : '');
+  }
+  return { next, text };
+}
+
+export function sanitizeKeyDialogues(input) {
+  const seen = new Set();
+  return (Array.isArray(input) ? input : [input]).filter(item => {
+    const text = typeof item === 'string' ? item : item?.text;
+    if (typeof text !== 'string' || !text.trim()) return false;
+    if (BLOCK_HEADER.test(text.trim()) && item?.style !== 'quoted') return false;
+    const id = JSON.stringify([item?.speaker ?? '', item?.to ?? '', text]);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+function historicalFacts(people) {
+  const lines = [];
+  for (const person of people) {
+    for (const fact of person.facts ?? []) {
+      if (!fact.historical || !Number.isSafeInteger(fact.floor)) continue;
+      lines.push('    - ' + JSON.stringify([person.subject, 'as_of=' + fact.floor, fact.label, fact.value]));
+    }
+  }
+  return lines.length ? ['  历史记录（仅截至所示时点）:', ...lines].join('\n') : '';
+}
+
+function appendQuotes(lines, input, indent) {
+  const pad = ' '.repeat(indent);
+  const values = sanitizeKeyDialogues(input);
+  if (!values.length) return;
+  lines.push(pad + '关键原话:');
+  for (const item of values) {
+    const text = typeof item === 'string' ? item : (item.speaker ? item.speaker + '：' : '') + item.text;
+    lines.push(pad + '  - ' + JSON.stringify(text));
+  }
+}
+
 function isValidAttributeKey(key, val = '') {
   const k = String(key ?? '').trim();
   if (!k || k.length > 18) return false;
@@ -240,6 +361,10 @@ function parseInlineAttributeMap(raw) {
   if (typeof raw === 'object' && !Array.isArray(raw)) {
     for (const [k, v] of Object.entries(raw)) {
       const ck = trimQuotes(k);
+      if (ck === 'K_ITEMS' && v && typeof v === 'object' && !Array.isArray(v) && validThreadId(v.item_id)) {
+        out[ck] = v;
+        continue;
+      }
       const cv = trimQuotes(v);
       if (ck && cv && !BOGUS_BLOCK_MARKER_RE.test(cv) && !/^(?:无|空|null|none)$/i.test(cv)) {
         if (isValidAttributeKey(ck, cv)) out[ck] = cv;
@@ -316,20 +441,22 @@ function normalizeObjectFields(obj, aliasMap) {
       res.attributes = Array.isArray(v)
         ? parseInlineAttributeMap(v.map(x => typeof x === 'object' ? `${x.field ?? x.key ?? ''}: ${x.value ?? x.to ?? ''}` : String(x ?? '')).join('；'))
         : parseInlineAttributeMap(v);
-    } else if (field === 'keyDialogues' && Array.isArray(v)) {
-      res.keyDialogues = v.map(item => {
-        if (!item || typeof item !== 'object') return trimQuotes(item);
+    } else if (field === 'keyDialogues') {
+      res.keyDialogues = sanitizeKeyDialogues((Array.isArray(v) ? v : [v]).map(item => {
+        if (!item || typeof item !== 'object') return item;
         const mapped = {};
         for (const [sk, sv] of Object.entries(item)) {
           const sf = DIALOGUE_SUBFIELD_ALIASES.get(sk.trim());
-          if (sf && sv != null) mapped[sf] = trimQuotes(sv);
+          if (sf && sv != null) mapped[sf] = sf === 'text' ? sv : trimQuotes(sv);
         }
         return Object.keys(mapped).length ? mapped : null;
-      }).filter(Boolean);
-    } else if (LIST_FIELDS.has(field)) res[field] = parseInlineList(v);
+      }));
+    } else if (field === 'thread_ids') res[field] = threadIds(v);
+    else if (LIST_FIELDS.has(field)) res[field] = parseInlineList(v);
     else if (OPTIONAL_LIST_FIELDS.has(field)) res[field] = Array.isArray(v) ? parseInlineList(v) : trimQuotes(v);
     else res[field] = typeof v === 'string' ? v.trim() : v;
   }
+  normalizeMetadata(res);
   return res;
 }
 
@@ -378,12 +505,32 @@ export function parseMemo2Yaml(rawText) {
   let blockBaseIndent = -1;
   let matchedSections = 0;
 
+  let i = 0;
+  const readScalar = (raw, base, dialogue = false) => {
+    const marker = BLOCK_HEADER.exec(raw);
+    if (!marker) return dialogue ? quoteScalar(raw) : trimQuotes(raw);
+    const block = readListBlock(lines, i, base, marker);
+    i = block.next - 1;
+    return block.text;
+  };
+  const setDialogueField = (obj, key, raw, base) => {
+    const field = DIALOGUE_SUBFIELD_ALIASES.get(key);
+    const value = readScalar(raw, base, field === 'text');
+    obj[field] = value;
+    if (field === 'text' && raw !== value && /^["']/u.test(raw) && BLOCK_HEADER.test(value)) obj.style = 'quoted';
+  };
   const commitFieldValue = (target, field, rawVal, fieldIndent = -1) => {
     if (!target || !field) return;
     currentSubObject = null;
     attrBlockKey = null;
     attrBlockIndent = -1;
     itemFieldIndent = fieldIndent;
+    if (LIST_FIELDS.has(field) && BLOCK_HEADER.test(rawVal)) {
+      currentField = field;
+      blockMode = false;
+      target[field] = [readScalar(rawVal, fieldIndent)];
+      return;
+    }
     if (rawVal === '|' || rawVal === '|-' || rawVal === '>' || rawVal === '>-') {
       target[field] = '';
       currentField = field;
@@ -407,7 +554,7 @@ export function parseMemo2Yaml(rawText) {
       return;
     }
     if (LIST_FIELDS.has(field)) {
-      target[field] = parseInlineList(rawVal);
+      target[field] = field === 'keyDialogues' ? dialogueList(rawVal) : parseInlineList(rawVal);
     } else if (OPTIONAL_LIST_FIELDS.has(field)) {
       target[field] = rawVal.startsWith('[') ? parseInlineList(rawVal) : trimQuotes(rawVal);
     } else {
@@ -429,7 +576,7 @@ export function parseMemo2Yaml(rawText) {
     return currentItem;
   };
 
-  for (let i = 0; i < lines.length; i++) {
+  for (; i < lines.length; i++) {
     const rawLine = lines[i];
     const indent = rawLine.length - rawLine.trimStart().length;
     const trimmed = rawLine.trim();
@@ -531,18 +678,23 @@ export function parseMemo2Yaml(rawText) {
       // Could be a sub-list element under a list field (e.g. 关键原话 / 关键台词 / 参与人 / 检索线索 / 知情)
       if (currentItem && currentField && (LIST_FIELDS.has(currentField) || OPTIONAL_LIST_FIELDS.has(currentField))) {
         const kv = splitKeyVal(afterDash);
-        const isDialogueSub = currentField === 'keyDialogues' && kv && DIALOGUE_SUBFIELD_ALIASES.has(kv.key);
+        const isDialogueSub = currentField === 'keyDialogues' && kv && DIALOGUE_SUBFIELD_ALIASES.has(kv.key) && indent >= itemFieldIndent;
         const isSectionField = !isDialogueSub && kv && fieldMap?.has(kv.key) && (itemFieldIndent < 0 || indent <= itemFieldIndent);
         if (!isSectionField && afterDash) {
           if (!Array.isArray(currentItem[currentField])) {
             currentItem[currentField] = currentItem[currentField] ? [currentItem[currentField]] : [];
           }
           if (isDialogueSub) {
-            currentSubObject = { [DIALOGUE_SUBFIELD_ALIASES.get(kv.key)]: trimQuotes(kv.val) };
+            currentSubObject = {};
+            setDialogueField(currentSubObject, kv.key, kv.val, indent + trimmed.indexOf(afterDash));
             currentItem[currentField].push(currentSubObject);
           } else {
             currentSubObject = null;
-            if (!/^(?:无|空|\[\])$/u.test(afterDash)) currentItem[currentField].push(trimQuotes(afterDash));
+            if (!/^(?:无|空|\[\])$/u.test(afterDash)) {
+              const isQuote = currentField === 'keyDialogues';
+              const text = readScalar(afterDash, indent, isQuote);
+              currentItem[currentField].push(isQuote && /^["']/u.test(afterDash) && BLOCK_HEADER.test(text) ? { text, style: 'quoted' } : text);
+            }
           }
           blockMode = false;
           continue;
@@ -605,15 +757,19 @@ export function parseMemo2Yaml(rawText) {
         continue;
       }
     }
-    if (currentItem && currentField === 'keyDialogues' && currentSubObject && (itemFieldIndent < 0 || indent > itemFieldIndent)) {
+    if (currentItem && currentField === 'keyDialogues' && (itemFieldIndent < 0 || indent > itemFieldIndent)) {
       const kv = splitKeyVal(trimmed);
       if (kv && DIALOGUE_SUBFIELD_ALIASES.has(kv.key)) {
-        currentSubObject[DIALOGUE_SUBFIELD_ALIASES.get(kv.key)] = trimQuotes(kv.val);
+        if (!currentSubObject) {
+          currentSubObject = {};
+          currentItem[currentField].push(currentSubObject);
+        }
+        setDialogueField(currentSubObject, kv.key, kv.val, indent);
         continue;
       }
       if (kv && fieldMap?.has(kv.key) && itemFieldIndent >= 0 && indent <= itemFieldIndent) {
         currentSubObject = null;
-      } else if (currentSubObject.text) {
+      } else if (currentSubObject?.text) {
         currentSubObject.text = `${currentSubObject.text}\n${trimQuotes(trimmed)}`;
         continue;
       }
@@ -655,8 +811,10 @@ export function parseMemo2Yaml(rawText) {
   const cleanTree = node => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) { node.forEach(cleanTree); return; }
+    normalizeMetadata(node);
     for (const [k, v] of Object.entries(node)) {
-      if (typeof v === 'string') node[k] = v.trim();
+      if (k === 'keyDialogues') node[k] = sanitizeKeyDialogues(v);
+      else if (typeof v === 'string') node[k] = v.trim();
       else if (Array.isArray(v)) {
         const seenStr = new Set();
         node[k] = v.map(x => {
@@ -763,7 +921,9 @@ export function renderRecallYaml({
         ['后续影响', item.aftermath],
       ]) {
         if (!v || (Array.isArray(v) && !v.length)) continue;
-        if ((k === '关键原话' || k === '经过要点') && Array.isArray(v)) {
+        if (k === '关键原话') {
+          appendQuotes(lines, v, 4);
+        } else if (k === '经过要点' && Array.isArray(v)) {
           const cleanList = v.map(q => stripProvenanceFloors(String(q ?? '')).trim()).filter(Boolean);
           if (!cleanList.length) continue;
           lines.push(`    ${k}:`);
@@ -787,6 +947,7 @@ export function renderRecallYaml({
           const rendered = yamlField(k, v, 6);
           if (rendered) lines.push(rendered);
         }
+        appendQuotes(lines, macro.keyDialogues, 6);
       }
     }
     if (hotMicros.length) {
@@ -805,7 +966,9 @@ export function renderRecallYaml({
           ['信息差', micro.infoGap],
         ]) {
           if (!v || (Array.isArray(v) && !v.length)) continue;
-          if ((k === '经过要点' || k === '关键原话') && Array.isArray(v)) {
+          if (k === '关键原话') {
+            appendQuotes(lines, v, 6);
+          } else if (k === '经过要点' && Array.isArray(v)) {
             const cleanList = v.map(q => stripProvenanceFloors(String(q ?? '')).trim()).filter(Boolean);
             if (!cleanList.length) continue;
             lines.push(`      ${k}:`);
@@ -860,6 +1023,7 @@ export function renderRecallYaml({
         for (const fact of person.facts ?? []) {
           const cleanVal = String(fact?.value ?? '').trim();
           if (!cleanVal || BOGUS_BLOCK_MARKER_RE.test(cleanVal)) continue;
+          if (fact.historical) continue;
           const fLine = yamlField(stripProvenanceFloors(fact.label), cleanVal, 6);
           if (fLine) factLines.push(fLine);
         }
@@ -872,6 +1036,8 @@ export function renderRecallYaml({
         lines.push(...personBlocks);
       }
     }
+    const past = historicalFacts(characterFacts);
+    if (past) lines.push(past);
     if (epistemicGuards.length) {
       lines.push('  在场人物未知事项:');
       for (const g of epistemicGuards) {
@@ -885,16 +1051,29 @@ export function renderRecallYaml({
     const lines = ['未了事项:'];
     for (const thread of activeThreads) {
       const cleanTitle = stripProvenanceFloors(thread.title);
+      const cleanOrigin = stripProvenanceFloors(thread.origin || '');
+      const cleanProgress = stripProvenanceFloors(thread.progress || '');
       const cleanContent = stripProvenanceFloors(thread.content || '');
+      const hasSplit = Boolean(cleanOrigin && cleanProgress && cleanOrigin !== cleanProgress);
       const titlePrefix = cleanTitle.replace(/…$/u, '');
-      const redundantContent = cleanContent && titlePrefix.length >= 12 && (cleanContent === cleanTitle || cleanContent.startsWith(titlePrefix));
+      const redundantContent = !hasSplit && cleanContent && titlePrefix.length >= 12 && (cleanContent === cleanTitle || cleanContent.startsWith(titlePrefix));
       lines.push(`  - 标题: ${redundantContent ? cleanContent : cleanTitle}`);
-      for (const [k, v] of [
-        ['状态', thread.status],
-        ['相关人', thread.participants],
-        ['内容', redundantContent ? '' : cleanContent],
-        ['知情', thread.knownBy?.length ? thread.knownBy : null],
-      ]) {
+      const rows = hasSplit
+        ? [
+            ['状态', thread.status],
+            ['相关人', thread.participants],
+            ['原始约定', cleanOrigin],
+            ['过往进展', thread.history],
+            ['最新动向', cleanProgress],
+            ['知情', thread.knownBy?.length ? thread.knownBy : null],
+          ]
+        : [
+            ['状态', thread.status],
+            ['相关人', thread.participants],
+            ['内容', redundantContent ? '' : cleanContent],
+            ['知情', thread.knownBy?.length ? thread.knownBy : null],
+          ];
+      for (const [k, v] of rows) {
         const rendered = yamlField(k, v, 4);
         if (rendered) lines.push(rendered);
       }
@@ -913,11 +1092,14 @@ export function renderRecallYaml({
         ['参与人', item.participants],
         ['经过要点', item.evolutionSteps],
         ['经过', item.body],
+        ['关键原话', item.keyDialogues],
         ['知情人', item.knownBy?.length ? item.knownBy : null],
         ['信息差', item.infoGap],
       ]) {
         if (!v || (Array.isArray(v) && !v.length)) continue;
-        if (k === '经过要点' && Array.isArray(v)) {
+        if (k === '关键原话') {
+          appendQuotes(lines, v, 4);
+        } else if (k === '经过要点' && Array.isArray(v)) {
           const cleanList = v.map(q => stripProvenanceFloors(String(q ?? '')).trim()).filter(Boolean);
           if (!cleanList.length) continue;
           lines.push('    经过要点:');
@@ -981,6 +1163,10 @@ export function renderSummaryStateSnapshot({
   if (existingEvents.length) {
     const lines = ['已有事件:'];
     for (const ev of existingEvents) {
+      if (ev.compact) {
+        lines.push('  - {编号: ' + ev.code + ', 标题: ' + JSON.stringify(ev.title) + '}');
+        continue;
+      }
       lines.push(`  - 编号: ${ev.code}`);
       lines.push(`    标题: ${ev.title}`);
       if (ev.status) lines.push(`    状态: ${ev.status}`);
@@ -1013,11 +1199,28 @@ export function renderSummaryStateSnapshot({
   if (activeThreads.length) {
     const lines = ['当前进行中长期伏笔:'];
     for (const t of activeThreads) {
+      if (t.compact) {
+        const fields = ['thread_id: ' + t.thread_id, '标题: ' + JSON.stringify(t.title), 'prev_ref: ' + t.prev_ref];
+        if (t.epoch > 1) fields.push('epoch: ' + t.epoch);
+        lines.push('  - {' + fields.join(', ') + '}');
+        continue;
+      }
       lines.push(`  - 标题: ${t.title}`);
+      if (validThreadId(t.thread_id)) lines.push('    thread_id: ' + t.thread_id);
+      if (Number.isSafeInteger(t.epoch) && t.epoch > 0) lines.push('    epoch: ' + t.epoch);
+      if (validThreadId(t.prev_ref)) lines.push('    prev_ref: ' + t.prev_ref);
       lines.push(`    状态: ${t.status || '进行中'}`);
       if (t.participants?.length) lines.push(`    相关人: ${yamlInlineList(t.participants)}`);
-      const cLine = yamlField('内容', t.content, 4, { stripFloors: false });
-      if (cLine) lines.push(cLine);
+      if (t.origin && t.progress && t.origin !== t.progress) {
+        const oLine = yamlField('原始约定', t.origin, 4, { stripFloors: false });
+        const pLine = yamlField('最新动向', t.progress, 4, { stripFloors: false });
+        if (oLine) lines.push(oLine);
+        if (t.history) lines.push(yamlField('过往进展', t.history, 4, { stripFloors: false }));
+        if (pLine) lines.push(pLine);
+      } else {
+        const cLine = yamlField('内容', t.content, 4, { stripFloors: false });
+        if (cLine) lines.push(cLine);
+      }
     }
     parts.push(lines.join('\n'));
   }
@@ -1036,12 +1239,21 @@ export function renderSummaryStateSnapshot({
       lines.push(`  - 姓名: ${p.subject}`);
       if (p.roleLabel) lines.push(`    当前定位: ${p.roleLabel}`);
       for (const f of p.facts ?? []) {
+        if (f.historical) {
+          if (f.milestone && Number.isSafeInteger(f.floor)) {
+            const item = yamlField('as_of_' + f.floor + '_' + f.label,f.value,4,{stripFloors:false});
+            if (item) lines.push(item);
+          }
+          continue;
+        }
         const fLine = yamlField(f.label, f.value, 4, { stripFloors: false });
         if (fLine) lines.push(fLine);
       }
     }
     parts.push(lines.join('\n'));
   }
+  const past = historicalFacts(existingCharacterFacts);
+  if (past) parts.push(past.trimStart());
   if (diyStates.length) {
     const lines = ['既有DIY字段状态:'];
     for (const d of diyStates) {
@@ -1069,4 +1281,144 @@ export function renderSummaryStateSnapshot({
     parts.push(lines.join('\n'));
   }
   return parts.join('\n\n') || '当前暂无前序长期状态，按本批正文直接建立。';
+}
+
+function memo2StructureError() {
+  const error = new SummaryResponseError('incomplete_yaml', { stage: 'parse_content', reason: 'output_truncated' });
+  error.code = 'MODEL_OUTPUT_TRUNCATED';
+  throw error;
+}
+
+function closedMemo2Scalar(value) {
+  if (!/^[\[{'"]/.test(value)) return true;
+  const stack = [];
+  let quote = '';
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (quote) {
+      if (c === '\\' && quote === '"') { i++; continue; }
+      if (c !== quote) continue;
+      if (c === "'" && value[i + 1] === "'") { i++; continue; }
+      quote = '';
+    } else if ((c === "'" || c === '"') && (!i || /[\s[:,{]/.test(value[i - 1]))) quote = c;
+    else if (c === '[' || c === '{') stack.push(c === '[' ? ']' : '}');
+    else if ((c === ']' || c === '}') && stack.pop() !== c) return false;
+    if (!quote && !stack.length) return /^\s*(?:#.*)?$/.test(value.slice(i + 1));
+  }
+  return false;
+}
+
+function completeMemo2Text(input, focus) {
+  const fail = memo2StructureError;
+  let text = String(input ?? '').replace(/\r\n?/g, '\n').trimStart();
+  const fence = /^([~\x60]{3,})(?:ya?ml|json)?[ \t]*\n/i.exec(text);
+  if (fence) {
+    const body = text.slice(fence[0].length).trimEnd();
+    const close = body.lastIndexOf('\n');
+    if (close < 0 || body.slice(close + 1).trim() !== fence[1]) fail();
+    text = body.slice(0, close + 1);
+  }
+  if (!text.trim() || /^(?:\x60{3,}|~{3,})/m.test(text)) fail();
+  let section, row, rowIndent, pending, literal, dialogue, listIndent, lastField, lastDepth;
+  const finish = () => {
+    if (dialogue && !dialogue.text) fail();
+    dialogue = null;
+    if (!row) return;
+    const has = (...names) => names.some(k => row.has(k));
+    if (section === 'eventUpdates' && !has('targetEvent')) fail();
+    if (['eventUpdates','microSummaries','focusArchive'].includes(section) &&
+        (!has('title','targetEvent') || !has('body'))) fail();
+    if (!focus && ['eventUpdates','microSummaries'].includes(section) &&
+        has('status') && has('salience') && has('thread_ids') && !has('floors')) fail();
+    if (section === 'characterUpdates' && (!has('name') || !has('attributes','personaShift','innerLife','keyDialogues','role'))) fail();
+    if (section === 'relationshipShifts' && (!has('pair') || !has('change','stage'))) fail();
+    if (section === 'longThreads' && (!has('title') || !has('immutable_anchor','mutable_progress','content'))) fail();
+    if (section === 'diyUpdates' && !has('value')) fail();
+    if (section === 'macroSummary' && !has('summary')) fail();
+    row = null;
+  };
+  if (text.startsWith('{')) {
+    let obj;
+    try { obj = JSON.parse(text); } catch { fail(); }
+    if (Array.isArray(obj.events) && (Array.isArray(obj.summaryView) || obj.coverage || Array.isArray(obj.awarenessChanges))) return text;
+    const result = normalizeJsonResult(obj);
+    if (!result) fail();
+    for (const [name, rows] of Object.entries(result)) {
+      if (!SECTION_FIELD_ALIASES[name] || !rows) continue;
+      section = name;
+      for (const item of Array.isArray(rows) ? rows : [rows]) {
+        row = new Set(Object.keys(item).filter(key => String(item[key] ?? '').trim()));
+        finish();
+      }
+    }
+    return text;
+  }
+  for (const raw of text.split('\n')) {
+    let line = raw.trim();
+    if (!line) continue;
+    const indent = raw.length - raw.trimStart().length;
+    if (literal != null) {
+      if (indent > literal) { pending = null; continue; }
+      literal = null;
+    }
+    if (/^#|^(?:---|\.\.\.)$/.test(line)) continue;
+    const dash = /^-(?:\s|$)/.test(line);
+    if (pending && indent <= pending.indent && !(dash && pending.list && indent === pending.indent)) fail();
+    pending = null;
+    if (dash) line = line.slice(1).trimStart();
+    if (!line) fail();
+    const kv = splitKeyVal(line);
+    const top = !dash && !indent && kv && TOP_SECTION_ALIASES.get(kv.key);
+    if (top) {
+      finish();
+      section = top;
+      rowIndent = null;
+      listIndent = null;
+      if (section === 'focusArchive' || section === 'macroSummary') row = new Set();
+    } else if (dash && (rowIndent == null || indent <= rowIndent) && !['focusArchive','macroSummary'].includes(section)) {
+      finish();
+      row = new Set();
+      rowIndent = indent;
+      listIndent = null;
+    }
+    if (!section) fail();
+    const depth = indent + (dash ? 2 : 0);
+    if (dialogue && (indent < dialogue.indent || (dash && indent === dialogue.indent))) {
+      if (!dialogue.text) fail();
+      dialogue = null;
+    }
+    if (!top && lastField === 'keyDialogues' && dash && indent > listIndent && kv && DIALOGUE_SUBFIELD_ALIASES.has(kv.key)) {
+      dialogue = { indent, text: false };
+    }
+    const key = kv && (dialogue ? DIALOGUE_SUBFIELD_ALIASES : SECTION_FIELD_ALIASES[section])?.get(kv.key);
+    if (!top && key && !dialogue) {
+      if (row?.has(key) && !dash && depth === rowIndent + 2) fail();
+      row?.add(key);
+      lastField = key;
+      lastDepth = depth;
+      listIndent = LIST_FIELDS.has(key) ? depth : null;
+    }
+    if (dialogue && key === 'text') dialogue.text = true;
+    const val = kv ? kv.val : line;
+    if (!kv && !dash && !(depth > lastDepth && ['body','summary','content','immutable_anchor','mutable_progress','text'].includes(lastField))) fail();
+    if (!val || /^#(?:\s|$)/.test(val) || BLOCK_HEADER.test(val)) {
+      if (!val && key === 'infoGap') continue;
+      pending = { indent: depth, list: Boolean(top || LIST_FIELDS.has(key)) };
+      if (BLOCK_HEADER.test(val)) literal = depth;
+    } else if (!closedMemo2Scalar(val)) fail();
+    else if (key === 'floors' && /[-,~、，]\s*$/.test(val)) fail();
+    else if (['body','title','text','summary','name','targetEvent'].includes(key) && /^(?:""|'')$/.test(val)) fail();
+  }
+  if (pending || !section || (focus && !row) || (!focus && section === 'focusArchive')) fail();
+  finish();
+  return text;
+}
+
+export function parseCompleteMemo2Yaml(input, { focus = false } = {}) {
+  const parsed = parseMemo2Yaml(completeMemo2Text(input, focus));
+  if (focus) {
+    const event = parsed.focusArchive ?? parsed.eventUpdates?.[0] ?? parsed.microSummaries?.[0] ?? parsed.macroSummary;
+    if (!(event?.body ?? event?.summary)?.trim()) memo2StructureError();
+  } else if (parsed.focusArchive) memo2StructureError();
+  return parsed;
 }

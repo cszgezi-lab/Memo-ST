@@ -1,4 +1,4 @@
-import {SummaryResponseError,ShiyiError} from './errors.js';
+import {SummaryResponseError,ShiyiError,checkOutputEnvelope,incompleteOutput} from './errors.js';
 import {nativeStreamErrorCode} from './diagnostics.js';
 import {providerEnvelopeFailure} from './product-feedback.js';
 
@@ -6,6 +6,137 @@ const invalid=(reason='stream_invalid',details={})=>{throw new SummaryResponseEr
 // Relays may append an empty legacy placeholder alongside modern tool_calls.
 // Accept only empty known fields; never consume an actual legacy tool call.
 const emptyLegacyCall=value=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.entries(value).every(([key,part])=>(key==='name'||key==='arguments')&&part==='');
+export function stripThinking(value){
+  if(typeof value!=='string'||!/<\/?think\b/i.test(value))return value;
+  let depth=0,cursor=0,text='';
+  for(const match of value.matchAll(/<(\/?)think\b[^>]*>/gi)){
+    if(match[1]){
+      if(!depth)incompleteOutput();
+      depth--;
+      if(!depth)cursor=match.index+match[0].length;
+    }else{
+      if(!depth)text+=value.slice(cursor,match.index);
+      depth++;
+    }
+  }
+  if(depth||/<\/?think\b[^>]*$/i.test(value))incompleteOutput();
+  return (text+value.slice(cursor)).replace(/^(?:[ \t]*\r?\n)+/,'');
+}
+
+const hidden=part=>part?.thought===true||/^(?:thinking(?:_delta)?|redacted_thinking|reasoning(?:_content|_text|_summary_text)?|thought|signature_delta)$/i.test(part?.type??'');
+function visible(value){
+  if(value==null)return '';
+  if(typeof value==='string')return value;
+  if(!Array.isArray(value))invalid();
+  return value.map(part=>{
+    checkOutputEnvelope(part);
+    if(typeof part==='string')return part;
+    if(!part||hidden(part))return '';
+    if(typeof part.text==='string')return part.text;
+    if(typeof part.text?.value==='string')return part.text.value;
+    if(part.type==='text'||part.type==='output_text')invalid();
+    return '';
+  }).join('');
+}
+
+export function rejectionHints(value){
+  const error=value?.error??value;
+  const message=[typeof error==='string'?error:error?.message,error?.param,error?.code,value?.message].filter(v=>typeof v==='string').join(' ');
+  return {
+    ...(/\bmax_tokens\b/i.test(message)?{rejectMaxTokens:true}:{}),
+    ...(/\btemperature\b/i.test(message)?{rejectTemperature:true}:{}),
+    ...(/\b(?:stream(?:ing)?|non[-_ ]stream(?:ing)?|sse|event[-_ ]stream)\b/i.test(message)?{rejectStream:true}:{})
+  };
+}
+
+function reportedFailure(value){
+  const error=providerEnvelopeFailure({...value,...(typeof value.error==='object'?value.error:{message:value.error})});
+  const status={authentication_error:401,permission_error:403,invalid_request_error:400,rate_limit_error:429,not_found_error:404,overloaded_error:529};
+  const type=value.error?.type;
+  if(!error.details?.status&&Object.hasOwn(status,type))error.details={...error.details,status:status[type]};
+  return error;
+}
+
+function upstream(value){
+  const error=reportedFailure(value);
+  error.details={...error.details,...rejectionHints(value),stage:'parse_envelope',reason:'upstream_error'};
+  if(error.details.upstreamHint==='content_blocked')incompleteOutput(true);
+  throw error;
+}
+
+function tokenUsage(value){
+  const u=value.usage??value.usageMetadata;
+  if(!u)return {};
+  const input=u.prompt_tokens??u.input_tokens??u.promptTokenCount;
+  const output=u.completion_tokens??u.output_tokens??u.candidatesTokenCount;
+  const total=u.total_tokens??u.totalTokenCount??(Number.isFinite(input)&&Number.isFinite(output)?input+output:undefined);
+  return {usage:{...u,...(input!=null?{prompt_tokens:input}:{}),...(output!=null?{completion_tokens:output}:{}),...(total!=null?{total_tokens:total}:{})}};
+}
+
+function asChat(value,text,reason='stop',calls=[]){
+  const message={role:'assistant',content:stripThinking(text),...(calls.length?{tool_calls:calls}:{})};
+  return {object:'chat.completion',...(value.model?{model:value.model}:{}),choices:[{index:0,message,finish_reason:calls.length?'tool_calls':reason}],...tokenUsage(value)};
+}
+
+export function normalizeChatResponse(value){
+  if(typeof value==='string')return stripThinking(value);
+  if(!value||typeof value!=='object')return value;
+  checkOutputEnvelope(value);
+  if(value.error)upstream(value);
+  if(Array.isArray(value.choices)&&value.choices.length){
+    const choices=value.choices.map(choice=>{
+      checkOutputEnvelope(choice);
+      const m=choice?.message??(typeof choice?.text==='string'?{role:'assistant',content:choice.text}:null);
+      if(!m||typeof m!=='object')return choice;
+      checkOutputEnvelope(m);
+      const {reasoning,reasoning_content,reasoning_details,thinking,...message}=m;
+      return {...choice,message:{...message,content:stripThinking(visible(m.content))}};
+    });
+    return {...value,choices};
+  }
+  if(Array.isArray(value.candidates)){
+    if(value.candidates.length!==1)invalid();
+    const candidate=value.candidates[0];
+    checkOutputEnvelope(candidate);
+    checkOutputEnvelope(candidate?.content);
+    const parts=candidate?.content?.parts??[];
+    if(!Array.isArray(parts))invalid();
+    const reason=candidate?.finishReason??candidate?.finish_reason;
+    if(reason&&!/^stop$/i.test(reason))incompleteOutput();
+    const calls=parts.filter(part=>!hidden(part)&&part?.functionCall).map(({functionCall:f},index)=>{
+      if(!f.name||!f.args||typeof f.args!=='object'||Array.isArray(f.args))invalid();
+      return {index,id:f.id??'gemini-call-'+index,type:'function',function:{name:f.name,arguments:JSON.stringify(f.args)}};
+    });
+    return asChat(value,visible(parts),reason?'stop':null,calls);
+  }
+  if(value.object==='response'||Array.isArray(value.output)||typeof value.output_text==='string'){
+    if(value.status&&value.status!=='completed')incompleteOutput();
+    const parts=(value.output??[]).map(item=>{
+      checkOutputEnvelope(item);
+      if(hidden(item))return '';
+      if(item?.status&&item.status!=='completed')incompleteOutput();
+      return visible(item?.content??(item?.type==='output_text'?[item]:[]));
+    }).join('');
+    const top=typeof value.output_text==='string'?value.output_text:'';
+    if(top&&parts&&stripThinking(top).trim()!==stripThinking(parts).trim())incompleteOutput();
+    return asChat(value,top||parts);
+  }
+  if(Array.isArray(value.content)||value.type==='message'||value.stop_reason!=null){
+    const calls=Array.isArray(value.content)?value.content.filter(p=>p?.type==='tool_use').map((p,index)=>{
+      if(!p.name||!p.input||typeof p.input!=='object'||Array.isArray(p.input))invalid();
+      return {index,id:p.id,type:'function',function:{name:p.name,arguments:JSON.stringify(p.input)}};
+    }):[];
+    return asChat(value,visible(value.content),'stop',calls);
+  }
+  if(typeof value.body==='string')return {...value,body:stripThinking(value.body)};
+  if(typeof value.content==='string')return {...value,content:stripThinking(value.content)};
+  return value;
+}
+
+function dropped(){
+  try{incompleteOutput();}catch(error){error.details.protocolDrop=true;throw error;}
+}
+
 export function createEventStreamFraming(onData){
   let pending='',trailingCR='',first=true;
   function consume(event){
@@ -26,32 +157,119 @@ export function createEventStreamFraming(onData){
 export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
   let done=false,finish=null,usage,model,chunks=0,refusal='',tool=null;
   const content=[];
+  let native='',nativeStop=false,chat=false;
+  const blocks=new Map(), responseParts=new Map();
+  function nativeFrame(value){
+    const type=String(value?.type??'');
+    if(type==='ping'||type==='keepalive')return true;
+    const protocol=type.startsWith('response.')?'responses':/^(?:message_(?:start|delta|stop)|content_block_(?:start|delta|stop))$/.test(type)?'anthropic':'';
+    if(!protocol)return false;
+    if(chat||nativeStop||native&&native!==protocol)invalid();
+    native=protocol;
+    checkOutputEnvelope(value.delta);
+    if(protocol==='responses'){
+      const response=value.response;
+      checkOutputEnvelope(response);
+      if(Array.isArray(value.item?.content))for(const part of value.item.content)checkOutputEnvelope(part);
+      checkOutputEnvelope(value.item);
+      checkOutputEnvelope(value.part);
+      if(response?.error)upstream(response);
+      if(type==='response.incomplete'||type==='response.failed'||type==='response.cancelled')incompleteOutput();
+      if(type.startsWith('response.refusal.'))incompleteOutput(true);
+      const key=(value.output_index??0)+':'+(value.content_index??0);
+      if(type==='response.output_text.delta'){
+        if(typeof value.delta!=='string')invalid();
+        responseParts.set(key,(responseParts.get(key)??'')+value.delta);
+      }else if(type==='response.output_text.done'){
+        if(typeof value.text!=='string'||responseParts.has(key)&&value.text!==responseParts.get(key))invalid();
+        responseParts.set(key,value.text);
+      }else if(type==='response.completed'){
+        const result=normalizeChatResponse({...response,object:'response'});
+        const full=result.choices[0].message.content;
+        const seen=stripThinking([...responseParts.values()].join(''));
+        if(seen&&full&&seen!==full)invalid();
+        content.push(full||seen);
+        usage=result.usage;
+        model=response?.model??model;
+        nativeStop=true;finish='stop';
+      }
+      return true;
+    }
+    const index=value.index??0;
+    if(type==='message_start'){
+      checkOutputEnvelope(value.message);
+      model=value.message?.model;
+      usage=value.message?.usage;
+    }else if(type==='content_block_start'){
+      if(finish||blocks.has(index))invalid();
+      const part=value.content_block;
+      checkOutputEnvelope(part);
+      if(part?.type==='tool_use')invalid();
+      blocks.set(index,hidden(part));
+      if(!hidden(part)&&part?.text)content.push(visible(part.text));
+    }else if(type==='content_block_delta'){
+      if(finish)invalid();
+      const delta=value.delta;
+      if(!delta||typeof delta!=='object')invalid();
+      if(!hidden(delta)&&!blocks.get(index)){
+        if(delta.type!=='text_delta'&&delta.text===undefined)invalid();
+        content.push(visible(delta.text));
+      }
+    }else if(type==='content_block_stop'){
+      blocks.delete(index);
+    }else if(type==='message_delta'){
+      const reason=value.delta?.stop_reason;
+      if(reason){
+        if(!['end_turn','stop_sequence','stop'].includes(reason)||blocks.size)invalid();
+        finish='stop';
+      }
+      if(value.usage)usage={...usage,...value.usage};
+    }else if(type==='message_stop'){
+      if(blocks.size)dropped();
+      nativeStop=true;
+      finish='stop';
+    }
+    return true;
+  }
   function consume(data){
     if(done)invalid('stream_invalid',{streamChunks:chunks});
     if(data.trim()==='[DONE]'){done=true;return;}
+    if(/^(?:ping|keep[-_ ]?alive)$/i.test(data.trim()))return;
     let value;try{value=JSON.parse(data);}catch{invalid('stream_invalid',{streamChunks:chunks});}
     chunks++;
+    checkOutputEnvelope(value);
     if(/^tauritavern-error-chunk-\d+$/.test(value?.id??'')){
       const error=providerEnvelopeFailure({message:value?.choices?.[0]?.delta?.content});
       const nativeErrorCode=nativeStreamErrorCode(value?.choices?.[0]?.delta?.content);
       throw new ShiyiError('native chat stream returned an error','PROVIDER_STREAM_ERROR',{...error.details,...(nativeErrorCode?{nativeErrorCode}:{}),reason:'stream_error',stage:'read_body',streamChunks:chunks,upstreamDetailsProvided:true});
     }
     if(value?.error){
-      const reported=providerEnvelopeFailure({...value,...(typeof value.error==='object'?value.error:{message:value.error})});
-      throw new ShiyiError('chat stream returned an error','PROVIDER_STREAM_ERROR',{...reported.details,reason:'stream_error',stage:'read_body',streamChunks:chunks,upstreamDetailsProvided:true});
+      const reported=reportedFailure(value);
+      throw new ShiyiError('chat stream returned an error','PROVIDER_STREAM_ERROR',{...reported.details,...rejectionHints(value),reason:'stream_error',stage:'read_body',streamChunks:chunks,upstreamDetailsProvided:true});
     }
-    if(!Array.isArray(value?.choices)||value.choices.length>1)invalid('stream_invalid',{streamChunks:chunks});
+    if(!value||typeof value!=='object'||Array.isArray(value))invalid();
+    if(nativeFrame(value))return;
     if(value.usage)usage=value.usage;
     if(typeof value.model==='string')model=value.model;
-    const choice=value.choices[0];if(!choice)return;
-    if(choice.index!==undefined&&choice.index!==0)invalid('stream_invalid',{streamChunks:chunks});
-    const delta=choice.delta;
-    if(!delta||typeof delta!=='object'||Array.isArray(delta)||delta.function_call!==undefined&&!emptyLegacyCall(delta.function_call))invalid('stream_invalid',{streamChunks:chunks});
-    if(delta.content!==undefined&&delta.content!==null){
-      if(typeof delta.content!=='string'||finish&&delta.content)invalid('stream_invalid',{streamChunks:chunks});
-      content.push(delta.content);
+    if(value.choices==null){
+      if(value.usage||Object.keys(value).every(key=>['id','created','model','system_fingerprint','object','service_tier','usage','heartbeat','ping'].includes(key)))return;
+      invalid();
     }
-    if(delta.tool_calls!==undefined){
+    if(!Array.isArray(value.choices)||value.choices.length>1)invalid();
+    if(!value.choices.length)return;
+    if(native)invalid();
+    chat=true;
+    const choice=value.choices[0];
+    if(!choice||typeof choice!=='object'||choice.index!==undefined&&choice.index!==0)invalid();
+    checkOutputEnvelope(choice);
+    const reason=choice.finish_reason??choice.finishReason;
+    const delta=choice.delta??choice.message??(reason!=null||value.usage||Object.keys(choice).every(k=>['index','delta','finish_reason','finishReason','logprobs'].includes(k))?{}:null);
+    checkOutputEnvelope(delta);
+    if(!delta||typeof delta!=='object'||Array.isArray(delta)||delta.function_call!=null&&!emptyLegacyCall(delta.function_call))invalid();
+    const text=visible(delta.content);
+    if(finish&&text)invalid();
+    if(text)content.push(text);
+    if(delta.tool_calls!=null){
       if(!Array.isArray(delta.tool_calls)||delta.tool_calls.length>1)invalid('stream_invalid',{streamChunks:chunks});
       for(const part of delta.tool_calls){
         if(finish||part?.index!==0||part.type!==undefined&&part.type!=='function'||part.function!==undefined&&(!part.function||typeof part.function!=='object'||Array.isArray(part.function)))invalid('stream_invalid',{streamChunks:chunks});
@@ -64,12 +282,16 @@ export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
     }
     // Reasoning stays outside stored memory and diagnostics.
     if(typeof delta.refusal==='string')refusal+=delta.refusal;
-    if(choice.finish_reason!=null){if(finish)invalid('stream_invalid',{streamChunks:chunks});finish=choice.finish_reason;}
+    if(reason!=null){
+      if(typeof reason!=='string'||!reason.trim()||finish&&finish!==reason||choice.finish_reason&&choice.finishReason&&choice.finish_reason!==choice.finishReason)invalid();
+      finish=reason;
+    }
   }
   const framing=createEventStreamFraming(consume);
   return {push:framing.push,finish(){
     framing.end();
-    const text=content.join('');
+    if(native&&!nativeStop)dropped();
+    const text=stripThinking(content.join(''));
     // Some relays put a standalone prompt-rejection notice in delta.content,
     // then send usage and DONE without finish_reason. Match this observed
     // notice at the start, not policy words quoted inside valid summary JSON.
@@ -88,10 +310,11 @@ export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
     // Summary callers may pass a complete JSON object onward without inventing
     // a finish reason. Their normal source, floor and schema validators decide
     // whether it can be saved. Never close brackets or recover a partial object.
-    const jsonComplete=allowUnmarkedJson&&!tool&&json&&typeof json==='object'&&!Array.isArray(json)&&Object.keys(json).length>0;
-    if(typeof finish!=='string'&&!jsonComplete)invalid('stream_incomplete',{streamChunks:chunks,responseChars:text.length+(tool?.function.arguments.length??0),finishReason:'missing',streamDone:done});
+    const jsonComplete=done&&allowUnmarkedJson&&!tool&&json&&typeof json==='object'&&!Array.isArray(json)&&Object.keys(json).length>0;
+    if((typeof finish!=='string'||!finish.trim())&&!jsonComplete)dropped();
+    if(!text.trim()&&!tool)dropped();
     if(tool&&finish!=='tool_calls'&&finish!=='length'&&finish!=='content_filter')invalid('stream_invalid',{streamChunks:chunks});
-    return {object:'chat.completion',...(model?{model}:{}),choices:[{index:0,message:{role:'assistant',content:content.join(''),...(tool?{tool_calls:[tool]}:{}),...(refusal?{refusal}:{})},finish_reason:finish}],...(usage?{usage}:{}),_shiyiStream:{streaming:true,streamChunks:chunks}};
+    return {object:'chat.completion',...(model?{model}:{}),choices:[{index:0,message:{role:'assistant',content:text,...(tool?{tool_calls:[tool]}:{}),...(refusal?{refusal}:{})},finish_reason:finish}],...tokenUsage({usage}),_shiyiStream:{streaming:true,streamChunks:chunks}};
   }};
 }
 export function parseChatEventStream(text){const parser=createChatEventStreamParser();parser.push(text);return parser.finish();}

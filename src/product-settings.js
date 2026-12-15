@@ -32,7 +32,7 @@ const DEFINITIONS = [
   {key:'focusSummaryFollowSummary',label:'重点沿用日常总结连接',defaultValue:true,type:'boolean',consumers:['ProductApplication.focusSummary']},
   {key:'focusSummaryEndpoint',label:'重点 API 地址',defaultValue:'',type:'string',maxLength:2048,consumers:['ProductApplication.focusSummary']},
   {key:'focusSummaryModel',label:'重点模型',defaultValue:'',type:'string',maxLength:240,consumers:['ProductApplication.focusSummary']},
-  {key:'focusSummaryEndpointMode',label:'重点地址模式',defaultValue:'base',type:'enum',values:['base','exact','gemini'],consumers:['ProductApplication.focusSummary']},
+  {key:'focusSummaryEndpointMode',label:'重点地址模式',defaultValue:'base',type:'enum',values:['base','exact','gemini','anthropic','responses'],consumers:['ProductApplication.focusSummary']},
   {key:'focusSummaryAuthMode',label:'重点认证方式',defaultValue:'bearer',type:'enum',values:['none','bearer','api-key'],consumers:['ProductApplication.focusSummary']},
   {key:'focusSummaryOutputTokens',label:'重点回复上限（Token，0为不限）',defaultValue:8192,type:'integer',min:0,max:131072,consumers:['ProductApplication.focusSummary']},
   {key:'focusSummaryDeadlineMs',label:'重点超时（毫秒）',defaultValue:300000,type:'integer',min:1000,max:600000,consumers:['ProductApplication.focusSummary']},
@@ -41,7 +41,7 @@ const DEFINITIONS = [
   {key:'personaReviewEnabled',label:'启用按角色辅助精修（额外调用，默认关闭）',defaultValue:false,type:'boolean',consumers:['PersonaRefinement']},
   {key:'personaReviewEndpoint',label:'人设精修 API 地址',defaultValue:'',type:'string',maxLength:2048,consumers:['PersonaRefinement']},
   {key:'personaReviewModel',label:'人设精修模型',defaultValue:'',type:'string',maxLength:240,consumers:['PersonaRefinement']},
-  {key:'personaReviewEndpointMode',label:'人设精修地址模式',defaultValue:'base',type:'enum',values:['base','exact'],consumers:['PersonaRefinement']},
+  {key:'personaReviewEndpointMode',label:'人设精修地址模式',defaultValue:'base',type:'enum',values:['base','exact','gemini','anthropic','responses'],consumers:['PersonaRefinement']},
   {key:'personaReviewAuthMode',label:'人设精修认证方式',defaultValue:'bearer',type:'enum',values:['none','bearer','api-key'],consumers:['PersonaRefinement']},
   {key:'personaReviewInputUnits',label:'精修输入上限（估算）',defaultValue:16000,type:'integer',min:2000,max:32000,consumers:['PersonaRefinement']},
   {key:'personaReviewOutputTokens',label:'精修输出上限（Token）',defaultValue:3072,type:'integer',min:512,max:8192,consumers:['PersonaRefinement']},
@@ -50,7 +50,7 @@ const DEFINITIONS = [
   {key:'knowledgeFollowAssistant',label:'资料分析沿用配置助手连接',defaultValue:true,type:'boolean',consumers:['ProductApplication.analyzeDocuments']},
   {key:'knowledgeEndpoint',label:'资料分析 API 地址',defaultValue:'',type:'string',maxLength:2048,consumers:['ProductApplication.analyzeDocuments']},
   {key:'knowledgeModel',label:'资料分析模型',defaultValue:'',type:'string',maxLength:240,consumers:['ProductApplication.analyzeDocuments']},
-  {key:'knowledgeEndpointMode',label:'资料分析地址模式',defaultValue:'base',type:'enum',values:['base','exact'],consumers:['ProductApplication.analyzeDocuments']},
+  {key:'knowledgeEndpointMode',label:'资料分析地址模式',defaultValue:'base',type:'enum',values:['base','exact','gemini','anthropic','responses'],consumers:['ProductApplication.analyzeDocuments']},
   {key:'knowledgeAuthMode',label:'资料分析认证方式',defaultValue:'bearer',type:'enum',values:['none','bearer','api-key'],consumers:['ProductApplication.analyzeDocuments']},
   {key:'knowledgeOutputTokens',label:'资料分析回复上限（Token）',defaultValue:4096,type:'integer',min:0,max:131072,consumers:['ProductApplication.analyzeDocuments']},
   {key:'narrativeExtraction',label:'正文提取规则',defaultValue:'',type:'string',maxLength:16384,consumers:['SummaryEngine','DynamicPersonaController','planQuality']},
@@ -65,7 +65,7 @@ const DEFINITIONS = [
   {key:'dynamicPersonaDeadlineMs',label:'人设请求超时（毫秒）',defaultValue:180000,type:'integer',min:1000,max:600000,consumers:['DynamicPersonaController']},
   {key:'dynamicPersonaEndpoint',label:'动态人设 API 地址',defaultValue:'',type:'string',maxLength:2048,consumers:['DynamicPersonaController']},
   {key:'dynamicPersonaModel',label:'动态人设模型',defaultValue:'',type:'string',maxLength:240,consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaEndpointMode',label:'动态人设地址模式',defaultValue:'base',type:'enum',values:['base','exact','gemini'],consumers:['DynamicPersonaController']},
+  {key:'dynamicPersonaEndpointMode',label:'动态人设地址模式',defaultValue:'base',type:'enum',values:['base','exact','gemini','anthropic','responses'],consumers:['DynamicPersonaController']},
   {key:'dynamicPersonaAuthMode',label:'动态人设认证方式',defaultValue:'bearer',type:'enum',values:['none','bearer','api-key'],consumers:['DynamicPersonaController']},
   {key:'dynamicPersonaPrompt',label:'动态人设预设',defaultValue:'',type:'string',maxLength:60000,consumers:['DynamicPersonaController']},
   {key:'dynamicPersonaMvuMode',label:'人物演绎主次',defaultValue:'narrative',type:'enum',values:['narrative','strict'],consumers:['DynamicPersonaController']},
@@ -75,7 +75,7 @@ const DEFINITIONS = [
   { key:'supplementFollowSummary', label:'辅助整理沿用总结模型', defaultValue:true, type:'boolean', consumers:['ProductApplication.supplement'] },
   { key:'supplementEndpoint', label:'辅助整理 API 地址', defaultValue:'', type:'string', maxLength:2048, consumers:['ProductApplication.supplement'] },
   { key:'supplementModel', label:'辅助整理模型', defaultValue:'', type:'string', maxLength:240, consumers:['ProductApplication.supplement'] },
-  { key:'supplementEndpointMode', label:'辅助整理地址模式', defaultValue:'base', type:'enum', values:['base','exact'], consumers:['ProductApplication.supplement'] },
+  { key:'supplementEndpointMode', label:'辅助整理地址模式', defaultValue:'base', type:'enum', values:['base','exact','gemini','anthropic','responses'], consumers:['ProductApplication.supplement'] },
   { key:'supplementAuthMode', label:'辅助整理认证方式', defaultValue:'bearer', type:'enum', values:['none','bearer','api-key'], consumers:['ProductApplication.supplement'] },
   { key: 'autoQualityEnabled', label: '总结后校对缺项与矛盾', defaultValue: false, type: 'boolean', consumers: ['ProductApplication.processQuality'] },
   { key: 'qualityBatchRecords', label: '每次校对条数', defaultValue: 6, type: 'integer', min: 1, max: 100, consumers: ['ProductApplication.processQuality','planQuality'] },
@@ -108,7 +108,7 @@ const DEFINITIONS = [
   { key: 'distributedStrategy', label: '分类通道策略', defaultValue: 'broadcast', type: 'enum', values: ['disabled', 'broadcast', 'leader_only'], consumers: ['ProductApplication.recall'] },
 
   { key: 'providerEndpoint', label: 'Provider 地址', defaultValue: '', type: 'string', maxLength: 2048, consumers: ['ProductShellController.transport', 'ProviderClient'] },
-  { key: 'providerEndpointMode', label: 'Provider 地址模式', defaultValue: 'base', type: 'enum', values: ['base', 'exact','gemini'], consumers: ['ProductShellController.transport', 'resolveProviderEndpoint'] },
+  { key: 'providerEndpointMode', label: 'Provider 地址模式', defaultValue: 'base', type: 'enum', values:['base','exact','gemini','anthropic','responses'], consumers: ['ProductShellController.transport', 'resolveProviderEndpoint'] },
   { key: 'providerModel', label: '总结模型', defaultValue: '', type: 'string', maxLength: 240, consumers: ['ProductShellController.transport', 'SummaryEngine'] },
   { key: 'providerAuthMode', label: '认证模式', defaultValue: 'bearer', type: 'enum', values: ['none', 'bearer', 'api-key'], consumers: ['ProductShellController.transport', 'ProviderClient'] },
   { key: 'embeddingEndpoint', label: 'Embedding 地址', defaultValue: '', type: 'string', maxLength: 2048, consumers: ['ProductApplication.vector'] },
@@ -124,7 +124,7 @@ const DEFINITIONS = [
   { key: 'assistantFollowSummary', label: '配置助手使用总结连接', defaultValue: true, type: 'boolean', consumers: ['ProductApplication.assistant'] },
   { key: 'assistantEndpoint', label: '助手 API 地址', defaultValue: '', type: 'string', maxLength: 2048, consumers: ['ProductApplication.assistant'] },
   { key: 'assistantModel', label: '助手模型', defaultValue: '', type: 'string', maxLength: 240, consumers: ['ProductApplication.assistant'] },
-  { key: 'assistantEndpointMode', label: '助手地址模式', defaultValue: 'base', type: 'enum', values: ['base', 'exact'], consumers: ['ProductApplication.assistant'] },
+  { key: 'assistantEndpointMode', label: '助手地址模式', defaultValue: 'base', type: 'enum', values:['base','exact','gemini','anthropic','responses'], consumers: ['ProductApplication.assistant'] },
   { key: 'assistantAuthMode', label: '助手认证方式', defaultValue: 'bearer', type: 'enum', values: ['none', 'bearer', 'api-key'], consumers: ['ProductApplication.assistant'] },
   { key: 'assistantBudgetUnits', label: '助手输入预算（估算）', defaultValue: 80000, type: 'integer', min: 2000, max: 1000000, consumers: ['ProductApplication.assistant'] },
   { key: 'assistantOutputTokens', label: '助手回复上限（Token）', defaultValue: 4096, type: 'integer', min: 0, max: 131072, consumers: ['ProductApplication.assistant'] },
@@ -164,7 +164,7 @@ export const PRODUCT_SETTING_REGISTRY = Object.freeze(Object.fromEntries(
 const PERSISTED_KEYS = Object.freeze(DEFINITIONS.filter((definition) => definition.persisted !== false).map((definition) => definition.key));
 
 function validateDefinition(definition, value) {
-  if(definition.key==='summaryPresets'){readSummaryPresets(value??'');return value??'';}
+  if(definition.key==='summaryPresets')return normalizePresets(value??'');
   if (definition.type === 'session-secret') return typeof value === 'string' ? value : '';
   if (definition.type === 'boolean') return Boolean(value);
   if (definition.type === 'integer') {
@@ -183,12 +183,17 @@ function validateDefinition(definition, value) {
 }
 
 /** UI and AI use identical strict validation; never silently claim a coerced plan applied. */
+function normalizePresets(value){
+  if(value==='')return '';
+  const parsed=readSummaryPresets(value);
+  return JSON.parse(value).items.some(item=>Object.hasOwn(item,'armor'))?JSON.stringify(parsed):value;
+}
+
 export function validateProductPatch(patch) {
   if (!isPlainObject(patch)) throw new Error('设置方案必须是对象');
   const result = {};
   for (const [key, value] of Object.entries(patch)) {
     const def = PRODUCT_SETTING_REGISTRY[key];
-    if(key==='summaryPresets')readSummaryPresets(value);
     if(key==='narrativeExtraction')getNarrativeConfig(value);
     if (!def || def.persisted === false) throw new Error(`不能通过设置方案修改字段：${key}`);
     if (def.type === 'boolean' && typeof value !== 'boolean') throw new Error(`${def.label}需要开关值`);
@@ -197,7 +202,7 @@ export function validateProductPatch(patch) {
     if (def.type === 'string' && (typeof value !== 'string' || value.length > def.maxLength)) throw new Error(`${def.label}格式或长度不正确`);
     if (/Endpoint$/.test(key) && value) { const url = new URL(value); if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('API 地址必须是无内嵌凭据的 HTTP(S) 地址'); }
     if (key === 'storyDate' && value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(`${value}T00:00:00Z`)) || new Date(`${value}T00:00:00Z`).toISOString().slice(0,10)!==value)) throw new Error('故事日期请使用有效的 YYYY-MM-DD；未知时留空');
-    result[key] = clone(value);
+    result[key] = key==='summaryPresets'?normalizePresets(value):clone(value);
   }
   return result;
 }

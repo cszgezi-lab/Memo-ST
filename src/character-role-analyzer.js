@@ -39,7 +39,7 @@ function toFlatCards(cardsOrRecords) {
   if (Array.isArray(cardsOrRecords)) return cardsOrRecords;
   if (!cardsOrRecords || typeof cardsOrRecords !== 'object') return [];
   const out = [];
-  for (const cat of ['events', 'entityFactChanges', 'relationshipChanges', 'personaChanges', 'commitmentChanges', 'performanceHints', 'awarenessChanges']) {
+  for (const cat of ['events', 'entityFactChanges', 'relationshipChanges', 'personaChanges', 'commitmentChanges', 'performanceHints']) {
     for (const r of cardsOrRecords[cat] ?? []) {
       if (r && !['retracted', 'superseded'].includes(r.lifecycleState)) {
         out.push(r.category ? r : { ...r, category: cat });
@@ -75,6 +75,7 @@ export function analyzeCharacterAutoRoles(cardsOrRecords = [], {
   dictionary = null,
   castingOverrides = {},
   playerName = '',
+  preparedEvents = null,
 } = {}) {
   const cleanPlayer = String(playerName ?? '').trim();
   const ovSig = Object.entries(castingOverrides ?? {})
@@ -98,7 +99,9 @@ export function analyzeCharacterAutoRoles(cardsOrRecords = [], {
   );
 
   const buckets = new Map();
+  const byName = new Map();
   const ensure = rawName => {
+    if (byName.has(rawName)) return byName.get(rawName);
     const canon = resolveName(rawName);
     if (!canon) return null;
     const key = foldName(canon);
@@ -119,11 +122,12 @@ export function analyzeCharacterAutoRoles(cardsOrRecords = [], {
         inferredRole: '',
       });
     }
+    byName.set(rawName,buckets.get(key));
     return buckets.get(key);
   };
 
   const recordFloors = (b, card) => {
-    const fl = sourceFloors(card).filter(f => Number.isInteger(f) && f >= 0);
+    const fl = (card.sourceFloors?.length ? card.sourceFloors : sourceFloors(card)).filter(f => Number.isInteger(f) && f >= 0);
     if (!fl.length) return -1;
     const maxF = Math.max(...fl);
     if (maxF > b.latestFloor) b.latestFloor = maxF;
@@ -141,7 +145,7 @@ function splitCleanActorNames(raw) {
 }
 
 // 1. Consolidated storylines give accurate event participation counts without fragment inflation
-  const consolidatedEvents = consolidateEvolvingEvents(cards, { includeFocus: true });
+  const consolidatedEvents = preparedEvents ?? consolidateEvolvingEvents(cards, { includeFocus: true, lazySummary: true });
   for (const ev of consolidatedEvents) {
     for (const p of splitCleanActorNames(ev.participants)) {
       const b = ensure(p);

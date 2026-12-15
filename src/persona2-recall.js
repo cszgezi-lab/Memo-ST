@@ -17,7 +17,7 @@
 import { foldName, personaIdentity } from './persona-identity.js';
 import { characterMemoryWeight } from './persona-casting.js';
 import { extractSceneSignals } from './product-recall-packing.js';
-import { renderPersonaGlobalYaml, renderPersonaDeltaYaml, renderTargetAttitudesBlock } from './persona2-yaml.js';
+import { budgetPersonaCanon, renderPersonaGlobalYaml, renderPersonaDeltaYaml, renderTargetAttitudesBlock } from './persona2-yaml.js';
 import { cleanMemo2RenderedBlock } from './memo2-prose-cleaner.js';
 
 export function buildPersonaInjection({
@@ -35,7 +35,8 @@ export function buildPersonaInjection({
   canonPresent = () => false,
   // (profile) => true for verbatim canon adoptions that were never evolved
   isPristine = () => false,
-  maxOnStage = 3,
+  maxOnStage = Infinity,
+  dynamicPersonaInputUnits = 24000,
   proseCleanEnabled = true,
 } = {}) {
   const activeProfiles = (profiles ?? []).filter(p => p && !p.deleted);
@@ -142,58 +143,31 @@ export function buildPersonaInjection({
   const nearEndTargetBlocks = [...directiveOnlyBlocks];
   let targetSlicesCount = 0;
   let canonKeptCount = 0;
-  let globalCharsUsed = 0;
-  const maxTotalGlobalChars = 4500;
   const placement = new Map();
-
-  const maxNearEndChars = 2400;
-  let nearEndCharsUsed = nearEndTargetBlocks.reduce((sum, b) => sum + b.length + 1, 0);
-
+  const input = Math.max(1000, Number(dynamicPersonaInputUnits) || 24000);
+  const budget = Math.floor(Math.min(input * 0.42, 10000 + Math.sqrt(input) * 25));
+  const globalPrefix = `【在场人物近况参考】\n`;
+  const targetPrefix = `【在场人物相处近况】\n仅对应当前同场对象，不套用到未在场的人。\n`;
+  const actors = [];
   for (const p of onStageProfiles) {
     const pKey = foldName(p.name);
     const replacedInWb = replacedWorldbookIds.has(p.id);
 
-    // Cabin 1 (Global YAML). Decide from what is really inside this prompt:
-    //  - our cabin already sits in the worldbook slot   -> nothing more
-    //  - the original card text is present, untouched    -> nothing more (it IS the profile)
-    //  - original present AND the profile has evolved    -> COMPACT DELTA ONLY (~300-900 chars!)
-    //    (NEVER re-dump 10,000-char appearance/background/original examples/canon_analysis!)
-    //  - neither present                                 -> compact fallback (<=1600 canon / <=2200 original)
-    //  - Hard total cap (4500 chars) prevents multi-character prompt bloat!
-    let mode = 'replaced';
-    if (!replacedInWb) {
-      const originalIn = canonPresent(p);
-      mode = originalIn ? (isPristine(p) ? 'canon' : 'companion') : 'full';
-      if (mode === 'canon') canonKeptCount++;
-      else {
-        const remainingBudget = Math.max(0, maxTotalGlobalChars - globalCharsUsed);
-        if (remainingBudget >= 180) {
-          const perCharCap = mode === 'companion'
-            ? Math.min(900, remainingBudget)
-            : Math.min(p.adoptedFromCanon ? 1600 : 2200, remainingBudget);
-          const globalYaml = p.yaml
-            ? (mode === 'companion'
-                ? renderPersonaDeltaYaml(p.yaml, {
-                    baselineCounts: p.baselineCounts ?? null,
-                    maxChars: perCharCap,
-                  })
-                : renderPersonaGlobalYaml(p.yaml, {
-                    includeCanonAnalysis: !p.adoptedFromCanon && (p.tier !== 'T3' || Boolean(p.yaml.canon_analysis)),
-                    compact: Boolean(p.adoptedFromCanon),
-                    maxChars: perCharCap,
-                  }))
-            : String(p.text ?? '').trim().slice(0, perCharCap);
-          if (globalYaml) {
-            const note = mode === 'companion' ? '（本局变化补充；原设定照常保留，有变动处以这里为准）' : '';
-            const block = `### ${p.name}${note}\n${globalYaml}`;
-            supplementalGlobals.push(block);
-            globalCharsUsed += block.length + 2;
-          }
-        }
-      }
-    }
+    const mode = replacedInWb ? 'replaced' : canonPresent(p) ? (isPristine(p) ? 'canon' : 'companion') : 'full';
     placement.set(p.id, mode);
-
+    if (mode === 'canon') canonKeptCount++;
+    const note = mode === 'companion' ? '（本局变化补充；原设定照常保留，有变动处以这里为准）' : '';
+    const header = `### ${p.name}${note}\n`;
+    const renderGlobal = maxChars => {
+      if (mode === 'replaced' || mode === 'canon' || maxChars <= header.length) return '';
+      const cap = maxChars - header.length;
+      const body = p.yaml
+        ? mode === 'companion'
+          ? renderPersonaDeltaYaml(p.yaml, { baselineCounts: p.baselineCounts, maxChars: cap })
+          : renderPersonaGlobalYaml(p.yaml, { includeCanonAnalysis: !p.adoptedFromCanon, maxChars: cap })
+        : budgetPersonaCanon(p.text, cap);
+      return body ? header + body : '';
+    };
     // Cabin 2 (Per-Target Attitude Slice): physically keep ONLY interlocutors present in onStageKeys
     const allTargets = Array.isArray(p.yaml?.target_attitudes) ? p.yaml.target_attitudes : [];
     const activeTargets = allTargets.filter(t => {
@@ -205,40 +179,74 @@ export function buildPersonaInjection({
       const tk = foldName(resolveCanonical(rawTarget));
       return Boolean(tk && tk !== pKey && onStageKeys.has(tk));
     });
-    targetSlicesCount += activeTargets.length;
 
     const directives = Object.hasOwn(directiveOverrides ?? {}, pKey)
       ? directiveOverrides[pKey]
       : (p.userDirectives ?? []);
 
-    const targetBlock = renderTargetAttitudesBlock(p.name, activeTargets, {
-      multiPerson,
-      userDirectives: directives,
+    const renderTarget = maxChars => renderTargetAttitudesBlock(p.name, activeTargets, {
+      multiPerson, userDirectives: directives, maxChars,
     });
-    if (targetBlock) {
-      const hasExplicitDirectives = (directives ?? []).some(s => String(s ?? '').trim());
-      if (hasExplicitDirectives || nearEndCharsUsed + targetBlock.length <= maxNearEndChars) {
-        nearEndTargetBlocks.push(targetBlock);
-        nearEndCharsUsed += targetBlock.length + 1;
-      }
-    }
+    const mandatory = renderTargetAttitudesBlock(p.name, [], { userDirectives: directives }).length;
+    actors.push({ name: p.name, mode, renderTarget, renderGlobal, mandatory,
+      globalDemand: renderGlobal(Infinity).length, targetDemand: renderTarget(Infinity).length - mandatory,
+      targets: activeTargets.length, weight: Math.max(2, weightOf(p.name)) });
   }
 
+  const allocate = (key, total) => {
+    const shares = actors.map(() => 0);
+    let available = Math.max(0, total);
+    while (available > 0) {
+      const live = actors.filter((item, i) => item[key] > shares[i]);
+      if (!live.length) break;
+      const weight = live.reduce((n, a) => n + Math.sqrt(a.weight), 0);
+      const unit = available / weight;
+      for (const item of live) {
+        const i = actors.indexOf(item);
+        const grant = Math.min(available, item[key] - shares[i], Math.max(1, Math.floor(unit * Math.sqrt(item.weight))));
+        shares[i] += grant;
+        available -= grant;
+      }
+    }
+    return shares;
+  };
+  const mandatoryChars = actors.reduce((n, a) => n + a.mandatory, directiveOnlyBlocks.join('\n').length);
+  const overhead = globalPrefix.length + targetPrefix.length + actors.length * 3 + 2;
+  const free = Math.max(0, budget - mandatoryChars - overhead);
+  const globalNeed = actors.reduce((n, a) => n + a.globalDemand, 0);
+  const targetShares = allocate('targetDemand', Math.max(Math.floor(free * 0.4), free - globalNeed));
+  let targetExtras = 0;
+  const trace = actors.map((a, i) => {
+    const targetCap = a.mandatory + targetShares[i];
+    const block = a.renderTarget(targetCap);
+    if (block) nearEndTargetBlocks.push(block);
+    targetExtras += block.length - a.mandatory;
+    const shown = (block.match(/^    - 对象: /gm) ?? []).length;
+    targetSlicesCount += shown;
+    return { name: a.name, mode: a.mode, targetCap, targetChars: block.length, targets: a.targets, shown };
+  });
+  const globalShares = allocate('globalDemand', free - targetExtras);
+  actors.forEach((a, i) => {
+    const block = a.renderGlobal(globalShares[i]);
+    if (block) supplementalGlobals.push(block);
+    Object.assign(trace[i], { globalDemand: a.globalDemand, globalCap: globalShares[i], globalChars: block.length });
+  });
   const rawGlobalBlockText = supplementalGlobals.length
-    ? `【在场人物近况参考】\n${supplementalGlobals.join('\n\n')}`
+    ? globalPrefix + supplementalGlobals.join('\n\n')
     : '';
   const globalBlockText = rawGlobalBlockText
     ? cleanMemo2RenderedBlock(rawGlobalBlockText, { enabled: proseCleanEnabled !== false })
     : '';
 
   const rawNearEndText = nearEndTargetBlocks.length
-    ? `【在场人物相处近况】\n仅对应当前同场对象，不套用到未在场的人。\n${nearEndTargetBlocks.join('\n')}`
+    ? targetPrefix + nearEndTargetBlocks.join('\n')
     : '';
   const nearEndText = rawNearEndText
     ? cleanMemo2RenderedBlock(rawNearEndText, { enabled: proseCleanEnabled !== false })
     : '';
 
   return {
+    budgetTrace: { budget, mandatoryChars, used: [globalBlockText, nearEndText].filter(Boolean).join('\n\n').length, actors: trace },
     globalBlockText,
     nearEndText,
     onStageKeys: [...onStageKeys],

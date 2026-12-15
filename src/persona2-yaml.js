@@ -582,7 +582,7 @@ function parsePersona2YamlUncached(rawText) {
  * Parse a packed multi-character YAML batch response (`characters: [ { name, status, ... }, ... ]`).
  * Also tolerates map-keyed `characters: { 角色A: { ... } }` or single-character fallback.
  */
-export function parsePersona2BatchYaml(rawText) {
+export function parsePersona2BatchYaml(rawText, { retainIncomplete = false } = {}) {
   const doc = parseLooseYamlDocument(rawText, { allowRootArray: true });
   if (!doc) return null;
   const rawList = Array.isArray(doc) ? doc : (doc.characters ?? doc.角色 ?? doc.人物 ?? null);
@@ -593,7 +593,7 @@ export function parsePersona2BatchYaml(rawText) {
       if (!item || typeof item !== 'object') continue;
       const name = String(item.name ?? item.姓名 ?? item.角色 ?? item.character_profile?.basic?.name ?? '').trim();
       const parsed = normalizePersonaDoc(item);
-      if (name && parsed) results.push({ name, parsed });
+      if (name && (parsed || retainIncomplete)) results.push({ name, parsed });
     }
     return results.length ? results : null;
   }
@@ -603,7 +603,7 @@ export function parsePersona2BatchYaml(rawText) {
       if (!item || typeof item !== 'object') continue;
       const name = String(item.name ?? keyName ?? '').trim();
       const parsed = normalizePersonaDoc(item);
-      if (name && parsed) results.push({ name, parsed });
+      if (name && (parsed || retainIncomplete)) results.push({ name, parsed });
     }
     return results.length ? results : null;
   }
@@ -716,18 +716,97 @@ function serializeYamlNode(node, indent = 0) {
   return '';
 }
 
-function truncateYamlText(text, maxChars = 0) {
-  const s = String(text ?? '').trim();
-  if (!maxChars || s.length <= maxChars) return s;
-  const lines = s.split('\n');
-  const out = [];
-  let used = 0;
-  for (const line of lines) {
-    if (used + line.length + 1 > maxChars && out.length > 0) break;
-    out.push(line);
-    used += line.length + 1;
+function renderBudgetedNode(node, maxChars, full = serializeYamlNode(node)) {
+  if (!maxChars || full.length <= maxChars) return full;
+  const pieces = [];
+  const collect = (value, path = []) => {
+    if (value == null || value === '') return;
+    const field = path.at(-1);
+    if (Array.isArray(value)) {
+      value.forEach((entry, index) => {
+        const priority = field === 'target_attitudes' ? 0 : field === 'boundaries' ? 1 : 4;
+        pieces.push({ path, index, entry, priority: priority + (index === value.length - 1 ? 0 : 5) });
+      });
+    } else if (typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) collect(child, [...path, key]);
+    } else {
+      const evolved = typeof value === 'string' && value.includes(EVOLUTION_MARKER);
+      const priority = evolved || path.some(k => k.startsWith('evolved_')) ? 2
+        : field === 'name' ? 3
+        : path.some(k => ['core_traits', 'speaking_habits', 'voice_and_mannerisms', 'boundaries'].includes(k)) ? 5
+        : path.some(k => ['appearance', 'background', 'canon_analysis'].includes(k)) ? 12 : 8;
+      pieces.push({ path, entry: value, priority, evolved });
+    }
+  };
+  collect(node);
+  const selected = Object.create(null);
+  let text = '';
+  for (const { path, index, entry, evolved } of pieces.reverse().sort((a, b) => a.priority - b.priority)) {
+    if (text.length + 3 >= maxChars || !path.length) continue;
+    let cursor = selected;
+    for (const part of path.slice(0, -1)) cursor = cursor[part] ??= Object.create(null);
+    const field = path.at(-1);
+    const place = value => {
+      if (index != null) (cursor[field] ??= []).unshift(value);
+      else cursor[field] = value;
+      const candidate = serializeYamlNode(selected);
+      if (candidate.length <= maxChars) {
+        text = candidate;
+        return true;
+      }
+      if (index != null) cursor[field].shift();
+      else delete cursor[field];
+      return false;
+    };
+    const available = maxChars - text.length;
+    const reserve = Math.max(8, Math.floor(maxChars * 0.23));
+    const largeTarget = field === 'target_attitudes' && serializeYamlNode([entry]).length > maxChars * 0.5;
+    const largeBoundary = field === 'boundaries' && typeof entry === 'string' && entry.length > reserve;
+    if (!largeTarget && !largeBoundary && place(entry)) continue;
+    if (evolved && place(entry.slice(entry.lastIndexOf(EVOLUTION_MARKER)))) continue;
+    if (field === 'target_attitudes' && entry?.target) {
+      for (const key of ['attitude_and_register', 'address', 'public_vs_private']) {
+        if (entry[key] && place({ target: entry.target, [key]: fitPersonaText(entry[key], reserve) })) break;
+      }
+    } else if (typeof entry === 'string' && field !== 'name' && available > 32) {
+      const cap = Math.min(field === 'boundaries' ? reserve : available, available - path.join('').length - 26);
+      const value = fitPersonaText(entry, cap);
+      if (value) place(value);
+    }
   }
-  return out.join('\n').trimEnd();
+  return text;
+}
+
+export function budgetPersonaCanon(raw, maxChars) {
+  const text = String(raw ?? '').trim();
+  if (text.length <= maxChars) return text;
+  if (/^(?:character_profile|character_info|expression_guide|target_attitudes|canon_analysis)\s*:/m.test(text)) {
+    const doc = parseLooseYamlDocument(text);
+    if (doc) {
+      const result = renderBudgetedNode(doc, maxChars);
+      if (result) return result;
+    }
+  }
+  return fitPersonaText(text, maxChars);
+}
+
+function fitPersonaText(raw, maxChars) {
+  const text = String(raw ?? '').trim();
+  if (text.length <= maxChars) return text;
+  if (maxChars < 4) return '';
+  const units = text.split(/\n+/u).flatMap(line => line.length <= maxChars ? [line] : line.split(/(?<=[.!?。！？])\s*/u));
+  const selected = [];
+  let used = 0;
+  for (let i = units.length - 1; i >= 0; i--) {
+    if (!units[i] || used + units[i].length > maxChars) continue;
+    selected.push(units[i]);
+    used += units[i].length + 1;
+  }
+  if (selected.length) return selected.reverse().join('\n');
+  const chars = Array.from(text);
+  const count = Math.floor((maxChars - 1) / (text.length === chars.length ? 2 : 4));
+  if (!count) return chars[0] + '…';
+  return chars.slice(0, count).join('') + '…' + chars.slice(-count).join('');
 }
 
 /**
@@ -805,6 +884,11 @@ export function renderPersonaDeltaYaml(data, { baselineCounts = null, maxChars =
   if (vxList.length > vxBase) {
     exprDelta.voice_examples = vxList.slice(vxBase).slice(-2);
   }
+  const boundaries = normalizeStringList(data.expression_guide?.boundaries);
+  if (boundaries.length) {
+    const added = boundaries.slice(baselineCounts?.boundaries ?? 0);
+    if (added.length) exprDelta.boundaries = added;
+  }
   if (Object.keys(exprDelta).length) delta.expression_guide = exprDelta;
 
   const canonDelta = pickDynamicMap(
@@ -837,7 +921,7 @@ export function renderPersonaDeltaYaml(data, { baselineCounts = null, maxChars =
     }
     if (!Object.keys(delta).length) return '';
   }
-  return truncateYamlText(serializeYamlNode(delta, 0), maxChars);
+  return renderBudgetedNode(delta, maxChars);
 }
 
 /**
@@ -847,6 +931,7 @@ export function renderPersonaDeltaYaml(data, { baselineCounts = null, maxChars =
 export function renderPersonaGlobalYaml(data, { includeCanonAnalysis = true, expressionOnly = false, compact = false, maxChars = 0 } = {}) {
   if (!data || typeof data !== 'object') return '';
   const blocks = [];
+  const sections = {};
   if (!expressionOnly && data.character_profile) {
     let profNode = data.character_profile;
     if (compact && typeof profNode === 'object') {
@@ -858,9 +943,11 @@ export function renderPersonaGlobalYaml(data, { includeCanonAnalysis = true, exp
         ...(profNode.motivation ? { motivation: profNode.motivation } : {}),
       };
     }
+    sections.character_profile = profNode;
     const txt = serializeYamlNode({ character_profile: profNode }, 0);
     if (txt) blocks.push(txt);
   } else if (expressionOnly && data.character_profile?.acting_archetype) {
+    sections.acting_archetype = data.character_profile.acting_archetype;
     const txt = serializeYamlNode({ acting_archetype: data.character_profile.acting_archetype }, 0);
     if (txt) blocks.push(txt);
   }
@@ -882,14 +969,16 @@ export function renderPersonaGlobalYaml(data, { includeCanonAnalysis = true, exp
         exprNode.boundaries = exprNode.boundaries.slice(-capN);
       }
     }
+    sections.expression_guide = exprNode;
     const txt = serializeYamlNode({ expression_guide: exprNode }, 0);
     if (txt) blocks.push(txt);
   }
   if (includeCanonAnalysis && !compact && data.canon_analysis) {
+    sections.canon_analysis = data.canon_analysis;
     const txt = serializeYamlNode({ canon_analysis: data.canon_analysis }, 0);
     if (txt) blocks.push(txt);
   }
-  return truncateYamlText(blocks.join('\n\n').trim(), maxChars);
+  return renderBudgetedNode(sections, maxChars, blocks.join('\n\n').trim());
 }
 
 /**
@@ -907,91 +996,17 @@ export function renderFullPersonaYaml(data) {
   return parts.join('\n\n').trim();
 }
 
-/**
- * Render a compact, non-bloated baseline digest for LLM evolution prompts (`maxChars = 2400`).
- * Omits bulky static appearance/background/old quotes while keeping `basic`, `acting_archetype`,
- * concise `core_traits`, `speaking_habits` keys, latest 2 examples, `canon_analysis` headings,
- * and existing `target_attitudes` targets so the LLM writes crisp sparse patches instead of
- * echoing 10k+ chars of full YAML and blowing output token limits.
- * (All omitted baseline fields remain 100% intact via `mergePersonaYamlPatch`.)
- */
-export function renderPersonaEvolutionReferenceYaml(data, { maxChars = 2400 } = {}) {
+export function renderPersonaEvolutionReferenceYaml(data, { maxChars = 0, dynamicPersonaInputUnits = 24000 } = {}) {
   if (!data || typeof data !== 'object') return '';
-  const clamp = (s, lim) => {
-    const t = String(s ?? '').trim();
-    return t.length > lim ? `${t.slice(0, lim).trimEnd()}…` : t;
-  };
-  const compactMap = (obj, maxEntries, valLim) => {
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-    const entries = Object.entries(obj).filter(([, v]) => v !== undefined && v !== null && String(v).trim());
-    if (!entries.length) return null;
-    const picked = entries.length > maxEntries
-      ? [...entries.slice(0, Math.min(2, maxEntries)), ...entries.slice(-(maxEntries - Math.min(2, maxEntries)))]
-      : entries;
-    return Object.fromEntries(picked.map(([k, v]) => [k, clamp(v, valLim)]));
-  };
-
-  const ref = {};
-  if (data.character_profile && typeof data.character_profile === 'object') {
-    const prof = {};
-    if (data.character_profile.basic && typeof data.character_profile.basic === 'object') {
-      const b = data.character_profile.basic;
-      prof.basic = Object.fromEntries(
-        Object.entries(b)
-          .filter(([, v]) => v !== undefined && v !== null && String(v).trim())
-          .slice(0, 5)
-          .map(([k, v]) => [k, clamp(v, 90)])
-      );
-    }
-    if (data.character_profile.acting_archetype) {
-      prof.acting_archetype = data.character_profile.acting_archetype;
-    }
-    const ct = typeof data.character_profile.core_traits === 'string'
-      ? clamp(data.character_profile.core_traits, 180)
-      : compactMap(data.character_profile.core_traits, 5, 130);
-    if (ct) prof.core_traits = ct;
-    if (data.character_profile.motivation) prof.motivation = clamp(data.character_profile.motivation, 140);
-    if (Object.keys(prof).length) ref.character_profile = prof;
-  }
-
-  if (data.expression_guide && typeof data.expression_guide === 'object') {
-    const expr = {};
-    const sh = typeof data.expression_guide.speaking_habits === 'string'
-      ? clamp(data.expression_guide.speaking_habits, 180)
-      : compactMap(data.expression_guide.speaking_habits, 5, 110);
-    if (sh) expr.speaking_habits = sh;
-    const vm = compactMap(data.expression_guide.voice_and_mannerisms, 3, 110);
-    if (vm) expr.voice_and_mannerisms = vm;
-    const ex = normalizeStringList(data.expression_guide.positive_examples);
-    if (ex.length) expr.positive_examples = ex.slice(-2).map(s => clamp(s, 120));
-    const vx = normalizeStringList(data.expression_guide.voice_examples);
-    if (vx.length) expr.voice_examples = vx.slice(-2).map(s => clamp(s, 120));
-    const bd = normalizeStringList(data.expression_guide.boundaries);
-    if (bd.length) expr.boundaries = bd.slice(-3).map(s => clamp(s, 90));
-    if (Object.keys(expr).length) ref.expression_guide = expr;
-  }
-
-  if (data.canon_analysis && typeof data.canon_analysis === 'object') {
-    const ca = compactMap(data.canon_analysis, 5, 85);
-    if (ca) ref.canon_analysis = ca;
-  }
-
-  if (Array.isArray(data.target_attitudes) && data.target_attitudes.length) {
-    ref.target_attitudes = data.target_attitudes.slice(-8).map(t => ({
-      target: t.target,
-      ...(t.address ? { address: clamp(t.address, 36) } : {}),
-      ...(t.attitude_and_register ? { attitude_and_register: clamp(t.attitude_and_register, 110) } : {}),
-    }));
-  }
-
-  const out = serializeYamlNode(ref, 0);
-  return truncateYamlText(out, maxChars);
+  const { character_profile, expression_guide, canon_analysis, target_attitudes } = data;
+  const ref = { character_profile, expression_guide, canon_analysis, target_attitudes };
+  return renderBudgetedNode(ref, maxChars || Math.floor(dynamicPersonaInputUnits * 0.4));
 }
 
 /**
  * Render Cabin 2 near-end slice for a single character's ON-STAGE interlocutors + user directives.
  */
-export function renderTargetAttitudesBlock(characterName, targets = [], { multiPerson = false, userDirectives = [] } = {}) {
+export function renderTargetAttitudesBlock(characterName, targets = [], { multiPerson = false, userDirectives = [], maxChars = Infinity } = {}) {
   const lines = [];
   const cleanDirectives = (userDirectives ?? []).map(s => String(s ?? '').trim()).filter(Boolean);
   const cleanTargets = (targets ?? []).filter(t => t && t.target);
@@ -1003,19 +1018,27 @@ export function renderTargetAttitudesBlock(characterName, targets = [], { multiP
     for (const d of cleanDirectives) lines.push(`    - ${d}`);
   }
   if (cleanTargets.length) {
-    lines.push('  对当前在场对象表现:');
-    const clamp = (s, lim) => {
-      const str = String(s ?? '').trim();
-      return str.length > lim ? `${str.slice(0, lim).trimEnd()}…` : str;
-    };
+    const title = '  对当前在场对象表现:';
+    let free = maxChars - lines.join('\n').length - title.length - 1;
+    let remaining = cleanTargets.length;
+    const blocks = [];
     for (const t of cleanTargets) {
-      lines.push(`    - 对象: ${t.target}`);
-      if (t.address) lines.push(`      称呼: ${clamp(t.address, 48)}`);
-      if (t.attitude_and_register) lines.push(`      语域与态度: ${clamp(t.attitude_and_register, 220)}`);
-      if (t.public_vs_private && multiPerson) {
-        lines.push(`      人前与私下: ${clamp(t.public_vs_private, 140)}`);
-      }
+      const share = Math.floor(free / remaining--);
+      const values = [];
+      if (t.address) values.push(['称呼', t.address]);
+      if (t.attitude_and_register) values.push(['语域与态度', t.attitude_and_register]);
+      if (t.public_vs_private && multiPerson) values.push(['人前与私下', t.public_vs_private]);
+      const head = `    - 对象: ${t.target}`;
+      const cap = Math.floor((share - head.length - 1 - values.reduce((n, [label]) => n + label.length + 9, 0)) / values.length);
+      if (!values.length) continue;
+      const total = values.reduce((n, [label, v]) => n + label.length + 9 + String(v).length, head.length + 1);
+      if (total > share && cap < 4) continue;
+      const body = values.map(([label, value]) => `      ${label}: ${total <= share ? value : fitPersonaText(value, cap)}`);
+      const block = [head, ...body].join('\n');
+      blocks.push(block);
+      free -= block.length + 1;
     }
+    if (blocks.length) lines.push(title, ...blocks);
   }
   return lines.join('\n');
 }
@@ -1077,13 +1100,8 @@ function mergePositiveExamples(baseList = [], patchList = [], cap = 6, { preserv
     if (out.some(existing => foldName(existing) === folded)) continue;
     const tag = exampleSlotTag(item);
     if (tag) {
-      const idx = out.findIndex(existing => exampleSlotTag(existing) === tag);
+      const idx = out.findIndex((existing, i) => (!preserveBase || i >= protectedCount) && exampleSlotTag(existing) === tag);
       if (idx >= 0) {
-        // Protect author-written example slots from being shrunk or wiped by a shorter line
-        if (preserveBase && idx < protectedCount && item.length < out[idx].length * 0.85) {
-          if (out.length < maxTotal) out.push(item);
-          continue;
-        }
         out[idx] = item;
         continue;
       }
@@ -1136,7 +1154,6 @@ function mergeObjectNonDestructive(baseObj, patchObj, {
   skipKeys = new Set(),
   protectedSection = false,
   preserveBaseline = false,
-  listCap = 12,
 } = {}) {
   const result = baseObj && typeof baseObj === 'object' && !Array.isArray(baseObj) ? clone(baseObj) : {};
   if (!patchObj || typeof patchObj !== 'object' || Array.isArray(patchObj)) return result;
@@ -1157,7 +1174,7 @@ function mergeObjectNonDestructive(baseObj, patchObj, {
           seen.add(foldName(clean));
           merged.push(clean);
         }
-        result[k] = merged.slice(0, Math.max(listCap, prev.length));
+        result[k] = merged;
       } else {
         result[k] = clone(v);
       }
@@ -1167,7 +1184,6 @@ function mergeObjectNonDestructive(baseObj, patchObj, {
       result[k] = mergeObjectNonDestructive(result[k], v, {
         protectedSection: childProtected,
         preserveBaseline,
-        listCap,
       });
       continue;
     }
@@ -1306,7 +1322,6 @@ export function mergePersonaYamlPatch(base, patch, {
         const mergedBounds = mergeObjectNonDestructive(
           { list: trimmedPrev },
           { list: normalizeStringList(patch.expression_guide.boundaries) },
-          { listCap: boundCap + 4 },
         ).list;
         nextExpr.boundaries = mergedBounds.length > boundCap
           ? [...mergedBounds.slice(0, boundProtected), ...mergedBounds.slice(-(boundCap - boundProtected))]

@@ -19,6 +19,7 @@ import { editPersonaCasting, rememberPersonaCasting, applyPersonaCasting, person
 import { analyzeCharacterAutoRoles } from './character-role-analyzer.js';
 import { personaValidationError } from './persona-validation.js';
 import {
+  budgetPersonaCanon,
   parsePersona2Yaml,
   parsePersona2BatchYaml,
   renderFullPersonaYaml,
@@ -27,6 +28,8 @@ import {
   capturePersonaBaselineCounts,
   roleTierForWeight,
 } from './persona2-yaml.js';
+import { memo2ResponseContent, bufferMemo2Response } from './summary-armor.js';
+import { batchErrorKind, planSummaryRanges, retrySequentialRequest } from './product-batches.js';
 import { auditAndCleanPersonaYaml } from './persona2-craft-gate.js';
 import {
   DYNAMIC_PERSONA_PROMPT,
@@ -43,23 +46,48 @@ export { DYNAMIC_PERSONA_PROMPT };
 
 const UNSAFE_RE = /\[\[(?:SHIYI|MEMO_(?:TT|ST))_PERSONA:|<%|%>|<\/?script\b|\{\{(?!\s*(?:user|char)\s*\}\})|@@/i;
 
-function hasUnclosedYamlFence(rawText) {
-  const s = String(rawText ?? '');
-  const openIdx = s.search(/```(?:yaml|yml)?\s*(?:\r?\n|$)/i);
-  if (openIdx < 0) return false;
-  return !/```/.test(s.slice(openIdx + 3));
+function isReplyTruncated(reply, rawText) {
+  const reason = String(reply?.choices?.[0]?.finish_reason ?? reply?.candidates?.[0]?.finishReason ?? '').trim().toLowerCase();
+  const text = String(rawText ?? '').trim();
+  const fences = text.match(/^[ \t]*\x60{3}(?:ya?ml)?[ \t]*\r?$/gim) ?? [];
+  const lines = text.split(/\r?\n/).filter(l => !/^\s*(?:#.*|\x60{3}(?:ya?ml)?|---|\.\.\.)?\s*$/i.test(l));
+  const last = lines.at(-1)?.trim() ?? '';
+  const scalar = last.replace(/^(?:-\s+)?[^:\n]+:\s*|^-\s+/, '');
+  const dangling = !last || /^(?:-\s*)?(?:[^:\n]+:\s*)?(?:[-|>][+-]?)?(?:\s+#.*)?$/.test(last) ||
+    /[,\\，、\uFFFD]$/u.test(last) ||
+    (/^["']/.test(scalar) && (scalar.length < 2 || !scalar.endsWith(scalar[0]))) ||
+    (/^\[/.test(scalar) && !scalar.endsWith(']')) || (/^\{/.test(scalar) && !scalar.endsWith('}')) ||
+    (/^(?:-\s+)?(?:name|target|status|characters|character_profile|expression_guide|target_attitudes|boundaries)\s*$/i.test(last)) ||
+    (/^-\s+target:\s*\S+$/i.test(last)) ||
+    (!/^(?:-\s+|.*:)/.test(last) && !lines.some(l => /:\s*[|>][+-]?\s*$/.test(l)));
+  const truncated = fences.length % 2 !== 0 || dangling || ['length', 'max_tokens', 'max_output_tokens', 'truncated', 'abort'].includes(reason);
+  return { truncated, finishReason: dangling ? 'incomplete_yaml' : fences.length % 2 ? 'unclosed_fence' : reason };
 }
 
-function isReplyTruncated(reply, rawText) {
-  const rawReason = reply?.choices?.[0]?.finish_reason ?? reply?.candidates?.[0]?.finishReason ?? '';
-  const reason = String(rawReason).trim().toLowerCase();
-  if (['length', 'max_tokens', 'max_output_tokens', 'truncated', 'abort'].includes(reason)) {
-    return { truncated: true, finishReason: reason };
+function personaInput(config) {
+  return Math.max(1000, Number(config.dynamicPersonaInputUnits) || 24000);
+}
+
+function referenceCap(config, count, clips, compact = false) {
+  const share = personaInput(config) / count;
+  const used = clips.reduce((n, clip) => n + clip.length + 2, 0);
+  return Math.floor(Math.max(share * 0.18, Math.min(share * (compact ? 0.35 : 0.7), share * 0.9 - used)));
+}
+
+function personaRowId(profiles, key, field = 'id') {
+  const seed = field === 'id' ? 'persona2' : 'persona-character';
+  let id = sha256([seed, key]).slice(0, 24);
+  for (let i = 1; profiles.some(p => p[field] === id && foldName(p.name) !== key); i++) {
+    id = sha256([seed, key, i]).slice(0, 24);
   }
-  if (hasUnclosedYamlFence(rawText)) {
-    return { truncated: true, finishReason: reason || 'unclosed_fence' };
-  }
-  return { truncated: false, finishReason: reason };
+  return id;
+}
+
+function verifyPersonaSnapshot(profiles, before, key, id) {
+  const current = profiles.find(p => !p.deleted && (p.id === id || foldName(p.name) === key));
+  if (!before && !current) return;
+  if (before && current && before.id === current.id && before.updatedAt === current.updatedAt && before.versionId === current.versionId && !current.locked) return;
+  throw Object.assign(new Error('persona_edit_conflict'), { code: 'OPERATION_FAILED', details: { reason: 'persona_edit_conflict', modelRequested: true } });
 }
 
 function isSplittablePackError(error) {
@@ -123,27 +151,11 @@ export function personaBatchKey(row, isCandidate = false) {
   return row.id ? `saved:${row.id}` : `saved:${row.character ?? ''}:${row.startIndex}:${row.endIndex}`;
 }
 
-function extractLlmText(response) {
-  if (!response) return '';
-  if (typeof response === 'string') return response;
-  if (typeof response.body === 'string') return response.body;
-  const choice = response?.choices?.[0];
-  if (choice?.finish_reason === 'content_filter' || (typeof choice?.message?.refusal === 'string' && choice.message.refusal.trim())) {
-    throw Object.assign(new Error('人设接口拒绝生成或触发内容拦截，原档案已保留'), {
-      code: 'MODEL_OUTPUT_BLOCKED',
-      details: { stage: 'validate', reason: 'output_blocked', modelRole: 'dynamicPersona' },
-    });
+function extractLlmText(response, allowPrefix = false) {
+  if (allowPrefix && /^(?:length|max_tokens|max_output_tokens|truncated)$/i.test(response?.choices?.[0]?.finish_reason ?? '')) {
+    return memo2ResponseContent({ ...response, choices: [{ ...response.choices[0], finish_reason: null }] });
   }
-  const content = choice?.message?.content ?? response.output_text;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) return content.filter(p => p?.type === 'text' && typeof p.text === 'string').map(p => p.text).join('');
-  if (Array.isArray(response?.candidates?.[0]?.content?.parts)) {
-    return response.candidates[0].content.parts
-      .filter(p => p?.thought !== true)
-      .map(p => (typeof p?.text === 'string' ? p.text : ''))
-      .join('');
-  }
-  return '';
+  return memo2ResponseContent(response);
 }
 
 function migrateLegacyV1Data(saved) {
@@ -286,13 +298,14 @@ export function createDynamicPersona({
     const every = Math.max(1, Math.min(200, Number(settings().dynamicPersonaEvery ?? 40) || 40));
     const eligibleEnd = Number.isInteger(lastIndex) ? Math.max(-1, lastIndex - keepRecent) : -1;
     const startFloor = Number.isSafeInteger(data.startFloor) ? data.startFloor : 1;
-    const coveredThrough = Math.max(
-      -1,
-      ...data.batches.filter(b => b && b.status === 'saved' && Number.isInteger(b.endIndex)).map(b => b.endIndex),
-      ...data.profiles.filter(p => !p.deleted && Number.isInteger(p.through)).map(p => p.through),
-      ...Object.values(data.characterProgress ?? {}).map(c => c?.lastProcessedFloor ?? -1),
-    );
-    const nextStart = coveredThrough >= startFloor ? coveredThrough + 1 : startFloor;
+    let coveredThrough = startFloor - 1;
+    const complete = data.batches.filter(b => b?.kind === 'floor_batch' && b.status === 'saved' && !b.explicitCharacters)
+      .sort((a, b) => a.startIndex - b.startIndex);
+    for (const b of complete) {
+      if (b.startIndex > coveredThrough + 1) break;
+      if (Number.isSafeInteger(b.endIndex)) coveredThrough = Math.max(coveredThrough, b.endIndex);
+    }
+    const nextStart = coveredThrough + 1;
     const nextEnd = nextStart + every - 1;
     const readyToScan = eligibleEnd >= nextStart && (eligibleEnd - nextStart + 1) >= every;
     return {
@@ -338,6 +351,17 @@ export function createDynamicPersona({
   }
 
   const emit = () => notify(publishedState());
+
+  function personaRequest(api, payload, controller, guard) {
+    return retrySequentialRequest(async () => {
+      const response = await api.chatCompletions(payload, { signal: controller.signal, allowUnmarkedJson: true });
+      guard();
+      return bufferMemo2Response(response);
+    }, {
+      signal: controller.signal, check: guard, retryTruncated: false,
+      onRetry: details => diagnostic({ task: 'persona', phase: 'retry_wait', level: 'warning', details }),
+    });
+  }
 
   function recallIdentity(activeProfiles, dict, aliases) {
     if (identityCache && identityCache.profiles === data.profiles && identityCache.dict === dict && identityCache.aliases === aliases) {
@@ -422,14 +446,15 @@ export function createDynamicPersona({
     const roleInfo = roleMap.get(item.ownerKey);
     const tier = cleanedYaml.canon_analysis ? (roleInfo?.weight >= 5 ? 'T1' : 'T2') : roleTierForWeight(roleInfo?.weight ?? 3);
     return applyPersonaCasting({
-      id: sha256(['persona2', item.ownerKey]).slice(0, 24),
+      id: personaRowId(data.profiles, item.ownerKey),
       name: item.name,
-      characterId: sha256(['persona-character', item.ownerKey]).slice(0, 24),
+      characterId: personaRowId(data.profiles, item.ownerKey, 'characterId'),
       aliases: [],
       tier,
       yaml: cleanedYaml,
       text: renderFullPersonaYaml(cleanedYaml),
       bindings: item.bindings,
+      canonSourceHash: item.canonSourceHash,
       adoptedFromCanon: true,
       baselineCounts: capturePersonaBaselineCounts(cleanedYaml),
       lockBackground: true,
@@ -705,7 +730,7 @@ export function createDynamicPersona({
           ? preloadedMessages.filter(m => m && Number.isInteger(m.index) && m.index >= Math.max(0, minStart - 1) && m.index <= maxEnd)
           : (maxEnd >= minStart ? await readFloorsMerged(Math.max(0, minStart - 1), maxEnd, guard) : []);
         const excludedTags = String(config.excludedTags ?? '').split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
-        const maxClipChars = Math.min(28000, Math.max(8000, Math.floor((Number(config.dynamicPersonaInputUnits) || 24000) * 0.7)));
+        const maxClipChars = Math.floor(personaInput(config) * 0.55);
         const { clips, matchedFloors } = extractCharacterSceneClips(rawMessages, {
           characterName: canonName,
           aliases,
@@ -744,7 +769,7 @@ export function createDynamicPersona({
           ? buildPersonaEvolutionRequest({
               name: canonName,
               tier,
-              currentYamlText: renderPersonaEvolutionReferenceYaml(base.yaml, { maxChars: useCompact ? 1800 : 2800 }),
+              currentYamlText: renderPersonaEvolutionReferenceYaml(base.yaml, { maxChars: referenceCap(config, 1, clips, useCompact) }),
               previousThrough: base.through ?? 0,
               batchRange: { startIndex: minStart, endIndex: maxEnd },
               sceneClips: clips,
@@ -763,7 +788,7 @@ export function createDynamicPersona({
           : buildPersonaBootstrapRequest({
               name: canonName,
               tier,
-              rawCanonText: rawCanonText.slice(0, useCompact ? 3200 : 5000),
+              rawCanonText: budgetPersonaCanon(rawCanonText, referenceCap(config, 1, clips, useCompact)),
               sceneClips: clips,
               memoryContext,
               customPrompt: config.dynamicPersonaPrompt ?? '',
@@ -790,15 +815,19 @@ export function createDynamicPersona({
               personaCharacter: canonName,
               personaTier: tier,
               personaMatchedFloors: matchedFloors.length,
+              personaReferenceCap: referenceCap(config, 1, clips, useCompact),
+              personaCanonChars: rawCanonText.length,
               ...(useCompact ? { compactRetry: true } : {}),
               ...(stepIndex > 0 ? { personaStepIndex: stepIndex, personaStepTotal: stepTotal } : {}),
               modelRole: 'dynamicPersona',
             },
           });
           try {
-            reply = await apiClient.chatCompletions(payload, { signal: controller.signal, allowUnmarkedJson: true });
+            reply = await personaRequest(apiClient, payload, controller, guard);
+            guard();
+            rawText = extractLlmText(reply);
           } catch (err) {
-            if (!useCompact && attempt === 0 && (err?.details?.reason === 'stream_incomplete' || err?.code === 'TIMEOUT')) {
+            if (!useCompact && attempt === 0 && isSplittablePackError(err)) {
               useCompact = true;
               view = { ...view, status: 'running', message: `「${canonName}」流式连接中断，自动切换精炼模式重试…` };
               emit();
@@ -807,7 +836,6 @@ export function createDynamicPersona({
             throw err;
           }
           guard();
-          rawText = extractLlmText(reply);
           if (UNSAFE_RE.test(rawText)) throw personaValidationError('unsafe_text', { character: canonName });
           const trunc = isReplyTruncated(reply, rawText);
           if (!trunc.truncated) break;
@@ -832,21 +860,21 @@ export function createDynamicPersona({
 
         const parsed = parsePersona2Yaml(rawText);
         if (!parsed) throw personaValidationError('invalid_yaml', { character: canonName });
+        const returnedName = parsePersona2BatchYaml(rawText)?.[0]?.name;
+        if (returnedName && foldName(identity.resolve(returnedName)?.name ?? returnedName) !== canonKey) {
+          throw personaValidationError('ambiguous_name', { character: canonName });
+        }
+        if (parsed.status === 'unchanged' && !base) throw personaValidationError('empty_yaml', { character: canonName });
 
         const finalThrough = Math.max(base?.through ?? 0, maxEnd, ...(matchedFloors.length ? matchedFloors : [0]));
-        const id = base?.id ?? sha256(['persona2', canonKey]).slice(0, 24);
+        const id = base?.id ?? personaRowId(data.profiles, canonKey);
         // Replace a same-id row (including a deleted one) instead of appending a duplicate id.
         const upsert = (rows, row) => {
           const idx = rows.findIndex(p => p.id === row.id);
           return idx >= 0 ? rows.map((p, i) => (i === idx ? row : p)) : [...rows, row];
         };
         // The model call can take a minute; never overwrite a hand edit made meanwhile.
-        const assertUnchangedSinceStart = () => {
-          const current = data.profiles.find(p => p.id === id && !p.deleted);
-          if (existing && current && current.updatedAt !== existing.updatedAt) {
-            throw Object.assign(new Error(`「${canonName}」档案在生成期间被修改，已保留你的修改，本次结果未写入`), { code: 'OPERATION_FAILED', details: { reason: 'persona_edit_conflict', modelRequested: true } });
-          }
-        };
+        const assertUnchangedSinceStart = () => verifyPersonaSnapshot(data.profiles, existing, canonKey, id);
 
         if (parsed.status === 'unchanged' && base) {
           await transact(async () => {
@@ -868,7 +896,7 @@ export function createDynamicPersona({
             };
             // An inline canon adoption is still recorded even when nothing evolved.
             const profiles = existing ? data.profiles : upsert(data.profiles, base);
-            const nextBatches = recordStandaloneBatch ? [...data.batches.slice(-49), batchRow] : data.batches;
+            const nextBatches = recordStandaloneBatch ? [...data.batches, batchRow] : data.batches;
             await save({ ...data, profiles, characterProgress: nextProgress, batches: nextBatches }, bound);
           });
           diagnostic({
@@ -898,8 +926,8 @@ export function createDynamicPersona({
           ...(dictionary()?.entries ?? []).filter(e => e?.kind === '人物' && !e.disabled).map(e => e.name),
           ...data.profiles.filter(p => !p.deleted).map(p => p.name),
         ].filter(Boolean);
-        const { data: gatedYaml, report } = auditAndCleanPersonaYaml(parsed, { characterName: canonName, knownNames, proseCleanEnabled: settings().proseCleanEnabled !== false });
-        if (!gatedYaml) throw personaValidationError('gate_rejected', { character: canonName });
+        const { data: gatedYaml, report } = auditAndCleanPersonaYaml(parsed, { characterName: canonName, knownNames, proseCleanEnabled: settings().proseCleanEnabled !== false }) ?? {};
+        if (!gatedYaml || !renderFullPersonaYaml(gatedYaml).trim()) throw personaValidationError('gate_rejected', { character: canonName });
 
         const mergedYaml = base?.yaml
           ? mergePersonaYamlPatch(base.yaml, gatedYaml, {
@@ -927,7 +955,7 @@ export function createDynamicPersona({
             ...(base ?? {}),
             id,
             name: canonName,
-            characterId: base?.characterId ?? sha256(['persona-character', canonKey]).slice(0, 24),
+            characterId: base?.characterId ?? personaRowId(data.profiles, canonKey, 'characterId'),
             aliases: [...new Set([...(base?.aliases ?? []), ...aliases])].filter(a => foldName(a) !== canonKey),
             tier,
             yaml: mergedYaml,
@@ -963,7 +991,7 @@ export function createDynamicPersona({
             targetCount: mergedYaml.target_attitudes?.length ?? 0,
             updatedAt: now(),
           };
-          const nextBatches = recordStandaloneBatch ? [...data.batches.slice(-49), batchRow] : data.batches;
+          const nextBatches = recordStandaloneBatch ? [...data.batches, batchRow] : data.batches;
           await save({
             ...data,
             profiles,
@@ -1083,7 +1111,6 @@ export function createDynamicPersona({
     }
     return ranked
       .sort((a, b) => b.batchScore - a.batchScore || b.hits - a.hits || b.weight - a.weight || b.latestFloor - a.latestFloor)
-      .slice(0, 12)
       .map(x => x.name);
   }
 
@@ -1123,7 +1150,7 @@ export function createDynamicPersona({
 
       const batchStartedAt = now();
       const rawMessages = await readFloorsMerged(Math.max(0, startIndex - 1), endIndex, guard);
-      const targetNames = resolveBatchCharacters(rawMessages, {
+      const requestedNames = resolveBatchCharacters(rawMessages, {
         explicitCharacters: batchSpec.characters,
         roles: roleMapNow(),
         wb,
@@ -1131,46 +1158,49 @@ export function createDynamicPersona({
         endIndex,
         config,
       });
+      const resolver = personaIdentity({ previous: data.profiles, dictionary: dictionary(), aliases: config.aliases });
+      const targetNames = [...new Set(requestedNames.map(name => resolver.resolve(name)?.name ?? name))];
       const resultByKey = new Map(priorResults.map(r => [foldName(r.name), r]));
       const pendingNames = targetNames.filter(name => {
         const already = resultByKey.get(foldName(name));
         return !(skipCompletedInBatch && already && ['saved', 'unchanged', 'skipped'].includes(already.status));
       });
-      // Adaptive pack size tuned for ~16k–18k output-token models (including reasoning/thinking models):
-      // - Heavy / full-bootstrap characters pack max 2/call (1/call when explicit maxTokens <= 10000).
-      // - Sparse-patch evolution characters pack max 3/call (2/call when explicit maxTokens <= 10000).
-      // If ANY pack still hits output truncation, it automatically salvages complete characters,
-      // halves the remaining cast into smaller compact sub-packs, and finishes seamlessly!
       const roleMapForPack = roleMapNow();
       const adoptableByKey = new Map(
         (worldbook.extractAdoptableCanonCards?.(wb) ?? []).map(a => [a.ownerKey, a])
       );
-      const isHeavyChar = name => {
-        const k = foldName(name);
-        const existing = data.profiles.find(p => !p.deleted && foldName(p.name) === k);
-        const tier = roleTierForWeight(roleMapForPack.get(k)?.weight ?? 3);
-        const yamlBase = existing?.yaml ?? adoptableByKey.get(k)?.yaml ?? null;
-        if (!yamlBase) return true; // full bootstrap from scratch
-        return tier !== 'T3' && !(yamlBase.canon_analysis && Object.keys(yamlBase.canon_analysis).length > 0);
-      };
       const configuredMaxTokens = Number(config.dynamicPersonaOutputTokens) || 0;
-      const tightOutputCap = configuredMaxTokens > 0 && configuredMaxTokens <= 10000;
-      const heavyLimit = tightOutputCap ? 1 : 2;
-      const sparseLimit = tightOutputCap ? 2 : 3;
+      const tight = configuredMaxTokens <= 10000;
       const packs = [];
       let curPack = [];
-      let curLimit = sparseLimit;
+      let curLimit = tight ? 2 : 3;
+      let curCost = 0;
+      const input = personaInput(config);
+      const excludedTags = String(config.excludedTags ?? '').split(/[,，\s]+/).filter(Boolean);
       for (const name of pendingNames) {
-        const heavy = isHeavyChar(name);
-        const nextLimit = heavy ? heavyLimit : curLimit;
-        if (curPack.length >= nextLimit) {
+        const key = foldName(name);
+        const existing = data.profiles.find(p => !p.deleted && foldName(p.name) === key);
+        const base = existing?.yaml ?? adoptableByKey.get(key)?.yaml;
+        const canonCost = (wb?.byOwner?.get(key)?.entries ?? []).reduce((sum, e) => sum + String(e.content ?? '').length, 0);
+        const baselineCost = Math.max(canonCost, existing?.text?.length ?? 0, base ? renderFullPersonaYaml(base).length : 0);
+        const { totalChars = 0 } = extractCharacterSceneClips(rawMessages, {
+          characterName: name, aliases: existing?.aliases ?? [], starredFloors: starredFloors(), excludedTags,
+          narrativeExtraction: config.narrativeExtraction ?? '', autoStripRpgBlocks: config.autoStripRpgBlocks !== false,
+          maxChars: input,
+        });
+        const tier = roleTierForWeight(roleMapForPack.get(key)?.weight ?? 3);
+        const heavy = !base || baselineCost >= 3000 || (tier !== 'T3' && !Object.keys(base.canon_analysis ?? {}).length);
+        const cost = baselineCost + totalChars;
+        const limit = cost > Math.min(input * 0.4, 8000) ? 1 : (heavy ? 2 : 3) - Number(tight);
+        if (curPack.length && (curPack.length >= Math.min(curLimit, limit) || curCost + cost > input * 0.8)) {
           packs.push(curPack);
-          curPack = [name];
-          curLimit = heavy ? heavyLimit : sparseLimit;
-        } else {
-          curPack.push(name);
-          curLimit = nextLimit;
+          curPack = [];
+          curCost = 0;
+          curLimit = tight ? 2 : 3;
         }
+        curPack.push(name);
+        curCost += cost;
+        curLimit = Math.min(curLimit, limit);
       }
       if (curPack.length) packs.push(curPack);
 
@@ -1274,19 +1304,9 @@ export function createDynamicPersona({
         throw err;
       };
 
-      // Execute pending characters in adaptive packed calls with automatic salvage + halving split-retry on truncation
-      const packQueue = packs.map(names => ({ names, splitDepth: 0, compactRetry: false }));
-      const enqueueSplitPacks = (missingNames, nextDepth) => {
-        if (!missingNames.length) return;
-        if (missingNames.length === 1) {
-          packQueue.unshift({ names: missingNames, splitDepth: nextDepth, compactRetry: true });
-          return;
-        }
-        const mid = Math.ceil(missingNames.length / 2);
-        const left = missingNames.slice(0, mid);
-        const right = missingNames.slice(mid);
-        if (right.length) packQueue.unshift({ names: right, splitDepth: nextDepth, compactRetry: true });
-        if (left.length) packQueue.unshift({ names: left, splitDepth: nextDepth, compactRetry: true });
+      const packQueue = packs.map(names => ({ names }));
+      const enqueueSplitPacks = names => {
+        packQueue.unshift(...names.map(name => ({ names: [name] })));
       };
 
       let processedOffset = 0;
@@ -1318,7 +1338,6 @@ export function createDynamicPersona({
               parentController: controller,
               stepIndex: packStart + 1,
               stepTotal: pendingNames.length,
-              compactRetry: currentPack.compactRetry,
             });
             resultByKey.set(charKey, {
               name: r?.name ?? charName,
@@ -1337,14 +1356,13 @@ export function createDynamicPersona({
           continue;
         }
 
-        // Packed multi-character call (2..3 characters in ONE lean LLM request, auto-halves if truncated!)
+        let delegatedSolo = false;
         try {
           const apiClient = client();
           const roleMap = roleMapNow();
           const identity = personaIdentity({ previous: data.profiles, dictionary: dictionary(), aliases: config.aliases });
           const excludedTags = String(config.excludedTags ?? '').split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
-          const totalClipBudget = Math.max(8000, Math.min(24000, Math.floor((Number(config.dynamicPersonaInputUnits) || 20000) * 0.85)));
-          const perCharClipCap = Math.max(2400, Math.floor(totalClipBudget / packNames.length));
+          const perCharClipCap = Math.floor(personaInput(config) * 0.55 / packNames.length);
           const canonLocked = profile => profile.lockBackground !== false && Boolean(profile.adoptedFromCanon || profile.bindings?.length);
 
           const prepared = [];
@@ -1395,9 +1413,9 @@ export function createDynamicPersona({
               bindings,
               matchedFloors,
               isEvolution: Boolean(base?.yaml),
-              currentYamlText: base?.yaml ? renderPersonaEvolutionReferenceYaml(base.yaml, { maxChars: currentPack.compactRetry ? 1800 : 2400 }) : '',
+              currentYamlText: base?.yaml ? renderPersonaEvolutionReferenceYaml(base.yaml, { maxChars: referenceCap(config, packNames.length, clips) }) : '',
               previousThrough: base?.through ?? 0,
-              rawCanonText: rawCanonText.slice(0, currentPack.compactRetry ? 3000 : 4500),
+              rawCanonText: budgetPersonaCanon(rawCanonText, referenceCap(config, packNames.length, clips)),
               sceneClips: clips,
               memoryContext: buildMemoryContextHint(cards(), canonName, aliases),
               lockBackground: base ? canonLocked(base) : false,
@@ -1413,6 +1431,7 @@ export function createDynamicPersona({
 
           // If filtering left only 1 character, delegate to single-character path cleanly
           if (prepared.length === 1) {
+            delegatedSolo = true;
             const solo = prepared[0];
             const r = await sculptCharacter(solo.name, {
               startIndex,
@@ -1423,7 +1442,6 @@ export function createDynamicPersona({
               parentController: controller,
               stepIndex: packStart + 1,
               stepTotal: pendingNames.length,
-              compactRetry: currentPack.compactRetry,
             });
             resultByKey.set(solo.canonKey, {
               name: r?.name ?? solo.name,
@@ -1458,7 +1476,7 @@ export function createDynamicPersona({
               personaPeople: prepared.length,
               personaCharacters: packLabel,
               plannedRequests: 1,
-              ...(currentPack.compactRetry ? { compactRetry: true, splitDepth: currentPack.splitDepth } : {}),
+              personaReferenceChars: prepared.map(p => (p.currentYamlText || p.rawCanonText).length),
               modelRole: 'dynamicPersona',
             },
           });
@@ -1469,10 +1487,9 @@ export function createDynamicPersona({
             customPrompt: config.dynamicPersonaPrompt ?? '',
             model: config.dynamicPersonaModel ?? '',
             maxTokens: Number(config.dynamicPersonaOutputTokens) || 0,
-            compactRetry: currentPack.compactRetry,
             stream: config.summaryRequestMode !== 'chat-buffered',
           });
-          const reply = await apiClient.chatCompletions(payload, { signal: controller.signal, allowUnmarkedJson: true });
+          const reply = await personaRequest(apiClient, payload, controller, guard);
           guard();
           const reqElapsedMs = Math.max(0, now() - reqStartedAt);
           const usage = reply?.usage ?? {};
@@ -1481,66 +1498,24 @@ export function createDynamicPersona({
             ...(Number.isSafeInteger(usage.completion_tokens) ? { completionTokens: usage.completion_tokens } : {}),
             ...(Number.isSafeInteger(usage.total_tokens) ? { totalTokens: usage.total_tokens } : {}),
           };
-          const rawText = extractLlmText(reply);
+          const rawText = extractLlmText(reply, true);
           if (UNSAFE_RE.test(rawText)) throw personaValidationError('unsafe_text', { character: packLabel });
 
-          const { truncated: isTruncated, finishReason } = isReplyTruncated(reply, rawText);
-          let parsedList = parsePersona2BatchYaml(rawText);
-          if (!parsedList || !parsedList.length) {
-            if (isTruncated && currentPack.splitDepth < 3) {
-              const retryNames = prepared.map(p => p.name);
-              enqueueSplitPacks(retryNames, currentPack.splitDepth + 1);
-              processedOffset = Math.max(0, processedOffset - retryNames.length);
-              view = {
-                ...view,
-                status: 'running',
-                message: `批次 ${startIndex}–${endIndex} 楼：输出在首位角色处触及上限，自动拆小为精炼子包续跑（${retryNames.join('、')}）…`,
-              };
-              emit();
-              continue;
-            }
-            if (isTruncated) {
-              throw Object.assign(
-                new Error('模型输出达上限在首位角色处即被截断，未写入半截内容；可调高动态人设回复上限或重试本批'),
-                { code: 'MODEL_OUTPUT_TRUNCATED', details: { finishReason, truncated: true, modelRole: 'dynamicPersona' } },
-              );
-            }
-            throw personaValidationError('invalid_yaml', { character: packLabel });
-          }
-          // If the provider truncated the tail mid-character, ALWAYS drop the incomplete tail entry
-          // (never commit a half-truncated YAML!) and salvage only complete preceding entries.
-          if (isTruncated) {
-            parsedList = parsedList.slice(0, -1);
-            if (!parsedList.length) {
-              if (currentPack.splitDepth < 3) {
-                const retryNames = prepared.map(p => p.name);
-                enqueueSplitPacks(retryNames, currentPack.splitDepth + 1);
-                processedOffset = Math.max(0, processedOffset - retryNames.length);
-                view = {
-                  ...view,
-                  status: 'running',
-                  message: `批次 ${startIndex}–${endIndex} 楼：输出触及上限，自动拆小为精炼子包续跑（${retryNames.join('、')}）…`,
-                };
-                emit();
-                continue;
-              }
-              throw Object.assign(
-                new Error('模型输出达上限在首位角色处即被截断，未写入半截内容；可调高动态人设回复上限或重试本批'),
-                { code: 'MODEL_OUTPUT_TRUNCATED', details: { finishReason, truncated: true, modelRole: 'dynamicPersona' } },
-              );
-            }
-          }
-
+          const { truncated: isTruncated } = isReplyTruncated(reply, rawText);
+          const parsedList = parsePersona2BatchYaml(rawText, { retainIncomplete: true }) ?? [];
+          if (isTruncated) parsedList.pop();
           const parsedByKey = new Map();
           for (const entry of parsedList) {
-            const resolvedName = identity.resolve(entry.name)?.name ?? entry.name;
-            parsedByKey.set(foldName(resolvedName), entry.parsed);
-            parsedByKey.set(foldName(entry.name), entry.parsed);
+            const key = foldName(identity.resolve(entry.name)?.name ?? entry.name);
+            parsedByKey.set(key, parsedByKey.has(key) ? null : entry.parsed);
           }
-
-          const truncatedMissing = isTruncated
-            ? prepared.filter(item => !parsedByKey.has(item.canonKey)).map(item => item.name)
-            : [];
+          const retry = [];
+          const incomplete = (item, reason) => {
+            retry.push(item.name);
+            diagnostic({ task: 'persona', phase: 'retry', level: 'warning', details: {
+              personaCharacter: item.name, personaIssue: reason, startIndex, endIndex,
+            } });
+          };
 
           const knownNames = [
             playerName(),
@@ -1557,11 +1532,16 @@ export function createDynamicPersona({
           for (const item of prepared) {
             guard();
             const parsed = parsedByKey.get(item.canonKey);
-            if (!parsed && isTruncated) continue;
+            if (!parsed || (parsed.status === 'unchanged' && !item.base)) {
+              incomplete(item, parsedByKey.has(item.canonKey) ? 'invalid_yaml' : 'missing_profiles');
+              continue;
+            }
+            const id = item.base?.id ?? personaRowId(data.profiles, item.canonKey);
             const finalThrough = Math.max(item.base?.through ?? 0, endIndex, ...(item.matchedFloors.length ? item.matchedFloors : [0]));
-            if (!parsed || (parsed.status === 'unchanged' && item.base)) {
+            if (parsed.status === 'unchanged' && item.base) {
               await transact(async () => {
                 check(bound);
+                verifyPersonaSnapshot(data.profiles, item.existing, item.canonKey, id);
                 const nextProgress = {
                   ...(data.characterProgress ?? {}),
                   [item.canonKey]: { lastProcessedFloor: finalThrough, dirtyFloors: [], updatedAt: now(), status: 'unchanged' },
@@ -1594,8 +1574,11 @@ export function createDynamicPersona({
               continue;
             }
 
-            const { data: gatedYaml, report } = auditAndCleanPersonaYaml(parsed, { characterName: item.name, knownNames, proseCleanEnabled: settings().proseCleanEnabled !== false });
-            if (!gatedYaml) continue;
+            const { data: gatedYaml, report } = auditAndCleanPersonaYaml(parsed, { characterName: item.name, knownNames, proseCleanEnabled: settings().proseCleanEnabled !== false }) ?? {};
+            if (!gatedYaml || !renderFullPersonaYaml(gatedYaml).trim()) {
+              incomplete(item, 'gate_rejected');
+              continue;
+            }
             const mergedYaml = item.base?.yaml
               ? mergePersonaYamlPatch(item.base.yaml, gatedYaml, {
                   dictionary: dictionary(),
@@ -1607,9 +1590,10 @@ export function createDynamicPersona({
                 })
               : mergePersonaYamlPatch(null, gatedYaml, { dictionary: dictionary(), tier: item.tier });
             const renderedText = renderFullPersonaYaml(mergedYaml);
-            if (!renderedText.trim()) continue;
-
-            const id = item.base?.id ?? sha256(['persona2', item.canonKey]).slice(0, 24);
+            if (!renderedText.trim()) {
+              incomplete(item, 'empty_yaml');
+              continue;
+            }
             const liveCurrent = data.profiles.find(p => p.id === id && !p.deleted);
             if (item.existing && liveCurrent && liveCurrent.updatedAt !== item.existing.updatedAt) {
               resultByKey.set(item.canonKey, { name: item.name, status: 'skipped', tier: item.tier, message: '生成期间已手动修改，保留你的修改' });
@@ -1619,15 +1603,14 @@ export function createDynamicPersona({
             const previousVersionId = item.existing?.versionId ?? null;
             await transact(async () => {
               check(bound);
-              const curNow = data.profiles.find(p => p.id === id && !p.deleted);
-              if (item.existing && curNow && curNow.updatedAt !== item.existing.updatedAt) return;
+              verifyPersonaSnapshot(data.profiles, item.existing, item.canonKey, id);
               await bound.write(versionId, { kind: 'persona2-snapshot', profiles: item.existing ? [clone(item.existing)] : [], character: item.name, at: now() });
               check(bound);
               const nextProfile = applyPersonaCasting({
                 ...(item.base ?? {}),
                 id,
                 name: item.name,
-                characterId: item.base?.characterId ?? sha256(['persona-character', item.canonKey]).slice(0, 24),
+                characterId: item.base?.characterId ?? personaRowId(data.profiles, item.canonKey, 'characterId'),
                 aliases: [...new Set([...(item.base?.aliases ?? []), ...item.aliases])].filter(a => foldName(a) !== item.canonKey),
                 tier: item.tier,
                 yaml: mergedYaml,
@@ -1684,32 +1667,18 @@ export function createDynamicPersona({
           }
 
           await onProgress?.({ batchSnapshotId, characters: targetNames, characterResults: [...resultByKey.values()] });
-          if (truncatedMissing.length) {
-            if (currentPack.splitDepth < 3) {
-              const savedCount = prepared.length - truncatedMissing.length;
-              enqueueSplitPacks(truncatedMissing, currentPack.splitDepth + 1);
-              processedOffset = Math.max(0, processedOffset - truncatedMissing.length);
-              view = {
-                ...view,
-                status: 'running',
-                message: `批次 ${startIndex}–${endIndex} 楼：输出触及上限，已保存前 ${savedCount} 位完整角色，自动拆小续跑（${truncatedMissing.join('、')}）…`,
-              };
-              emit();
-              continue;
-            }
-            throw Object.assign(
-              new Error(`模型输出达上限被截断，已先保存前 ${prepared.length - truncatedMissing.length} 位完整角色；未完成角色（${truncatedMissing.join('、')}）可直接点击「重试本批」续跑`),
-              { code: 'MODEL_OUTPUT_TRUNCATED', details: { finishReason, truncated: true, modelRole: 'dynamicPersona' } },
-            );
+          if (retry.length) {
+            enqueueSplitPacks(retry);
+            processedOffset = Math.max(0, processedOffset - retry.length);
           }
         } catch (error) {
           if (error?.code === 'CANCELED') throw error;
           // Auto-split multi-character pack if SSE stream cut off mid-flight (`stream_incomplete`),
           // timed out, or returned unparseable multi-char YAML (never splits auth/quota/content blocks).
-          if (packNames.length > 1 && currentPack.splitDepth < 3 && isSplittablePackError(error)) {
+          if (!delegatedSolo && packNames.length > 1 && isSplittablePackError(error)) {
             const remaining = packNames.filter(n => !['saved', 'unchanged', 'skipped'].includes(resultByKey.get(foldName(n))?.status));
             if (remaining.length) {
-              enqueueSplitPacks(remaining, currentPack.splitDepth + 1);
+              enqueueSplitPacks(remaining);
               processedOffset = Math.max(0, processedOffset - remaining.length);
               view = {
                 ...view,
@@ -1724,6 +1693,8 @@ export function createDynamicPersona({
         }
       }
 
+      const incomplete = targetNames.filter(name => !['saved', 'unchanged', 'skipped'].includes(resultByKey.get(foldName(name))?.status));
+      if (incomplete.length) await recordBatchFailure(incomplete, personaValidationError('missing_profiles'));
       const finalResults = [...resultByKey.values()];
       const savedRow = {
         id: batchId,
@@ -1784,7 +1755,7 @@ export function createDynamicPersona({
     await ensureSources();
     if (job) return { message: '动态人设任务正在运行', level: 'info' };
     const gated = !force && !manual;
-    if (gated && (paused || !settings().dynamicPersonaEnabled || !canRun())) return;
+    if (gated && (data.manualPlan || paused || !settings().dynamicPersonaEnabled || !canRun())) return;
     check();
     const bound = currentWorkspace;
     lastIndex = await historyTail();
@@ -1808,7 +1779,8 @@ export function createDynamicPersona({
 
     const batchStart = plan.nextStart;
     const batchEnd = Math.min(plan.eligibleEnd, batchStart + plan.every - 1);
-    const savedRow = await runFloorBatch({ startIndex: batchStart, endIndex: batchEnd }, { bound });
+    const failed = data.batches.find(b => b.kind === 'floor_batch' && b.status === 'failed' && !b.explicitCharacters && b.startIndex === batchStart && b.endIndex === batchEnd);
+    const savedRow = await runFloorBatch(failed ?? { startIndex: batchStart, endIndex: batchEnd }, { bound });
     if (gated && savedRow?.status === 'saved' && batchEnd < plan.eligibleEnd) {
       lastScanEnd = -1;
       clearTimeout(followTimer);
@@ -1835,7 +1807,7 @@ export function createDynamicPersona({
 
   function wake({ resume = false } = {}) {
     if (resume) paused = false;
-    if (disposed || !ready || paused || !settings().dynamicPersonaEnabled || !currentWorkspace?.isCurrent() || !canRun() || job) return;
+    if (disposed || !ready || paused || data.manualPlan || !settings().dynamicPersonaEnabled || !currentWorkspace?.isCurrent() || !canRun() || job) return;
     if (timer) return;
     timer = setTimeout(() => {
       timer = null;
@@ -1849,27 +1821,17 @@ export function createDynamicPersona({
     await ensureSources();
     check();
     lastIndex = await historyTail();
-    const startIndex = Math.max(0, Number.isInteger(options.startIndex) ? options.startIndex : data.startFloor);
-    const endIndex = Math.min(lastIndex, Number.isInteger(options.endIndex) ? options.endIndex : lastIndex);
-    if (endIndex < startIndex) throw new Error('结束楼层不能小于起始楼层');
-    const batchSize = Math.max(1, Math.min(200, Number(options.batchSize ?? settings().dynamicPersonaEvery ?? 40) || 40));
+    const startIndex = options.startIndex ?? data.startFloor;
+    const endIndex = options.endIndex ?? lastIndex;
+    const batchSize = options.batchSize ?? settings().dynamicPersonaEvery ?? 40;
     const explicitChars = Array.isArray(options.characters) && options.characters.length
       ? [...new Set(options.characters.map(s => String(s).trim()).filter(Boolean))]
       : [];
-    const items = [];
-    for (let s = startIndex; s <= endIndex; s += batchSize) {
-      const e = Math.min(endIndex, s + batchSize - 1);
-      items.push({
-        id: makeId('p2-plan-item'),
-        kind: 'floor_batch',
-        startIndex: s,
-        endIndex: e,
-        characters: explicitChars,
-        explicitCharacters: explicitChars.length > 0,
-        status: 'pending',
-        characterResults: [],
-      });
-    }
+    const items = planSummaryRanges({ startIndex, endIndex, lastIndex, batchSize }).map(range => ({
+      id: makeId('p2-plan-item'), kind: 'floor_batch', ...range,
+      characters: explicitChars, explicitCharacters: explicitChars.length > 0,
+      status: 'pending', characterResults: [],
+    }));
     return {
       startIndex,
       endIndex,
@@ -1884,6 +1846,7 @@ export function createDynamicPersona({
   async function createManual(options = {}) {
     check();
     if (job) throw new Error('请先暂停正在运行的人设任务');
+    if (data.manualPlan?.items?.some(it => !['saved','skipped'].includes(it.status))) throw new Error('请先继续或取消当前人物队列');
     const preview = await previewManual(options);
     if (!preview.items.length) throw new Error('没有可规划的楼层批次');
     const manualPlan = {
@@ -1908,17 +1871,29 @@ export function createDynamicPersona({
     if (!data.manualPlan || !['paused', 'failed', 'running'].includes(data.manualPlan.status)) {
       return drain();
     }
-    await transact(() => save({ ...data, manualPlan: { ...data.manualPlan, status: 'running' } }, bound));
+    if (job) throw new Error('人物队列运行中');
+    const planId = data.manualPlan.id;
+    const selection = data.manualPlan.selectedIds?.length ? new Set(data.manualPlan.selectedIds) : null;
+    const failed = new Set();
+    const savedPause = data.manualPlan.pausedBefore ?? data.paused;
+    paused = Boolean(savedPause);
+    await transact(() => save({ ...data, paused, manualPlan: { ...data.manualPlan, pausedBefore: savedPause, status: 'running' } }, bound));
     let completedCount = 0;
 
-    while (data.manualPlan?.status === 'running') {
+    while (data.manualPlan?.id === planId && data.manualPlan?.status === 'running') {
       // Strictly ascending floor order so Batch k always inherits Batch k-1's evolved YAML!
       const nextItem = [...(data.manualPlan.items ?? [])]
         .sort((a, b) => (a.startIndex ?? 0) - (b.startIndex ?? 0))
-        .find(it => it.status === 'pending' || it.status === 'failed');
+        .find(it => (!selection || selection.has(it.id)) && !failed.has(it.id) && ['pending','failed','running','interrupted'].includes(it.status));
       if (!nextItem) break;
       const matchItem = it => (nextItem.id ? it.id === nextItem.id : (it.name === nextItem.name && it.startIndex === nextItem.startIndex && it.endIndex === nextItem.endIndex));
 
+      await transact(() => save({
+        ...data, manualPlan: data.manualPlan ? { ...data.manualPlan,
+          items: data.manualPlan.items.map(it => matchItem(it) ? { ...it, status: 'running' } : it),
+        } : null,
+      }, bound));
+      if (data.manualPlan?.status !== 'running') break;
       try {
         if (nextItem.kind === 'floor_batch' || !nextItem.name) {
           const savedRow = await runFloorBatch(nextItem, {
@@ -1960,29 +1935,40 @@ export function createDynamicPersona({
           }, bound));
         }
       } catch (error) {
-        if (error?.code === 'CANCELED') {
+        if (error?.code === 'CANCELED' || error?.name === 'AbortError' || data.manualPlan?.status === 'paused') {
           await transact(() => save({
             ...data,
-            manualPlan: data.manualPlan ? { ...data.manualPlan, status: 'paused' } : null,
+            manualPlan: data.manualPlan ? { ...data.manualPlan, status: 'paused',
+              items: data.manualPlan.items.map(it => matchItem(it) ? { ...it, status: 'interrupted' } : it),
+            } : null,
           }, bound)).catch(() => {});
           throw error;
         }
         const partial = error?._personaBatchPartial ?? {};
+        const stopNow = batchErrorKind(error) === 'stop' || !nextItem.id;
+        failed.add(nextItem.id);
         await transact(() => save({
           ...data,
           manualPlan: data.manualPlan ? {
             ...data.manualPlan,
-            status: 'failed',
+            status: stopNow ? 'failed' : 'running',
             items: data.manualPlan.items.map(it => (matchItem(it)
               ? { ...it, ...partial, status: 'failed', error: failureText(error) }
               : it)),
           } : null,
         }, bound));
-        throw error;
+        if (stopNow) throw error;
       }
     }
 
-    const allDone = data.manualPlan?.items?.every(it => ['saved', 'skipped'].includes(it.status));
+    if (!data.manualPlan || data.manualPlan.status === 'paused') return { status: 'paused', count: completedCount };
+    const allDone = data.manualPlan.items.every(it => ['saved', 'skipped'].includes(it.status));
+    if (!allDone) {
+      const status = failed.size ? 'failed' : 'paused';
+      await transact(() => save({ ...data, manualPlan: { ...data.manualPlan, selectedIds: null, status } }, bound));
+      return { status, count: completedCount, failed: failed.size,
+        message: `完成 ${completedCount} 批，${failed.size} 批待重试`, level: failed.size ? 'warning' : 'info' };
+    }
     if (allDone && data.manualPlan) {
       const finishedEnd = data.manualPlan.endIndex;
       const doHandoff = data.manualPlan.handoff;
@@ -2084,86 +2070,39 @@ export function createDynamicPersona({
       return { status: 'deleted', count: deletedCount, rolledBack, message: view.message };
     }
 
-    if (action === 'retry') {
-      const candMatches = (data.manualPlan?.items ?? []).filter(it => keySet.has(batchKeyOf(it, true)));
-      const savedMatches = data.batches.filter(b => keySet.has(batchKeyOf(b, false)));
-      if (candMatches.length && data.manualPlan) {
-        await transact(() => save({
-          ...data,
-          manualPlan: {
-            ...data.manualPlan,
-            status: 'paused',
-            items: data.manualPlan.items.map(it => (keySet.has(batchKeyOf(it, true)) ? { ...it, status: 'pending', error: null } : it)),
-          },
-        }, bound));
-        return resumeManual();
-      }
-      if (!savedMatches.length) throw new Error('未找到可重试的批次');
-      const ordered = [...savedMatches].sort((a, b) => (a.startIndex ?? 0) - (b.startIndex ?? 0));
-      for (const b of ordered) {
-        await runFloorBatch(b, { bound, skipCompletedInBatch: true });
-      }
-      return { status: 'saved', count: ordered.length, message: `已重试完成 ${ordered.length} 个人设批次` };
-    }
-
-    if (action === 'regenerate') {
+    if (action === 'retry' || action === 'regenerate') {
+      const previous = data.manualPlan;
+      const items = [...(previous?.items ?? [])];
+      const selectedIds = [];
       const targets = [
-        ...(data.manualPlan?.items ?? []).filter(it => keySet.has(batchKeyOf(it, true))),
+        ...items.filter(it => keySet.has(batchKeyOf(it, true))),
         ...data.batches.filter(b => keySet.has(batchKeyOf(b, false))),
-      ].sort((a, b) => (a.startIndex ?? 0) - (b.startIndex ?? 0));
-      if (!targets.length) throw new Error('请选择要重新生成的批次');
-
-      // Roll back to before the earliest regenerated batch so batch 1 -> batch 2 chains cleanly!
-      const earliest = targets[0];
-      if (earliest.batchSnapshotId) {
-        const snap = await bound.read(earliest.batchSnapshotId, null);
-        check(bound);
-        if (snap && Array.isArray(snap.profiles)) {
-          await transact(async () => {
-            check(bound);
-            const manualNow = data.profiles.filter(p => p.manual && !p.deleted);
-            const restoredProfiles = [
-              ...snap.profiles.filter(p => !manualNow.some(m => m.id === p.id)),
-              ...manualNow,
-            ].map(p => applyPersonaCasting(p, data.castingOverrides));
-            await save({
-              ...data,
-              profiles: restoredProfiles,
-              characterProgress: snap.characterProgress && typeof snap.characterProgress === 'object' ? clone(snap.characterProgress) : {},
-            }, bound);
-          });
-        }
+      ].sort((a,b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+      if (!targets.length) throw new Error('批次已变化，请重新选择');
+      for (const source of targets) {
+        if (action === 'retry' && ['saved','skipped'].includes(source.status)) continue;
+        const i = items.findIndex(it => it.id === source.id ||
+          (it.startIndex === source.startIndex && it.endIndex === source.endIndex && it.name === source.name));
+        const retry = action === 'retry';
+        const row = {
+          ...source, id: source.id ?? makeId('p2-plan-item'), kind: source.kind ?? 'floor_batch',
+          status: 'pending', error: null,
+          characters: retry || source.explicitCharacters ? source.characters : [],
+          characterResults: retry ? source.characterResults ?? [] : [],
+          batchSnapshotId: retry ? source.batchSnapshotId : null,
+        };
+        if (i < 0) items.push(row);
+        else items[i] = row;
+        selectedIds.push(row.id);
       }
-
-      // Build sequential floor-batch queue from selected ranges
-      const uniqueRanges = [];
-      const seenRange = new Set();
-      for (const t of targets) {
-        const rk = `${t.startIndex}-${t.endIndex}`;
-        if (seenRange.has(rk)) continue;
-        seenRange.add(rk);
-        uniqueRanges.push({
-          id: makeId('p2-plan-item'),
-          kind: 'floor_batch',
-          startIndex: t.startIndex,
-          endIndex: t.endIndex,
-          characters: t.explicitCharacters && Array.isArray(t.characters) ? t.characters : [],
-          explicitCharacters: Boolean(t.explicitCharacters && Array.isArray(t.characters) && t.characters.length),
-          status: 'pending',
-          characterResults: [],
-        });
-      }
-      const regenPlan = {
-        id: makeId('p2-manual'),
-        kind: 'floor_batches',
-        status: 'paused',
-        startIndex: uniqueRanges[0].startIndex,
-        endIndex: uniqueRanges.at(-1).endIndex,
-        handoff: false,
-        items: uniqueRanges,
-        message: `按顺序重新生成 ${uniqueRanges.length} 个楼层人设批次`,
+      if (!selectedIds.length) return { status: 'saved', count: 0 };
+      items.sort((a,b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+      const manualPlan = {
+        id: makeId('p2-manual'), kind: 'floor_batches', handoff: false,
+        startIndex: items[0].startIndex, endIndex: items.at(-1).endIndex,
+        ...previous, status: 'paused', selectedIds, items,
       };
-      await transact(() => save({ ...data, manualPlan: regenPlan }, bound));
+      await transact(() => save({ ...data, manualPlan }, bound));
       return resumeManual();
     }
 
@@ -2184,7 +2123,7 @@ export function createDynamicPersona({
 
   async function discardManual() {
     check();
-    if (job) throw new Error('请先停止正在运行的任务');
+    if (job) stop();
     const bound = currentWorkspace;
     await transact(async () => {
       check(bound);
@@ -2333,6 +2272,9 @@ export function createDynamicPersona({
       const nextName = Object.hasOwn(patch, 'name') ? String(patch.name ?? '').trim() : old.name;
       if (!nextName || UNSAFE_RE.test(nextName)) throw new Error('请填写实际人物姓名');
       const nextKey = foldName(nextName);
+      if (data.profiles.some(p => !p.deleted && p.id !== id && foldName(p.name) === nextKey)) {
+        throw personaValidationError('duplicate_profile', { character: nextName });
+      }
       const versionId = makeId('persona-v2-edit');
       await bound.write(versionId, { kind: 'persona2-edit', profiles: [clone(old)] });
       check(bound);
@@ -2409,15 +2351,20 @@ export function createDynamicPersona({
         };
     const through = await historyTail().catch(() => 0);
     check(bound);
-    const id = sha256(['persona2', key]).slice(0, 24);
-    await transact(() => save({
+    await transact(() => {
+      check(bound);
+      if (data.profiles.some(p => !p.deleted && foldName(p.name) === key)) {
+        throw personaValidationError('duplicate_profile', { character: name });
+      }
+      const id = personaRowId(data.profiles, key);
+      return save({
       ...data,
       profiles: [
         ...data.profiles.filter(p => p.id !== id),
         applyPersonaCasting({
           id,
           name,
-          characterId: sha256(['persona-character', key]).slice(0, 24),
+          characterId: personaRowId(data.profiles, key, 'characterId'),
           aliases: [],
           tier: 'T2',
           yaml: defaultYaml,
@@ -2432,7 +2379,8 @@ export function createDynamicPersona({
           updatedAt: now(),
         }, data.castingOverrides),
       ],
-    }, bound));
+      }, bound);
+    });
   }
 
   async function merge(sourceId, targetId) {
@@ -2607,7 +2555,7 @@ export function createDynamicPersona({
       if (probesPresent(promptText, profileProbes)) return true;
       const escName = String(p.name ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       if (!escName) return false;
-      return new RegExp(`(?:character_profile|character_info|人物档案|角色档案|\\[人物\\]|【人物】)[\\s\\S]{0,260}(?:\\bname|姓名|角色名)\\s*[:：]\\s*["']?${escName}(?![\\u4e00-\\u9fffA-Za-z0-9])`, 'u').test(promptText);
+      return new RegExp(`(?:character_profile|character_info|人物档案|角色档案|\\[人物\\]|【人物】)[\\s\\S]{0,260}(?:\\bname|姓名|角色名)\\s*[:：]\\s*["']?${escName}(?![\一-\鿿A-Za-z0-9])`, 'u').test(promptText);
     };
     const dict = dictionary();
     const aliasText = settings().aliases ?? '';
@@ -2625,7 +2573,7 @@ export function createDynamicPersona({
       replacedWorldbookIds,
       canonPresent,
       isPristine: isPristineCanonProfile,
-      maxOnStage: 3,
+      dynamicPersonaInputUnits: personaInput(settings()),
       proseCleanEnabled: settings().proseCleanEnabled !== false,
     });
 
@@ -2652,6 +2600,7 @@ export function createDynamicPersona({
         supplemental: packed.supplementalCount,
         canonKept: packed.canonKeptCount,
         targetSlices: packed.targetSlicesCount,
+        budgetTrace: packed.budgetTrace,
         people: packed.people,
         profiles: packed.profiles,
         text: insertedTexts.join('\n\n'),
@@ -2665,6 +2614,7 @@ export function createDynamicPersona({
       supplemental: packed.supplementalCount,
       canonKept: packed.canonKeptCount,
       targetSlices: packed.targetSlicesCount,
+      budgetTrace: packed.budgetTrace,
       people: packed.people,
       profiles: packed.profiles,
       text: insertedTexts.join('\n\n'),

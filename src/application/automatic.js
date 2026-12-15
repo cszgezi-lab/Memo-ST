@@ -4,7 +4,6 @@ import { savedBatchOperation } from '../product-batches.js';
 import { stableStringify } from '../utils.js';
 import { mvuContext } from '../product-custom-modules.js';
 import { errorDiagnostics } from '../diagnostics.js';
-import { backgroundRetryDelay } from '../provider-scheduler.js';
 import { failureText } from '../product-feedback.js';
 
 /** automatic orchestration. Dependencies are limited by service-contracts.js. */
@@ -82,7 +81,7 @@ function queueAutomaticSummary(messageId){
   }
 
 function summaryHeld(){return Boolean(appScope.state.summaryHold);}
-function unfinishedManualSummary(){return Boolean(appScope.state.queuedSummaryPlans?.length||appScope.state.queuedBatchActions?.length)||appScope.state.batches.some(batch=>(batch.replacement||batch.parallelBatch)&&['queued','running','failed','interrupted'].includes(batch.status)&&batch.trigger!=='auto'&&!hasNewerSavedCoverage(batch,appScope.state.batches));}
+function unfinishedManualSummary(){return Boolean(appScope.state.queuedSummaryPlans?.length||appScope.state.queuedBatchActions?.length)||appScope.state.batches.some(batch=>batch.replacement&&['queued','running','failed','interrupted'].includes(batch.status)&&batch.trigger!=='auto'&&!hasNewerSavedCoverage(batch,appScope.state.batches));}
 
 function wakeAutomaticSummary(){
     if(!appScope.autoPending||appScope.autoTimer!==null||appScope.autoTask||appScope.active||appScope.opening||appScope.disposed||appScope.followPending||appScope.following||appScope.state.stale||appScope.automaticPaused||summaryHeld()||appScope.currentMemoryMutation()||unfinishedManualSummary()||!appScope.enabled||!appScope.core.settings.autoSummaryEnabled||!appScope.apiConnectionReady('summary')||appScope.host.document?.visibilityState==='hidden'||!appScope.workspace?.isCurrent())return;
@@ -140,7 +139,7 @@ async function autoSummary({force=false,owner={token:appScope.epoch,version:appS
         appScope.summaryFeedback('warning',appScope.autoHistoryAttempts<=3?'聊天原文暂未就绪，自动总结稍后重读；已有记忆保留':'聊天原文仍不可读，等待下一次回复完成或回到前台再试；已有记忆保留','auto');
         appScope.runtimeLog.record({task:'background',phase:'waiting',details:{...errorDiagnostics(error),reason:'history_retry_wait',retryDelayMs:delay,historyReadAttempts:appScope.autoHistoryAttempts}});
       }else if(!force&&owns()&&!op.signal.aborted){
-        const recoverableRange=['MODEL_OUTPUT_BLOCKED','MODEL_OUTPUT_TRUNCATED','SUMMARY_RESPONSE_ERROR','SUMMARY_TOOL_RESPONSE_INVALID','VALIDATION_ERROR','PROVIDER_STREAM_ERROR','PROVIDER_REQUEST_FAILED','TIMEOUT','FLOOR_SUMMARY_MISSING','COVERAGE_INCOMPLETE'].includes(error?.code)&&![401,403].includes(error?.details?.status)&&!['invalid_api_key','insufficient_quota'].includes(error?.details?.upstreamCode);
+        const recoverableRange=['MODEL_OUTPUT_TRUNCATED','SUMMARY_RESPONSE_ERROR','VALIDATION_ERROR','PROVIDER_STREAM_ERROR','PROVIDER_REQUEST_FAILED','TIMEOUT','FLOOR_SUMMARY_MISSING','COVERAGE_INCOMPLETE'].includes(error?.code)&&![401,403].includes(error?.details?.status)&&!['invalid_api_key','insufficient_quota'].includes(error?.details?.upstreamCode);
         if(recoverableRange){appScope.autoFailureCount=0;appScope.autoRetryAt=0;appScope.autoPending=false;appScope.summaryFeedback('warning','本次已停止；下次触发从后面的楼层继续，失败记录保留，可手动重试。','auto');}
         else {appScope.autoPending=false;appScope.autoFailureCount=4;appScope.summaryFeedback('error',failureText(error),'auto');}
       }else if(owns()&&!op.signal.aborted&&appScope.feedbackSequence===feedbackAtStart)appScope.summaryFeedback('error',`自动总结未完成：${failureText(error)}`,'auto');

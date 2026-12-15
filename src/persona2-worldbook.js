@@ -67,7 +67,7 @@ export function textProbes(text, limit = 3) {
     .replace(/\r\n?/g, '\n')
     .split('\n')
     .map(line => line.trim().replace(/^-\s+/, ''))
-    .filter(line => line.length >= 14 && line.length <= 160 && /[\u4e00-\u9fff]{6}/u.test(line) && !/\{\{|<%|<!--/u.test(line));
+    .filter(line => line.length >= 14 && line.length <= 160 && /[一-鿿]{6}/u.test(line) && !/\{\{|<%|<!--/u.test(line));
   if (lines.length <= limit) return lines;
   const picks = [];
   for (let i = 0; i < limit; i++) picks.push(lines[Math.floor(((i + 0.5) * lines.length) / limit)]);
@@ -372,6 +372,7 @@ export function createPersonaWorldbook({ host = globalThis, check = () => {}, co
         ownerKey,
         name: group.name,
         yaml: parsed,
+        canonSourceHash: primary.rawHash,
         bindings: group.entries
           .filter(e => e.shieldEligible)
           .map(e => ({ book: e.book, uid: e.uid, addr: e.addr, title: e.title, rawHash: e.rawHash })),
@@ -410,7 +411,7 @@ export function createPersonaWorldbook({ host = globalThis, check = () => {}, co
     }
     if (!profileByOwner.size) return;
 
-    const injectedOwners = new Set();
+    const injectedOwners = new Map();
     const renderedByProfile = new Map();
 
     for (const listKey of ['globalLore', 'characterLore', 'chatLore', 'personaLore']) {
@@ -430,6 +431,12 @@ export function createPersonaWorldbook({ host = globalThis, check = () => {}, co
 
         const profile = profileByOwner.get(safeMeta.ownerKey);
         if (!profile) continue;
+        if (profile.adoptedFromCanon) {
+          const primary = profile.canonSourceHash ?? lastClassification.byOwner.get(safeMeta.ownerKey)?.entries
+            .filter(e => e.standardYaml).sort((a, b) => b.content.length - a.content.length)[0]?.rawHash;
+          if (!primary || primary !== safeMeta.rawHash) continue;
+        }
+        if (injectedOwners.has(profile.id) && injectedOwners.get(profile.id) !== safeMeta.rawHash) continue;
 
         // Hard Gate 2: the in-flight text must still equal the scanned raw source.
         // A pre-rendered EJS body or an entry edited after the scan never matches.
@@ -449,7 +456,7 @@ export function createPersonaWorldbook({ host = globalThis, check = () => {}, co
         if (!rendered) continue;
 
         if (!injectedOwners.has(profile.id)) {
-          injectedOwners.add(profile.id);
+          injectedOwners.set(profile.id, safeMeta.rawHash);
           lastReplacedIds.add(profile.id);
           lastReplacedTexts.set(profile.id, rendered);
           lastReplacedCount++;

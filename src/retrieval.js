@@ -2,7 +2,7 @@ import { ShiyiError } from './errors.js';
 import { sourceRecallExcerpt, sourceQuote, sourceEvidenceQuery } from './source-recall-evidence.js';
 import { abortError, clone, estimateUnits, normalizeText, stableStringify, throwIfAborted, yieldLocalWork } from './utils.js';
 
-const CJK_RE = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/u;
+const CJK_RE = /[\u3400-鿿\u3040-\u30ff\uac00-\ud7af]/u;
 const WORD_RE = /[\p{L}\p{N}_-]+/gu;
 
 export function tokenizeChinese(value) {
@@ -21,7 +21,7 @@ function* chineseTokens(value) {
       // Keep numbers/Latin identifiers atomic inside Chinese prose: floor 50
       // is not floor 500. CJK n-grams still handle unknown names without a
       // heavyweight segmenter or a model request.
-      for(const part of word.match(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+|[^\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+/gu)??[]){
+      for(const part of word.match(/[\u3400-鿿\u3040-\u30ff\uac00-\ud7af]+|[^\u3400-鿿\u3040-\u30ff\uac00-\ud7af]+/gu)??[]){
         if(!CJK_RE.test(part)){yield part;continue;}
         const chars = [...part];
         yield* chars;

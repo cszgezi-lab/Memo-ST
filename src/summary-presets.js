@@ -1,4 +1,3 @@
-import {normalizeSummaryArmor,summaryArmorEnabled,summaryArmorPreview,applySummaryArmor} from './summary-armor.js';
 import { clone, isPlainObject, stableStringify } from './utils.js';
 import { SUMMARY_OUTPUT_CONTRACT } from './contracts.js';
 import { moduleSummaryContract, moduleSummaryInstructions } from './summary-wire.js';
@@ -40,6 +39,7 @@ export function validateSummaryPreset(value) {
   // rules, including deliberately empty ones, must never be overwritten.
   if(isPlainObject(value.rules)){
     value=clone(value);
+    delete value.armor;
     for(const key of paths)if(!originalRulePaths.has(key)&&!Object.hasOwn(value.rules,key))value.rules[key]=SUMMARY_PRESET_RULES[key];
   }
   if(typeof value.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(value.id))throw new Error('预设编号无效');
@@ -48,7 +48,6 @@ export function validateSummaryPreset(value) {
   if(value.memo2Instructions!==undefined&&(typeof value.memo2Instructions!=='string'||value.memo2Instructions.length>24000))throw new Error('Memo 2.0 YAML 提示词格式或长度无效');
   if(!isPlainObject(value.rules)||Object.keys(value.rules).length!==paths.length||paths.some(path=>typeof value.rules[path]!=='string'||value.rules[path].length>16000))throw new Error('预设模块规则缺失或过长，请从当前推荐预设复制后修改');
   if(Object.keys(value.rules).some(path=>!paths.includes(path))||JSON.stringify(value).length>96000)throw new Error('预设包含未知规则或总长度超过 96000 字');
-  if(Object.hasOwn(value,'armor'))value={...value,armor:normalizeSummaryArmor(value.armor)};
   return clone(value);
 }
 export function readSummaryPresets(text='') {
@@ -64,7 +63,7 @@ export function activeSummaryPreset(text='') {
   const library=readSummaryPresets(text),preset=library.items.find(p=>p.id===library.activeId),defaults=defaultSummaryPreset();
   // Unchanged recommendation keeps the legacy request and checkpoint binding.
   const memo2Same=(preset.memo2Instructions??defaults.memo2Instructions)===defaults.memo2Instructions;
-  return preset.instructions===defaults.instructions&&memo2Same&&stableStringify(preset.rules)===stableStringify(defaults.rules)&&!summaryArmorEnabled(preset.armor)?null:preset;
+  return preset.instructions===defaults.instructions&&memo2Same&&stableStringify(preset.rules)===stableStringify(defaults.rules)?null:preset;
 }
 export function freezeSummaryRules(recordingRules,presets='',narrativeExtraction='',{currentOnly=false}={}) {
   const summaryPreset=activeSummaryPreset(presets);
@@ -86,12 +85,9 @@ export function applySummaryPreset(contract,preset) {
 }
 export function summaryPresetPreview(preset) {
   preset=validateSummaryPreset(preset);
-  const defaults=defaultSummaryPreset(),unchanged=preset.instructions===defaults.instructions&&stableStringify(preset.rules)===stableStringify(defaults.rules)&&!summaryArmorEnabled(preset.armor);
+  const defaults=defaultSummaryPreset(),unchanged=preset.instructions===defaults.instructions&&stableStringify(preset.rules)===stableStringify(defaults.rules);
   const preview={system:unchanged?moduleSummaryInstructions:`${PRESET_TRANSPORT_GUARD}\n${preset.instructions}`,outputContract:applySummaryPreset(moduleSummaryContract(SUMMARY_OUTPUT_CONTRACT),unchanged?null:preset)};
   preview.system=compactSummarySystem(preview.system,PRESET_TRANSPORT_GUARD);
   preview.outputContract=compactSummaryContract(preview.outputContract);
-  if(!Object.hasOwn(preset,'armor'))return preview;
-  const payload=applySummaryArmor({stream:true,messages:[{role:'system',content:preview.system},{role:'user',content:JSON.stringify({sourceMessages:[],outputContract:preview.outputContract})}]},preset.armor);
-  const compatibilityPadding=JSON.parse(payload.messages[1].content).compatibilityPadding;
-  return {...preview,system:payload.messages[0].content,...(compatibilityPadding?{compatibilityPadding}:{}),armor:summaryArmorPreview(preset.armor),transport:{stream:true,...(payload.tools?{tools:payload.tools,tool_choice:payload.tool_choice}:{})}};
+  return preview;
 }

@@ -5,6 +5,9 @@
  */
 
 import { esc } from '../src/product-settings-ui.js';
+import { foldThreads } from '../src/memo2-schema.js';
+import { readViewState } from '../src/product-view-scheduling.js';
+import { patchMemoryList, memoryActions, plainMemory } from './product-quick-memory.js';
 import { sourceFloors, narrativeText, recordTitle } from '../src/product-narrative.js';
 import {
   consolidateEvolvingEvents,
@@ -15,6 +18,40 @@ import {
 } from '../src/memo2-schema.js';
 import { foldName } from '../src/persona-identity.js';
 import { buildEventDirectory } from '../src/memo2-directory.js';
+
+export function eventMemoryHTML(ev, open = false) {
+  const known = ev.knownBy?.length ? ev.knownBy : extractKnownBy(ev);
+  const gap = ev.infoGap || extractInfoGap(ev);
+  const quotes = [...new Set([...(ev.keyDialogues ?? []), ...(ev.focusDialogues ?? [])].map(q => typeof q==='string' ? q : q?.text).filter(Boolean))];
+  const chips = [ev.user_authored ? '手记' : '', ev.eventStatus, ev.floorSpanText, narrativeText(ev.temporal?.occurredAt ?? ev.temporal), ev.location].filter(Boolean);
+  const people = [...new Set(ev.participants ?? [])];
+  const beats = ev.beats?.length > 1 ? ev.beats : [ev];
+  const body = beats.map(row=>'<div class="memo-memory-beat" data-memory-id="'+esc(row.id)+'"><p>'+esc(plainMemory(row.description || row.recallSummary))+'</p>'
+    +(row.readonly?'':memoryActions(row.id))+'</div>').join('');
+  return '<details class="memo-card memo-event-card memo-memory-card" data-memory-id="'+esc(ev.eventKey || ev.id)+'"'+(open?' open':'')+'><summary><strong>'+esc(plainMemory(ev.title || recordTitle(ev)))+'</strong>'
+    +'<div class="memo-chip-row">'+chips.map(c=>'<span class="memo-tag">'+esc(c)+'</span>').join('')+'</div></summary>'
+    +(people.length?'<p class="memo-help">'+esc(people.join('、'))+'</p>':'')+body
+    +quotes.map(q=>'<blockquote class="memo-quote">'+esc(plainMemory(q))+'</blockquote>').join('')
+    +(known.length?'<p class="memo-help">知情人 · '+esc(known.join('、'))+'</p>':'')
+    +(gap?'<p class="memo-help">'+esc(plainMemory(gap))+'</p>':'')
+    +(ev.aftermath?'<p>'+esc(plainMemory(ev.aftermath))+'</p>':'')
+    +(ev.isFocusArchive?'<button type="button" data-ev-pin="'+esc(ev.id)+'">'+(ev.pinned?'取消置顶':'置顶')+'</button>':'')+'</details>';
+}
+
+function followMemory(app, paint, listeners, category) {
+  const off=app.subscribeMemoryPatch?.(patch=>{
+    if (!patch?.categories?.length || patch.categories.includes(category)) paint(readViewState(app));
+  });
+  return { paint, dispose() { off?.(); for(const [el,type,fn] of listeners)el.removeEventListener(type,fn); } };
+}
+
+function listenMemory(listeners) {
+  return (el,type,fn)=>{
+    if (!el) return;
+    el.addEventListener(type,fn);
+    listeners.push([el,type,fn]);
+  };
+}
 
 export function memo2TimelineHTML() {
   return `<section class="memo-timeline-panel" data-memo2-timeline>
@@ -44,6 +81,7 @@ export function mountMemo2Timeline({ panel, app, run, host } = {}) {
   if (!root) return { paint() {} };
   const $ = s => root.querySelector?.(s);
   let lastRev = null, lastQuery = '', filter = 'all', page = 1, cachedEvents = [];
+  const listeners=[], listen=listenMemory(listeners);
   const PAGE_SIZE = 12;
 
   function render() {
@@ -70,49 +108,7 @@ export function mountMemo2Timeline({ panel, app, run, host } = {}) {
 
     const list = $('[data-timeline-list]');
     if (list) {
-      list.innerHTML = slice.map((ev, idx) => {
-        const time = narrativeText(ev.temporal?.occurredAt ?? ev.temporal) || '';
-        const known = ev.knownBy?.length ? ev.knownBy : extractKnownBy(ev);
-        const gap = ev.infoGap || extractInfoGap(ev);
-        const cues = [...new Set([...(ev.searchCues ?? []), ...(ev.tags ?? [])])].slice(0, 6);
-        const evidence = ev.floorSpanText || '';
-        const evolution = Array.isArray(ev.evolutionSteps) && ev.evolutionSteps.length
-          ? `<div class="memo-event-evolution"><strong>演变过程</strong><ul class="memo-evolution-list">${ev.evolutionSteps.map(step => `<li>${esc(step)}</li>`).join('')}</ul></div>`
-          : '';
-        const dialogues = Array.isArray(ev.focusDialogues) && ev.focusDialogues.length
-          ? `<div class="memo-focus-quotes"><strong>关键原话</strong>${ev.focusDialogues.map(d => `<p>「${esc(d)}」</p>`).join('')}</div>`
-          : '';
-        const metaParts = [
-          time,
-          ev.location ? String(ev.location) : '',
-          evidence ? `依据：${evidence}` : '',
-          ev.revisionCount > 1 ? `演进 ${ev.revisionCount} 次` : '',
-        ].filter(Boolean);
-
-        return `<details class="memo-card memo-event-card" ${ev.isFocusEvent ? 'data-focus-event="true"' : ''} ${ev.pinned ? 'data-pinned="true"' : ''} ${idx === 0 && page === 1 ? 'open' : ''}>
-          <summary>
-            <div class="memo-event-head">
-              ${ev.isFocusEvent ? `<span class="memo-tag">${ev.pinned ? '置顶重点' : '重点'}</span>` : ''}
-              <span class="memo-tag">${esc(ev.eventStatus || '进行中')}</span>
-              <strong>${esc(ev.title || recordTitle(ev))}</strong>
-            </div>
-            <div class="memo-event-known-line"><strong>知情人：</strong>${esc(known.length ? known.join('、') : '未注明')}${gap ? ` · <strong>信息差：</strong>${esc(gap)}` : ''}</div>
-            ${metaParts.length ? `<small>${esc(metaParts.join(' · '))}</small>` : ''}
-          </summary>
-          <div class="memo-macro-body">
-            ${ev.participants?.length ? `<p class="memo-help"><strong>参与人：</strong>${esc(ev.participants.join('、'))}</p>` : ''}
-            ${evolution}
-            <div class="memo-narrative memo-macro-summary">${esc(ev.description || ev.recallSummary || '')}</div>
-            ${dialogues}
-            ${ev.aftermath ? `<p class="memo-help"><strong>后续影响：</strong>${esc(ev.aftermath)}</p>` : ''}
-            ${cues.length ? `<div class="memo-chip-row">${cues.map(t => `<span class="memo-chip">${esc(t)}</span>`).join('')}</div>` : ''}
-            <div class="memo-actions">
-              ${ev.isFocusArchive ? `<button type="button" data-ev-pin="${esc(ev.id)}">${ev.pinned ? '取消置顶' : '置顶'}</button>` : `<button type="button" data-ev-edit="${esc(ev.id)}">修改</button>`}
-              <button type="button" data-ev-delete="${esc(ev.id)}" data-ev-focus="${ev.isFocusArchive ? 'true' : 'false'}">删除</button>
-            </div>
-          </div>
-        </details>`;
-      }).join('') || '<p class="memo-empty">暂无事件记录</p>';
+      patchMemoryList(list, slice.map((ev,idx)=>eventMemoryHTML(ev,idx===0 && page===1)).join('') || '<p class="memo-empty">暂无事件记录</p>');
     }
 
     const pager = $('[data-timeline-pager]');
@@ -124,11 +120,11 @@ export function mountMemo2Timeline({ panel, app, run, host } = {}) {
     }
   }
 
-  $('[data-timeline-search]')?.addEventListener('input', () => { page = 1; render(); });
-  $('[data-timeline-prev]')?.addEventListener('click', () => { page--; render(); });
-  $('[data-timeline-next]')?.addEventListener('click', () => { page++; render(); });
+  listen($('[data-timeline-search]'),'input', () => { page = 1; render(); });
+  listen($('[data-timeline-prev]'),'click', () => { page--; render(); });
+  listen($('[data-timeline-next]'),'click', () => { page++; render(); });
 
-  root.addEventListener('click', event => {
+  listen(root,'click', event => {
     const fBtn = event.target.closest?.('[data-timeline-filter]');
     if (fBtn) {
       filter = fBtn.dataset.timelineFilter;
@@ -146,20 +142,6 @@ export function mountMemo2Timeline({ panel, app, run, host } = {}) {
       void run(() => app.togglePinFocusArchive(pinBtn.dataset.evPin), { name: 'focus-pin', button: pinBtn });
       return;
     }
-    const editBtn = event.target.closest?.('[data-ev-edit]');
-    if (editBtn) {
-      panel.dispatchEvent?.(new (panel.ownerDocument?.defaultView?.CustomEvent ?? CustomEvent)('shiyi-edit-memory', { detail: editBtn.dataset.evEdit }));
-      return;
-    }
-    const delBtn = event.target.closest?.('[data-ev-delete]');
-    if (delBtn && app && run) {
-      const isFocus = delBtn.dataset.evFocus === 'true';
-      void run(async () => {
-        if (await host?.confirm?.('确认删除这条事件记录？') === false) return;
-        if (isFocus) await app.deleteFocusArchive(delBtn.dataset.evDelete);
-        else await app.deleteRecord(delBtn.dataset.evDelete);
-      }, { name: isFocus ? 'focus-delete' : 'deleteRecord', button: delBtn });
-    }
   });
 
   function paint(s) {
@@ -172,14 +154,14 @@ export function mountMemo2Timeline({ panel, app, run, host } = {}) {
         .sort((a, b) => {
           const fa = a.sourceFloors?.length ? Math.max(...a.sourceFloors) : -1;
           const fb = b.sourceFloors?.length ? Math.max(...b.sourceFloors) : -1;
-          return (Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))) || (fb - fa) || ((b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+          return Number(!!b.user_authored)-Number(!!a.user_authored) || (Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))) || (fb - fa) || ((b.updatedAt ?? 0) - (a.updatedAt ?? 0));
         });
     }
     lastQuery = q;
     render();
   }
 
-  return { paint };
+  return followMemory(app,paint,listeners,'events');
 }
 
 export function eventDirectoryHTML() {
@@ -387,19 +369,11 @@ export function mountLongThreads({ panel, app, run }) {
   const $ = s => root.querySelector?.(s);
   let filter = 'active', lastRev = null, lastFilter = '', cachedThreads = [];
 
+  const listeners=[], listen=listenMemory(listeners);
   function extractThreads(cards) {
-    const byKey = new Map();
-    for (const c of cards ?? []) {
-      if (c.category !== 'commitmentChanges' || ['retracted', 'superseded'].includes(c.lifecycleState)) continue;
-      const title = String(c.threadTitle || c.title || recordTitle(c) || String(c.content ?? '').slice(0, 28)).trim();
-      const key = foldName(title) || c.id;
-      const floor = Math.max(-1, ...sourceFloors(c));
-      const prev = byKey.get(key);
-      if (!prev || floor >= prev.floor) {
-        byKey.set(key, { card: c, title, floor });
-      }
-    }
-    return [...byKey.values()].sort((a, b) => b.floor - a.floor);
+    return foldThreads((cards ?? []).filter(c=>c.category==='commitmentChanges')).map(card=>({
+      card, title:card.threadTitle || card.title || recordTitle(card), floor:Math.max(-1,...sourceFloors(card)),
+    })).sort((a,b)=>Number(!!b.card.user_authored)-Number(!!a.card.user_authored)||b.floor-a.floor);
   }
 
   function render() {
@@ -411,29 +385,30 @@ export function mountLongThreads({ panel, app, run }) {
     const shown = filter === 'active' ? active : filter === 'archived' ? archived : cachedThreads;
     const list = $('[data-threads-list]');
     if (!list) return;
-    list.innerHTML = shown.slice(0, 80).map(({ card, title, floor }) => {
+    patchMemoryList(list, shown.map(({ card, title, floor }) => {
       const terminal = isTerminalThreadState(card.state);
       const known = extractKnownBy(card);
       const participants = card.participants ?? [];
-      return `<article class="memo-card memo-thread-row" data-thread-state="${terminal ? 'archived' : 'active'}">
+      return `<article data-memory-id="${esc(card.thread_id + ':' + card.epoch)}" class="memo-card memo-thread-row memo-memory-card" data-thread-state="${terminal ? 'archived' : 'active'}">
         <div class="memo-top">
-          <strong>${esc(title)}</strong>
+          <strong>${esc(plainMemory(title))}</strong>
           <span class="memo-tag">${esc(threadStateLabel(card.state))}</span>
         </div>
-        <p>${esc(card.content ?? card.description ?? '')}</p>
+        <p>${esc(plainMemory(card.content ?? card.description ?? ''))}</p>
         <p class="memo-help">
           ${participants.length ? `相关人：${esc(participants.join('、'))} · ` : ''}
           ${known.length ? `知情人：${esc(known.join('、'))}` : ''}
           ${floor >= 0 ? ` · 依据：第 ${floor} 楼` : ''}
         </p>
+        ${memoryActions(card.id)}
         <div class="memo-actions">
           ${!terminal ? `<button type="button" data-thread-id="${esc(card.id)}" data-thread-next="completed">标记完结</button><button type="button" data-thread-id="${esc(card.id)}" data-thread-next="canceled">标记取消</button>` : `<button type="button" data-thread-id="${esc(card.id)}" data-thread-next="in_progress">恢复进行中</button>`}
         </div>
       </article>`;
-    }).join('') || `<p class="memo-empty">${filter === 'active' ? '当前没有进行中的长期伏笔' : '暂无伏笔记录'}</p>`;
+    }).join('') || `<p class="memo-empty">${filter === 'active' ? '当前没有进行中的长期伏笔' : '暂无伏笔记录'}</p>`);
   }
 
-  root.addEventListener('click', event => {
+  listen(root,'click', event => {
     const tab = event.target.closest('[data-threads-filter]');
     if (tab) {
       filter = tab.dataset.threadsFilter;
@@ -465,5 +440,5 @@ export function mountLongThreads({ panel, app, run }) {
     render();
   }
 
-  return { paint };
+  return followMemory(app,paint,listeners,'commitmentChanges');
 }

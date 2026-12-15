@@ -1,6 +1,31 @@
 import {nameFoldData} from './name-fold-data.js';
 // Search keys only; source spelling, MVU paths and EJS are never rewritten.
-export const foldName=value=>[...String(value??'').normalize('NFKC').toLowerCase()].map(c=>nameFoldData[c]??c).join('');
+const cache = new Map();
+const bmp = new Array(65536);
+for (const [key,value] of Object.entries(nameFoldData)) if (key.length===1) bmp[key.charCodeAt(0)] = value;
+export function foldName(value) {
+  const raw = String(value ?? '');
+  const hit = cache.get(raw);
+  if (hit !== undefined) return hit;
+  const normalized = raw.normalize('NFKC').toLowerCase();
+  let result = '';
+  let start = 0;
+  for (let i=0; i<normalized.length; i++) {
+    const n = normalized.codePointAt(i);
+    const mapped = n < bmp.length ? bmp[n] : nameFoldData[String.fromCodePoint(n)];
+    if (mapped !== undefined) {
+      result += normalized.slice(start,i) + mapped;
+      start = i + (n < bmp.length ? 1 : 2);
+    }
+    if (n >= bmp.length) i++;
+  }
+  result += normalized.slice(start);
+  if (raw.length <= 2048) {
+    if (cache.size >= 8192) cache.clear();
+    cache.set(raw,result);
+  }
+  return result;
+}
 
 // Explicit one-character names need word/context boundaries; “源” in “来源”
 // must not turn a technical sentence into a character appearance.

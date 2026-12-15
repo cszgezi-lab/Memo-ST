@@ -49,3 +49,23 @@ export class ProbeWriteError extends ShiyiError {
     this.name = 'ProbeWriteError';
   }
 }
+
+export function incompleteOutput(blocked = false) {
+  const reason = blocked ? 'output_blocked' : 'output_truncated';
+  const err = new SummaryResponseError(reason, { stage: 'parse_content', reason });
+  err.code = blocked ? 'MODEL_OUTPUT_BLOCKED' : 'MODEL_OUTPUT_TRUNCATED';
+  throw err;
+}
+
+export function checkOutputEnvelope(value) {
+  if (!value || typeof value !== 'object') return;
+  const reason = [value.finish_reason, value.finishReason, value.stop_reason, value.stopReason, value.incomplete_details?.reason, value.error?.code]
+    .filter(Boolean).map(r => String(r).trim().toLowerCase());
+  const blocked = value.promptFeedback?.blockReason ?? value.prompt_feedback?.block_reason;
+  if (value.refusal || value.type === 'refusal' || value.blocked === true ||
+      (blocked && blocked !== 'BLOCK_REASON_UNSPECIFIED') ||
+      reason.some(r => /^(content_filter|safety|refusal|blocked|blocklist|prohibited_content|recitation|image_safety|spii|model_armor)$/.test(r))) incompleteOutput(true);
+  if (value.aborted || value.bodyAborted || value.truncated || value.complete === false ||
+      ['incomplete','cancelled','canceled','aborted','failed'].includes(value.status) || reason.some(r => /^(length|max_tokens|max_output_tokens|model_context_window_exceeded|truncated|abort|aborted|pause_turn|error|failed|failure|canceled|cancelled|timeout|incomplete|interrupted)$/.test(r))) incompleteOutput();
+}
+

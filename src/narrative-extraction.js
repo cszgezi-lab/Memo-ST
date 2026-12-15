@@ -1091,7 +1091,7 @@ function readNarrativeRegex(source, base, safeRanges, structural, config, stats,
 }
 
 function chinese(value) {
-  return /[\u3400-\u9fff]/u.test(value) && !/[\u3040-\u30ff]/u.test(value);
+  return /[\u3400-鿿]/u.test(value) && !/[\u3040-\u30ff]/u.test(value);
 }
 
 function bracketTranslation(text, from, pairs) {
@@ -1147,8 +1147,8 @@ function plainChineseTranslation(text, ja, allowedStarts) {
   while (end < text.length && end - start <= 2048 && !/[\r\n<]/.test(text[end])) end++;
   if (end - start > 2048) return null;
   const body = text.slice(start, end).trim();
-  if (!/^[\u3400-\u9fff]/u.test(body) || !/[。！？…]$/u.test(body)
-    || !/^[\u3400-\u9fff0-9 \t，。！？；、…—·,.!?;%-]+$/u.test(body)) return null;
+  if (!/^[\u3400-鿿]/u.test(body) || !/[。！？…]$/u.test(body)
+    || !/^[\u3400-鿿0-9 \t，。！？；、…—·,.!?;%-]+$/u.test(body)) return null;
   if (text[end] === '<') {
     // Permit enclosing narrative closers on this line, never another role,
     // translation, unknown tag or additional mixed-language unit.

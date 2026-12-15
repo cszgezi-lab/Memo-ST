@@ -6,6 +6,11 @@ const key = v => foldName(clean(v));
 const generic = /^(我|你|他|她|它|的|地|得|了|是|有|在|和|与|及|我们|你们|他们|她们|对方|主角|角色|某人|同学|老师|朋友|行人|高手|少女|少年|青年|男人|女人|男子|女子|老人|小孩|孩子|黑衣人|服务员|路人|众人|所有人|老板|司机|保安|警察|医生|护士|执事|管家|大师|前辈|晚辈|师兄|师姐|熟人|学生|客人|陌生人|本人|自己|玩家|那人|此人|来人|大家|家伙|姑娘|小伙|大叔|阿姨|i|you|he|she|they)$/i;
 export const termKinds = Object.freeze(['人物','地点','组织','物品','术语']);
 export const validTerm = v => clean(v).length >= 1 && clean(v).length <= 80 && /\p{L}/u.test(clean(v)) && !generic.test(clean(v));
+const roleLabel = /(?:门卫(?:大叔)?|守卫|看守|警卫|守门人|卫兵|哨兵|侍卫|保安|守军|值守雇员|全体学生|师生|学生及家长|小队|人员|组织|外联课|办事处|情报档案组|一系|^guards?)$/iu;
+export function isScenePerson(entry) {
+  return entry?.kind === '人物' && !entry.disabled && Boolean(entry.name) &&
+    (Boolean(entry.personId || entry.profileId || entry.manual) || (validTerm(entry.name) && !roleLabel.test(clean(entry.name))));
+}
 const regexEscape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function explicitAliases(name, evidence) {
   const n = regexEscape(name), out = [];
@@ -80,7 +85,7 @@ export function enrichRetrievalMetadata(record,evidence='',knownNames=[]){
   for(const term of entities){
     if(term.kind!=='人物')continue;
     const inferred=explicitAliases(term.name, String(evidence));
-    if(/^[\u3400-\u9fff]{3,8}$/.test(term.name)){
+    if(/^[\u3400-鿿]{3,8}$/.test(term.name)){
       // A suffix must occur separately in this evidence, not just within the name.
       for(let n=1;n<term.name.length;n++){const alias=term.name.slice(n);if(alias.length>=2&&standalone(alias))inferred.push(alias);}
       for(let n=2;n<term.name.length;n++)for(const title of ['同学','先生','小姐','老师']){const alias=term.name.slice(0,n)+title;if(standalone(alias,true))inferred.push(alias);}
@@ -127,7 +132,7 @@ export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}
     c.from,c.to,c.subject,c.speaker,
   ].filter(v=>typeof v==='string'&&validTerm(v)&&v!=='公开')))];
   for(const raw of cards){
-    const evidence=[raw.description,raw.text,...(raw.keyDialogues??[]).flatMap(q=>[q.text,q.to,q.speaker])].filter(Boolean).join('\n');
+    const evidence=[raw.description,raw.text,...(Array.isArray(raw.keyDialogues)?raw.keyDialogues:[]).flatMap(q=>typeof q==='string'?[q]:[q?.text,q?.to,q?.speaker])].filter(Boolean).join('\n');
     const card=enrichRetrievalMetadata(raw,evidence,names);
     const rolePeople=[
       ...(Array.isArray(card.participants)?card.participants:[]),
@@ -137,6 +142,7 @@ export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}
       ...(Array.isArray(card.awareness)?card.awareness.map(a=>a?.person??a?.subject):[]),
     ].map(clean).filter(v=>validTerm(v)&&v!=='公开'&&v.length<=24);
     if(automatic)for(const person of new Set(rolePeople)){
+      if(roleLabel.test(person))continue;
       const id=key(person);
       addVote(id,'人物',3);
       if(!words.has(id)){
@@ -194,8 +200,8 @@ export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}
   if(automatic){
     const surnameOwners=new Map();
     for(const term of words.values()){
-      if(term.disabled||term.kind!=='人物')continue;
-      if(/^[\u4e00-\u9fff]{3,5}$/u.test(term.name)){
+      if(!isScenePerson(term))continue;
+      if(/^[一-鿿]{3,5}$/u.test(term.name)){
         const sur=term.name.slice(0,2);
         if(!validTerm(sur))continue;
         const surKey=key(sur);
@@ -204,7 +210,7 @@ export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}
       }
     }
     for(const term of words.values()){
-      if(term.disabled||term.kind!=='人物'||!/^[\u4e00-\u9fff]{3,5}$/u.test(term.name))continue;
+      if(!isScenePerson(term)||!/^[一-鿿]{3,5}$/u.test(term.name))continue;
       const sur=term.name.slice(0,2),surKey=key(sur);
       if(surnameOwners.get(surKey)?.size===1&&!words.has(surKey)&&!term.aliases.some(a=>key(a)===surKey)){
         term.aliases=[...term.aliases,sur].slice(0,32);
@@ -224,9 +230,9 @@ export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}
 }
 export function dictionaryQuery(query,dictionary,{entityLimit=12,expandTopics=true}={}) {
   const original=String(query??''),text=key(original),hits=[];
-  for(const entry of dictionary.entries??[])if(!entry.disabled)for(const name of [entry.name,...entry.aliases]){
+  for(const entry of dictionary.entries??[])if(!entry.disabled)for(const name of [entry.name,...(entry.aliases??[])]){
     if(entry.ambiguous?.some(a=>key(a)===key(name)))continue;
-    const needle=key(name);let at=text.indexOf(needle);
+    const needle=key(name);if(!needle)continue;let at=text.indexOf(needle);
     while(at>=0){if(entry.kind!=='人物'&&/^[\p{Script=Han}]$/u.test(needle)||nameMentionAt(text,needle,at))hits.push({entry,name,start:at,end:at+needle.length});at=text.indexOf(needle,at+needle.length);}
   }
   // A shorter name embedded in another full name must not activate a different person.
@@ -236,10 +242,10 @@ export function dictionaryQuery(query,dictionary,{entityLimit=12,expandTopics=tr
   const related=(dictionary.entries??[]).filter(e=>!e.disabled&&(e.indexWords??[]).some(word=>text.includes(key(word)))).slice(0,8);
   // Topic->name expansion is search-only. It must not assert that this person
   // is present, nor enter the forced identity lane.
-  const expansion=[...new Set([...matched,...related].flatMap(e=>[e.name,...e.aliases.filter(a=>!(e.ambiguous??[]).includes(a)),...(e.indexWords??[]).filter(w=>expandTopics||text.includes(key(w)))]))].slice(0,32);
+  const expansion=[...new Set([...matched,...related].flatMap(e=>[e.name,...(e.aliases??[]).filter(a=>!(e.ambiguous??[]).includes(a)),...(e.indexWords??[]).filter(w=>expandTopics||text.includes(key(w)))]))].slice(0,32);
   const expanded=[original,...expansion].join(' ');
   const ambiguousNames=[...new Set((dictionary.entries??[]).filter(e=>!e.disabled).flatMap(e=>e.ambiguous??[]))].filter(n=>text.includes(key(n)));
-  const ambiguities=ambiguousNames.map(name=>({name,owners:(dictionary.entries??[]).filter(e=>!e.disabled&&[e.name,...e.aliases].some(n=>key(n)===key(name))).map(e=>e.name)}));
+  const ambiguities=ambiguousNames.map(name=>({name,owners:(dictionary.entries??[]).filter(e=>!e.disabled&&[e.name,...(e.aliases??[])].some(n=>key(n)===key(name))).map(e=>e.name)}));
   return {query:expanded,entities:matched.map(e=>e.name),terms:matched.map(e=>({name:e.name,matched:accepted.filter(h=>h.entry===e).map(h=>h.name)})),ambiguities,tags:(dictionary.tags??[]).filter(t=>key(expanded).includes(key(t.name))).slice(0,4).map(t=>t.name)};
 }
 

@@ -4,33 +4,22 @@
  * Bridges summary compression loss for legacy & long-running chats WITHOUT
  * re-summarizing old batches or running slow 10s+ embedding models.
  *
- * Six Hard Anti-Over-Recall Gates:
- *  1. Memory-Gap Only: skips any term already present in the recalled Memo YAML.
- *  2. DF Rarity Ceiling: rejects terms appearing in > 8% of historical floors (or > 40 floors),
- *     common conversational words, glue particles, casual off-stage names, and on-stage cast.
- *  3. Live-Window Exclusion: skips the most recent ~12 floors already in live chat context.
- *  4. ±10-Floor Temporal Clustering: merges repeated mentions within the same scene into 1 hit.
- *  5. Origin-First + Jaccard Anti-Duplication: prefers the earliest origin cluster and only
- *     adds a 2nd snippet if > 30 floors later (or different term) with < 0.45 text overlap.
- *  6. Strict Volume Ceiling: max 2 snippets, <= 175 chars each, <= 420 chars total (~260 tokens);
- *     0 bytes on ordinary turns where memory already covers the query.
  */
 
 import { sha256 } from './utils.js';
 import { foldName } from './persona-identity.js';
-import { dictionaryQuery } from './product-dictionary.js';
+import { dictionaryQuery, isScenePerson } from './product-dictionary.js';
+import { stripSceneHud } from './product-recall-packing.js';
 import { extractCleanNarrativeText, stripNonStoryRpgBlocks } from './memo2-summary.js';
 import { stripProvenanceFloors } from './memo2-yaml.js';
 
 const BOOK_OR_QUOTE_RE = /《([^《》\r\n]{2,18})》|「([^「」\r\n]{2,14})」|『([^『』\r\n]{2,14})』|“([^“”\r\n]{2,14})”/gu;
 
-// Pure Chinese grammar glue & structural particles used to split natural phrases into concrete noun spans.
-const PHRASE_SPLIT_RE = /[，,。！？；：、\s“”"‘’'「」『』（）()【】\[\]《》<>—\-…·~～!?.,;:\/\\]+|[的了着过得是在有把被给对向从和与跟让叫替于之以而及或但也都被就还又再才只很太最更蛮这那我你他她它谁怎哪么呢吗吧啊呀哦嗯嘛哈别没不]+/gu;
-// Leading Chinese numeral / classifier prefixes ("一串红绳手链" -> "红绳手链", "枚桂花酥" -> "桂花酥")
-const LEADING_CLASSIFIER_RE = /^(?:[一二两三四五六七八九十百千几多少半每某另]+)?[个件把条串张枚块盘碗杯封本只副双盒瓶份段句场次遍名位座栋间辆艘架支根颗粒朵片瓣幅套批组群堆缕丝抹股阵道声顿番匣盏壶]+/u;
-
 // Universal high-frequency Chinese conversational words (100% genre-agnostic, zero card terms)
 const SNIPER_STOP_WORDS = new Set([
+  '关注', '修炼', '一边', '最新', '查看', '提醒', '等待', '观察',
+  '询问', '搜索', '打听', '查询', '收集', '了解', '看看', '选择',
+  '打开', '进行', '返回', '回答', '现场', '打算', '留意', '观看',
   '什么', '怎么', '怎样', '如何', '为什么', '为何', '现在', '刚才', '刚刚', '一下', '这个', '那个', '这些', '那些',
   '我们', '你们', '他们', '她们', '自己', '这里', '那里', '那边', '这边', '事情', '问题', '情况', '东西', '地方', '时候',
   '继续', '然后', '接着', '已经', '还是', '就是', '不是', '可以', '应该', '知道', '觉得', '以为', '看到', '听到', '听见',
@@ -58,14 +47,7 @@ function rawTextOfMsg(msg) {
 
 function isSystemMsg(msg) {
   if (!msg || typeof msg !== 'object') return true;
-  return msg.is_system === true || msg.is_system === 'true' || msg.role === 'system';
-}
-
-function rawFingerprint(raw) {
-  const len = raw.length;
-  if (len <= 64) return `${len}:${raw}`;
-  const mid = Math.floor(len / 2);
-  return `${len}:${raw.slice(0, 24)}|${raw.slice(mid, mid + 16)}|${raw.slice(-24)}`;
+  return msg.is_system === true || msg.is_system === 'true' || msg.role === 'system' || msg.is_hidden === true || msg.hidden === true;
 }
 
 function getCleanChatEntries(liveChat, {
@@ -100,7 +82,7 @@ function getCleanChatEntries(liveChat, {
       continue;
     }
     const raw = rawTextOfMsg(msg);
-    const fp = rawFingerprint(raw);
+    const fp = raw;
     const prev = rows[i];
     if (prev && prev.fp === fp) continue;
 
@@ -108,7 +90,7 @@ function getCleanChatEntries(liveChat, {
       { id: msg.id ?? `raw-${i}`, index: i, text: raw },
       { narrativeExtraction, autoStripRpgBlocks, excludedTags, stripBilingual: true },
     );
-    const clean = stripProvenanceFloors(cleaned)
+    const clean = stripProvenanceFloors(stripSceneHud(cleaned))
       .replace(/【平行线剧情】/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
@@ -127,22 +109,6 @@ function getCleanChatEntries(liveChat, {
     };
   }
   return rows;
-}
-
-function bigramSet(text) {
-  const clean = foldName(String(text ?? '')).replace(/[^\u4e00-\u9fffa-z0-9]/gu, '');
-  const set = new Set();
-  for (let i = 0; i <= clean.length - 2; i++) set.add(clean.slice(i, i + 2));
-  return set;
-}
-
-function jaccardSimilarity(a, b) {
-  const sa = bigramSet(a);
-  const sb = bigramSet(b);
-  if (!sa.size || !sb.size) return 0;
-  let inter = 0;
-  for (const x of sa) if (sb.has(x)) inter++;
-  return inter / (sa.size + sb.size - inter);
 }
 
 /**
@@ -194,94 +160,67 @@ function extractCandidateSniperTerms(cleanQuery, {
   lexicon = null,
   recalledFold = '',
   blockedNames = new Set(),
-  searchableRows = [],
+  getSearchableRows,
 } = {}) {
   const raw = String(cleanQuery ?? '').trim();
-  if (!raw || raw.length < 2 || !searchableRows.length) return [];
+  if (!raw || raw.length < 2) return [];
 
-  const candidates = new Map(); // folded -> { display, priority }
-  const register = (display, priority) => {
+  const candidates = new Map();
+  const rawFold = foldName(raw);
+  const entries = (lexicon?.entries ?? []).filter(e => !e.disabled);
+  const mentions = new Map();
+  for (const entry of entries) {
+    for (const term of [entry.name, ...(entry.aliases ?? [])]) {
+      const k = foldName(term);
+      if (!k || !rawFold.includes(k)) continue;
+      const owners = mentions.get(k) ?? new Set();
+      owners.add(entry);
+      mentions.set(k, owners);
+    }
+  }
+  const register = (display, priority, explicit = false) => {
     const clean = String(display ?? '').trim();
     const folded = foldName(clean);
     const len = [...folded].length;
-    if (len < 2 || len > 14) return;
-    if (/^\d+$/u.test(folded)) return;
-    if (SNIPER_STOP_WORDS.has(folded)) return;
-    if (blockedNames.has(folded)) return;
-    // Gate 1 (Memory-Gap Gate): if recalled Memo YAML ALREADY contains this exact term -> skip!
-    if (recalledFold && recalledFold.includes(folded)) return;
+    if (len < 2 || len > 18 || !rawFold.includes(folded) || !/\p{L}/u.test(folded)) return;
+    const matches = mentions.get(folded);
+    if (matches?.size > 1 || (!explicit && !matches?.size)) return;
+    const entry = matches?.values().next().value;
+    if (entry?.ambiguous?.some(a => foldName(a) === folded)) return;
+    if (entry?.kind === '人物' && !isScenePerson(entry)) return;
+    if (entry?.kind === '术语' && !entry.manual && !explicit) return;
+    const forms = entry ? [entry.name, ...(entry.aliases ?? [])].map(foldName) : [folded];
+    if (forms.some(k => blockedNames.has(k) || (k && recalledFold.includes(k)))) return;
+    if (SNIPER_STOP_WORDS.has(folded) || SNIPER_STOP_WORDS.has(foldName(entry?.name))) return;
     const prev = candidates.get(folded);
-    if (!prev || priority > prev.priority) candidates.set(folded, { display: clean, folded, priority });
+    if (!prev || priority > prev.priority) candidates.set(folded, { display: clean, folded, priority, forms });
   };
-
-  // A. Explicit 《titles》 and short quoted phrases (highest precision!)
   for (const m of raw.matchAll(BOOK_OR_QUOTE_RE)) {
-    const inner = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? '').trim();
-    if (inner && [...inner].length >= 2 && [...inner].length <= 12) {
-      register(inner, 3.0);
-    }
+    register(m[1] ?? m[2] ?? m[3] ?? m[4], 3, true);
   }
-
-  // B. Dictionary entities (prefer non-person items/places/orgs; rare persons allowed if not blocked)
-  if (lexicon?.entries?.length) {
-    const dictHit = dictionaryQuery(raw, lexicon, { expandTopics: false, entityLimit: 8 });
-    for (const term of dictHit.terms ?? []) {
-      const entry = lexicon.entries.find(e => !e.disabled && e.name === term.name);
-      if (!entry) continue;
-      register(entry.name, entry.kind === '人物' ? 1.8 : 2.6);
-    }
-  }
-
-  // C. Concrete non-glue Chinese noun/object phrases split cleanly from query
-  // Mask blocked person names out first so 2-char fragments of protagonist names never become sniper terms!
-  let masked = raw;
-  for (const bn of [...blockedNames].sort((a, b) => b.length - a.length)) {
-    if (bn.length >= 2) masked = masked.split(bn).join(' ');
-  }
-  for (const sw of [...SNIPER_STOP_WORDS].sort((a, b) => b.length - a.length)) {
-    if (masked.includes(sw)) masked = masked.split(sw).join(' ');
-  }
-  const spans = masked.split(PHRASE_SPLIT_RE).map(s => s.trim()).filter(Boolean);
-  for (const rawSpan of spans) {
-    const span = rawSpan.replace(LEADING_CLASSIFIER_RE, '').trim() || rawSpan;
-    const chars = [...span];
-    if (chars.length < 2) continue;
-    if (chars.length <= 6) {
-      register(span, chars.length >= 3 ? 2.2 : 1.5);
-      // If a 4..6-char span still has an unusual 1-char verb/classifier prefix, also register its right-aligned noun core at lower priority
-      if (chars.length >= 4) {
-        register(chars.slice(1).join(''), 1.85);
-      }
-    } else {
-      // Longer unbroken phrase (e.g. verb+object): take tail 2..4 char concrete noun windows
-      for (const n of [4, 3, 2]) {
-        const tail = chars.slice(-n).join('');
-        register(tail, n >= 3 ? 1.7 : 1.2);
-      }
-    }
+  if (entries.length) {
+    const hit = dictionaryQuery(raw, lexicon, { expandTopics: false, entityLimit: 8 });
+    for (const term of hit.terms) for (const spelling of term.matched) register(spelling, 2);
   }
 
   if (!candidates.size) return [];
 
   // Gate 2 (DF Rarity Ceiling): count historical floor frequency & reject common/noisy terms!
+  const searchableRows = getSearchableRows();
   const totalFloors = searchableRows.length;
-  const maxAllowedDf = Math.min(40, Math.max(8, Math.floor(totalFloors * 0.08)));
+  const maxAllowedDf = Math.min(40, Math.floor(totalFloors * 0.05));
 
   const scored = [];
   for (const cand of candidates.values()) {
     const hits = [];
+    let df = 0;
     for (const row of searchableRows) {
+      if (cand.forms.some(k => k && row.folded.includes(k))) df++;
+      if (df > maxAllowedDf) break;
       if (row.folded.includes(cand.folded)) hits.push(row);
     }
-    const df = hits.length;
-    if (df === 0 || df > maxAllowedDf) continue;
-    // Extra strictness for short 2-char non-dictionary terms: require even tighter rarity (<= 5% or <= 18 floors)
-    const isShortNonDict = [...cand.folded].length === 2 && cand.priority < 2.0;
-    if (isShortNonDict && df > Math.min(18, Math.max(5, Math.floor(totalFloors * 0.05)))) continue;
-
-    const idf = Math.log(1 + totalFloors / (df + 1));
-    const score = cand.priority * 2.0 + idf + ([...cand.folded].length >= 3 ? 1.1 : 0);
-    scored.push({ ...cand, df, hits, score });
+    if (!hits.length || df > maxAllowedDf) continue;
+    scored.push({ ...cand, df, hits, score: cand.priority });
   }
 
   // Deduplicate subsumed sub-terms (if "红绳手链" matched, drop shorter "红绳" / "手链")
@@ -291,7 +230,7 @@ function extractCandidateSniperTerms(cleanQuery, {
     if (kept.some(k => k.folded.includes(item.folded))) continue;
     kept.push(item);
   }
-  return kept.sort((a, b) => b.score - a.score).slice(0, 3);
+  return kept.sort((a, b) => a.df - b.df || b.score - a.score || a.folded.localeCompare(b.folded)).slice(0, 3);
 }
 
 /**
@@ -311,32 +250,34 @@ export function snipeRawFloorDetails({
   autoStripRpgBlocks = true,
   excludedTags = [],
   recentSkipFloors = 12,
-  maxSnippets = 2,
+  maxSnippets = 1,
   maxSnippetChars = 175,
   maxTotalChars = 420,
 } = {}) {
-  if (!Array.isArray(liveChat) || liveChat.length <= recentSkipFloors) return [];
-  const cleanQuery = stripNonStoryRpgBlocks(String(focusQuery ?? ''), { stripBilingual: true }).trim();
+  if (!Array.isArray(liveChat) || liveChat.length <= recentSkipFloors || !(maxSnippets >= 1 && maxTotalChars > 0 && maxSnippetChars > 0)) return [];
+  const cleanQuery = stripNonStoryRpgBlocks(stripSceneHud(focusQuery), { stripBilingual: true }).trim();
   if (!cleanQuery || cleanQuery.length < 2) return [];
 
-  const allEntries = getCleanChatEntries(liveChat, {
-    scopeKey,
-    narrativeExtraction,
-    autoStripRpgBlocks,
-    excludedTags,
-  });
-  const cutoffFloor = Math.max(0, liveChat.length - recentSkipFloors);
-  const searchableRows = [];
-  for (let i = 0; i < cutoffFloor; i++) {
-    const row = allEntries[i];
-    if (!row || !row.clean || excludedFloors.has(row.floor)) continue;
-    searchableRows.push(row);
-  }
-  if (!searchableRows.length) return [];
+  const getSearchableRows = () => {
+    const allEntries = getCleanChatEntries(liveChat, {
+      scopeKey,
+      narrativeExtraction,
+      autoStripRpgBlocks,
+      excludedTags,
+    });
+    const cutoffFloor = Math.max(0, liveChat.length - recentSkipFloors);
+    const searchableRows = [];
+    for (let i = 0; i < cutoffFloor; i++) {
+      const row = allEntries[i];
+      if (!row || !row.clean || excludedFloors.has(row.floor)) continue;
+      searchableRows.push(row);
+    }
+    return searchableRows;
+  };
 
   // Block high-frequency cast names, on-stage active people, and casual off-stage people
   // from triggering raw sniping on their own name alone.
-  const blockedNames = new Set([...activePeople, ...casualPeople]);
+  const blockedNames = new Set([...activePeople, ...casualPeople].map(foldName));
   for (const entry of lexicon?.entries ?? []) {
     if (entry.disabled || entry.kind !== '人物') continue;
     const k = foldName(entry.name);
@@ -351,89 +292,26 @@ export function snipeRawFloorDetails({
     lexicon,
     recalledFold,
     blockedNames,
-    searchableRows,
+    getSearchableRows,
   });
   if (!rareTerms.length) return [];
 
-  // Cluster hits per term within ±10 floors, pick the richest representative per cluster
-  const clusterGap = 10;
-  const candidateSnippets = [];
-
   for (const term of rareTerms) {
-    const clusters = [];
-    for (const row of term.hits) {
-      const last = clusters.at(-1);
-      if (last && row.floor - last.maxFloor <= clusterGap) {
-        last.rows.push(row);
-        last.maxFloor = row.floor;
-      } else {
-        clusters.push({ minFloor: row.floor, maxFloor: row.floor, rows: [row] });
-      }
-    }
-    if (!clusters.length) continue;
-
-    // Pick best representative row in a cluster: prefer assistant prose + multi-term co-hit + earliest
-    const pickBestRow = cluster => {
-      let best = cluster.rows[0];
-      let bestScore = -1;
-      for (const r of cluster.rows) {
-        const coHits = rareTerms.filter(t => r.folded.includes(t.folded)).length;
-        const sc = coHits * 5 + (r.isUser ? 0 : 1.5) + Math.min(1.5, r.clean.length / 400);
-        if (sc > bestScore) { bestScore = sc; best = r; }
-      }
-      return best;
-    };
-
-    // Always consider the earliest ORIGIN cluster first
-    const originRow = pickBestRow(clusters[0]);
-    const originText = extractTightSnippet(originRow, term.folded, maxSnippetChars);
-    if (originText) {
-      candidateSnippets.push({
-        term: term.display,
-        termFold: term.folded,
-        floor: originRow.floor,
-        speaker: originRow.speaker,
-        text: originText,
-        kind: 'origin',
-        priority: term.score + 3.0,
-      });
-    }
-
-    // Consider at most 1 latest follow-up cluster ONLY if > 30 floors later
-    if (clusters.length >= 2) {
-      const latestCluster = clusters.at(-1);
-      if (latestCluster.minFloor - clusters[0].maxFloor > 30) {
-        const latestRow = pickBestRow(latestCluster);
-        const latestText = extractTightSnippet(latestRow, term.folded, maxSnippetChars);
-        if (latestText && jaccardSimilarity(originText, latestText) < 0.45) {
-          candidateSnippets.push({
-            term: term.display,
-            termFold: term.folded,
-            floor: latestRow.floor,
-            speaker: latestRow.speaker,
-            text: latestText,
-            kind: 'later',
-            priority: term.score,
-          });
-        }
+    const start = term.hits[0].floor;
+    const origin = term.hits.filter(row => row.floor - start <= 10);
+    const rank = row => rareTerms.filter(t => row.folded.includes(t.folded)).length * 5 +
+      (row.isUser ? 0 : 1.5) + Math.min(1.5, row.clean.length / 400);
+    origin.sort((a, b) => rank(b) - rank(a) || a.floor - b.floor);
+    const limit = Math.floor(Math.min(175, maxSnippetChars, maxTotalChars - term.display.length - 3));
+    if (limit < term.display.length) continue;
+    for (const row of origin) {
+      const text = extractTightSnippet(row, term.folded, limit);
+      if (text && text.length <= limit && foldName(text).includes(term.folded)) {
+        return [{ term: term.display, termFold: term.folded, floor: row.floor, speaker: row.speaker, text, kind: 'origin', priority: term.score + 3 }];
       }
     }
   }
-
-  candidateSnippets.sort((a, b) => b.priority - a.priority || a.floor - b.floor);
-
-  const chosen = [];
-  let totalChars = 0;
-  for (const snip of candidateSnippets) {
-    if (chosen.length >= maxSnippets) break;
-    if (chosen.some(c => Math.abs(c.floor - snip.floor) <= clusterGap)) continue;
-    if (chosen.some(c => jaccardSimilarity(c.text, snip.text) >= 0.45)) continue;
-    if (totalChars + snip.text.length > maxTotalChars && chosen.length >= 1) continue;
-    chosen.push(snip);
-    totalChars += snip.text.length;
-  }
-
-  return chosen.sort((a, b) => a.floor - b.floor);
+  return [];
 }
 
 /** Clear cached cleaned floors (used on chat switch/dispose or tests). */

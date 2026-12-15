@@ -11,6 +11,9 @@ import {markMemoryStates} from '../src/memory-current-state.js';
 import {consolidateEvolvingEvents} from '../src/memo2-schema.js';
 import {sha256,makeId} from '../src/utils.js';
 import { createPersonAvatarStore } from './product-person-avatars.js';
+import { plainMemory, patchMemoryList } from './product-quick-memory.js';
+import { structuredProfileHTML } from './product-profile-editor.js';
+import { readViewState } from '../src/product-view-scheduling.js';
 
 const PAGE_SIZE = 6;
 const nameKey = name => foldName(name).trim();
@@ -19,7 +22,7 @@ const namesOf = value => explicitSubjectNames(value)
   .map(s => s.trim())
   .filter(n => n && !/^(我|你|他|她|它|我们|你们|他们|她们|众人|全员|公开|所有人|大家|i|you|he|she|they)$/i.test(n));
 const preview = (value, limit = 280) => {
-  const text = String(value ?? '');
+  const text = plainMemory(value);
   return esc(text.length > limit ? `${text.slice(0, limit)}…` : text);
 };
 /** Newest first, using the same floor evidence the rest of the page reports. */
@@ -243,11 +246,6 @@ export function personCardHTML(group, avatar = '') {
 
 const personCategory = (key, title, caption, content) => `<details class="memo-person-category" data-person-category="${key}"><summary><span>${esc(title)}</span><small>${esc(caption)}</small></summary><div class="memo-person-category-body">${content}</div></details>`;
 
-/** A dossier route is only safe once the name belongs to exactly one person. */
-const openButton = (group, kind, label, profileId = '') => {
-  const disabled = Boolean(group?.ambiguous) && !profileId;
-  return `<button type="button" data-people-open="${kind}" data-people-profile="${esc(profileId)}"${disabled ? ' disabled' : ''}>${label}</button>`;
-};
 const sourceText = record => record.sourceRefs?.length || record.sourceFloors?.length || Number.isInteger(record.floorIndex) || record.documentName
   ? sourceLabel(record) : '来源未注明';
 const phase = row => row.data.disabled ? '不再注入' : row.record.innerLifeHistorical || row.data.status === 'historical'
@@ -317,11 +315,11 @@ export function personEntryEditor(row, kind) {
 }
 /** One field row: the whole line opens it, the content opens the editor. */
 export function personFieldRow({ label, value, source, category, id, clamp = 1 }) {
-  const text = String(value ?? '');
+  const text = plainMemory(value);
   return `<div class="memo-field-row" data-field-row data-clamp="${clamp}" data-field-category="${esc(category)}" data-field-id="${esc(id ?? '')}">
     <div class="memo-field-sum" data-people-edit="${esc(id ?? '')}"><span>${esc(label)}</span><span class="memo-field-value">${preview(text, 600)}</span><span class="memo-field-caret">›</span></div>
     <div class="memo-field-open" hidden>
-      <div class="memo-field-body" role="button" tabindex="0"><div class="memo-field-full">${preview(text, 4000)}</div></div>
+      <div class="memo-field-body" role="button" tabindex="0"><div class="memo-field-full">${category==='dialogue'?'<blockquote class="memo-quote">'+esc(text)+'</blockquote>':esc(text)}</div></div>
       <p class="memo-field-src">${esc(source || '来源未注明')}</p>
       <div class="memo-field-bar"><button type="button" data-field-edit>修改</button><button type="button" class="memo-row-remove" data-field-remove>删除</button></div>
     </div>
@@ -339,12 +337,9 @@ export function peopleDetailHTML(group, allProfiles = group?.profiles ?? [], edi
   const emphasis=group.userDirectives??profile?.userDirectives??[];
   const emphasisHTML=!group.ambiguous?`<section data-people-emphasis="${esc(profileId)}" data-emphasis-name="${esc(group.name)}"><p class="memo-help">单独保存，不会被自动总结改掉。动态人设开启且此角色本轮在场时，将以最高优先级注入。一行一句，删掉某一行就是删除这条。</p><label>强调内容<textarea rows="4" data-emphasis-lines>${esc(emphasis.join('\n'))}</textarea></label><div class="memo-actions"><button type="button" data-emphasis-save>保存强调</button></div></section>`:'';
   const options=(values,current)=>Object.entries(values).map(([value,label])=>`<option value="${value}"${value===current?' selected':''}>${label}</option>`).join('');
-  const profileRows = group.profiles.slice(0, 2).map(p => personFieldRow({
-    label: `${p.tier ?? 'T2'} YAML · ${p.locked ? '全档已锁' : p.lockGlobal ? '底色已锁' : p.adoptedFromCanon ? '原书直采' : Number.isInteger(p.through) ? `演进至 #${p.through}` : '已保存'}`,
-    value: p.text, source: `${sourceText(p)}${[...new Map((p.bindings ?? []).map(b => [JSON.stringify([b.book, b.uid]), b])).values()].slice(0, 4).map(b => `${b.book} · ${b.title ?? b.originalName ?? b.name ?? ''}（原书只读）`).join(' · ')}`, category: 'dynamic-persona', id: p.id, clamp: 3,
-  })).join('') || `<p class="memo-help">还没有动态人设 YAML 档案，可点击下方「立即深雕此角色」1对1 生成。</p>`;
+  const profileRows = group.profiles.map(structuredProfileHTML).join('');
   const factRow=(record,label)=>personFieldRow({
-    label, value: typeof factValue(record)==='number'&&cashUnit(record)
+    label:(record.kind==='keepsake'?'信物 · ':record.durable?'长期 · ':'')+label, value: typeof factValue(record)==='number'&&cashUnit(record)
       ? `${factValue(record)}${cashUnit(record)}` : recordDescription(record).replace(/^[^：]*：/, ''),
     source: sourceText(record), category: 'entityFactChanges', id: record.id, clamp: 1,
   });
@@ -368,12 +363,12 @@ export function peopleDetailHTML(group, allProfiles = group?.profiles ?? [], edi
     const older = thread.rows.slice(3);
     return `${current}${older.length ? `<details class="memo-relationship-history"><summary>过往 ${older.length} 条关系变化（保留来源，可逐条修改）</summary>${personRows(older, 'relationshipChanges')}</details>` : ''}`;
   }).join('');
-  const diaryRows = group.diaries.slice(0, 3).map(r => `${personFieldRow({
+  const diaryRows = group.diaries.map(r => `${personFieldRow({
     label: `${r.data.stage ?? '未注明阶段'} · ${r.record.innerLifeHistorical || r.data.status === 'historical' ? '过去阶段' : '按记录情境适用'}`,
     value: r.data.text,
     source: `${sourceText(r.record)} · ${epistemicLabel(r.data.basis) ?? '依据未注明'}${r.data.disabled ? ' · 不再注入' : ''}`, category: 'diary', id: r.id, clamp: 3,
   })}${editing === r.id ? personEntryEditor(r, 'diary') : ''}`).join('');
-  const dialogueRows = group.dialogues.slice(0, 3).map(r => `${personFieldRow({
+  const dialogueRows = group.dialogues.map(r => `${personFieldRow({
     label: `${r.subject}${r.target ? ` → ${r.target}` : ''} · ${phase(r)}`,
     value: r.data.text,
     source: `${sourceText(r.record)}${r.data.provenance === 'user_authored' ? ' · 用户编写，非核对原话' : ''}`, category: 'dialogue', id: r.id, clamp: 3,
@@ -393,19 +388,16 @@ export function peopleDetailHTML(group, allProfiles = group?.profiles ?? [], edi
   const archetypeHTML = archetypeTags.length
     ? `<div class="memo-p2-archetype-bar"><span class="memo-help">演绎参考气韵（仅作戏路参考，避免脸谱化）：</span><div class="memo-p2-badges">${archetypeTags.map(t => `<span class="memo-p2-archetype-chip">${esc(t)}</span>`).join('')}</div>${archetype?.flavor ? `<small class="memo-p2-archetype-flavor">${esc(archetype.flavor)}</small>` : ''}</div>`
     : '';
-  const targetAttitudes = Array.isArray(profile?.yaml?.target_attitudes) ? profile.yaml.target_attitudes : [];
-  const targetChipsHTML = targetAttitudes.length
-    ? `<div class="memo-p2-targets"><span class="memo-help">独立分对象态度切片（仅在对方在场时注入，防串戏）：</span><div class="memo-p2-badges">${targetAttitudes.map(t => `<span class="memo-p2-target-chip">${esc(t.target)}</span>`).join('')}</div></div>`
-    : '';
+  const targetChipsHTML = '';
   const personaActions = !group.ambiguous
     ? `<button type="button" class="memo-primary" data-persona-sculpt="${esc(group.name)}">立即深雕此角色</button>${profileId ? `<button type="button" data-persona-lock-global="${esc(profileId)}" data-lock-next="${profile?.lockGlobal ? 'false' : 'true'}">${profile?.lockGlobal ? '解锁全局底色' : '锁定全局底色'}</button>` : ''}`
     : '';
-  const persona = `<div class="memo-persona-block" data-people-persona-block>${archetypeHTML}${fieldGroup('动态人设 YAML', group.profiles.length, profileRows, '还没有动态人设档案。', { category: 'dynamic-persona' })}${targetChipsHTML}${fieldGroup('人设变化', group.personaChanges?.length ?? 0, personRows(group.personaChanges ?? [], 'personaChanges'), '还没有人设变化。', { category: 'personaChanges', add: 'persona' })}<div class="memo-actions">${personaActions}${openButton(group, 'dynamic-persona', '全部档案', profileId)}</div></div>`;
+  const persona = `<div class="memo-persona-block" data-people-persona-block>${archetypeHTML}${fieldGroup('人物档案', group.profiles.length, profileRows, '还没有动态人设档案。', { category: 'dynamic-persona' })}${targetChipsHTML}${fieldGroup('人设变化', group.personaChanges?.length ?? 0, personRows(group.personaChanges ?? [], 'personaChanges'), '还没有人设变化。', { category: 'personaChanges', add: 'persona' })}<div class="memo-actions">${personaActions}</div></div>`;
   const relations = `${fieldGroup('关系', relationThreads.length, relationshipRows, '还没有关系记录。', { category: 'relationshipChanges', add: 'relationship' })}${fieldGroup('约定', currentCommitments.length, commitmentRows, '还没有约定。', { category: 'commitmentChanges', add: 'commitment' })}`;
   const experiences = newestFirst(consolidateEvolvingEvents((group.records ?? []).filter(r => r.category === 'events')));
   const awareness = newestFirst((group.records ?? []).filter(r => r.category === 'awarenessChanges'));
   const experience = `${fieldGroup('知情记录', awareness.length, personRows(awareness, 'awarenessChanges'), '还没有知情记录。可点右上角「+ 补充知情」记一条普通记忆（不占强调权重）。', { category: 'awarenessChanges', add: 'awareness', addLabel: '+ 补充知情' })}${fieldGroup('相关经历', experiences.length, personRows(experiences, 'events'), '还没有归属此人物的经历记录。', { category: 'events', add: 'experience', addLabel: '+ 补充经历' })}`;
-  const voice = `${fieldGroup('角色心迹', group.diaries.length, diaryRows, '还没有心迹。', { category: 'diary' })}${fieldGroup('关键台词', group.dialogues.length, dialogueRows, '还没有关键台词。', { category: 'dialogue' })}<div class="memo-actions">${openButton(group, 'diary', '全部心迹', profileId)}${openButton(group, 'dialogue', '全部台词', profileId)}</div>`;
+  const voice = `${fieldGroup('角色心迹', group.diaries.length, diaryRows, '还没有心迹。', { category: 'diary' })}${fieldGroup('关键台词', group.dialogues.length, dialogueRows, '还没有关键台词。', { category: 'dialogue' })}`;
   const management = `${group.ambiguous ? '<p class="memo-help" role="status">此称呼对应多人，暂不归入任何人的档案。请从全部记录核对姓名或在召回字典中确认别称。</p>' : ''}${personaBindHTML(group, allProfiles,allPeople)}${peopleMergeHTML(allProfiles,group)}<div class="memo-actions memo-person-bar"><button type="button" class="danger" data-people-remove>删除人物记录</button></div>`;
   const ownedModules=modules.filter(m=>!m.archived&&[group.name,...group.aliases].some(n=>nameKey(n)===nameKey(m.subject)));
   const custom=ownedModules.map(m=>personCategory('custom-'+esc(m.id),m.name,`${m.fields.length} 个字段`,m.fields.map(f=>{
@@ -423,7 +415,7 @@ export function peopleDetailHTML(group, allProfiles = group?.profiles ?? [], edi
         isManualRole ? `<button type="button" class="memo-casting-pill memo-casting-pill-reset" data-quick-role-auto title="解除手动锁定，恢复随总结自动更新定位">恢复自动</button>` : ''
       }</div><p class="memo-casting-mode-hint">${isManualRole ? `已手动锁定（权重 ${weightVal} · 后续总结不会覆盖）` : `自动分析定位（权重 ${weightVal} · 随每批总结自动更新，点击上方胶囊可手动锁定）`}</p>`
     : '';
-  return `<div class="memo-person-detail-head"><div class="memo-person-detail-top"><button type="button" data-people-back>返回人物</button></div><div class="memo-person-identity">${personAvatarHTML(group, avatar)}<div class="memo-person-identity-text"><h4 data-people-title tabindex="-1">${esc(group.name)}</h4><p class="memo-help">${esc(personaCastingLabel(casting, { showWeight: true }))}</p></div></div>${quickCastingHTML ? `<div class="memo-person-casting-bar">${quickCastingHTML}</div>` : ''}<p class="memo-person-detail-stats memo-help">${esc(stats)}</p></div><div class="memo-person-categories">
+  return `<div class="memo-person-detail-head"><div class="memo-person-detail-top"><button type="button" data-people-back>返回人物</button></div><div class="memo-person-identity">${personAvatarHTML(group, avatar)}<div class="memo-person-identity-text"><h4 data-people-title tabindex="-1">${esc(group.name)}</h4><p class="memo-chip-row"><span class="memo-tag">${esc(personaCastingLabel(casting))}</span>${group.aliases.map(a=>'<span class="memo-chip">'+esc(a)+'</span>').join('')}</p></div></div>${quickCastingHTML ? `<div class="memo-person-casting-bar">${quickCastingHTML}</div>` : ''}<p class="memo-person-detail-stats memo-help">${esc(stats)}</p></div><div class="memo-person-categories">
     ${personCategory('basic', '基本资料', '姓名、头像与定位', basic)}
     ${personCategory('emphasis', '强调', emphasis.length?`${emphasis.length} 条`:'未设置', emphasisHTML||'<p class="memo-help">请先确认此称呼对应的人物。</p>')}
     ${personCategory('attributes', '人物属性', `${group.fieldCount} 项属性`, fieldGroup('属性',group.fieldCount,factRows,'还没有属性记录。',{category:'entityFactChanges',add:'attribute'}))}
@@ -436,8 +428,7 @@ export function peopleDetailHTML(group, allProfiles = group?.profiles ?? [], edi
   </div>`;
 }
 
-/** onSelect owns filtered navigation; an empty name clears that page's filter. */
-export function mountPeopleView({ panel, app, run, host, setPage, onSelect, avatarStore = createPersonAvatarStore() }) {
+export function mountPeopleView({ panel, app, run, host, avatarStore = createPersonAvatarStore() }) {
   const root = panel.querySelector?.('[data-view="people"]');
   if (!root) return { paint(){}, focus(){}, select(){} };
   const $ = selector => root.querySelector?.(selector);
@@ -538,11 +529,11 @@ export function mountPeopleView({ panel, app, run, host, setPage, onSelect, avat
         const search = $('[data-people-search]');
         if (search) { if (search.value !== query) search.value = query; }
         const roleFiltersNode = strip.querySelector('[data-people-role-filters]');
-        if (roleFiltersNode) roleFiltersNode.innerHTML = filterChipsMarkup;
+        if (roleFiltersNode) patchMemoryList(roleFiltersNode, filterChipsMarkup);
         const grid = strip.querySelector('[data-people-grid]');
-        if (grid) grid.innerHTML = cardsMarkup;
+        if (grid) patchMemoryList(grid, cardsMarkup);
         const minorWrap = strip.querySelector('[data-people-minor-wrap]');
-        if (minorWrap) minorWrap.innerHTML = minorMarkup;
+        if (minorWrap) patchMemoryList(minorWrap, minorMarkup);
       } else {
         strip.innerHTML = `${searchMarkup}<div class="memo-people-role-filters" data-people-role-filters>${filterChipsMarkup}</div><div class="memo-person-grid" data-people-grid>${cardsMarkup}</div><div data-people-minor-wrap>${minorMarkup}</div>`;
       }
@@ -556,18 +547,19 @@ export function mountPeopleView({ panel, app, run, host, setPage, onSelect, avat
     const detail = group ? peopleDetailHTML(group, allProfiles, editing,groups,avatarStore.read(avatarScope, group),sourceModules,sourceCards) : '';
     if (detail !== rendered) {
       const node=$('[data-people-detail]'),samePerson=renderedPerson===selected;
-      const opened=samePerson?[...(node.querySelectorAll?.('details')??[])].map((d,i)=>d.open?i:-1).filter(i=>i>=0):[];
+      const opened=samePerson?new Set([...(node.querySelectorAll?.('[data-person-category]')??[])].filter(d=>d.open).map(d=>d.dataset.personCategory)):new Set();
       const scroll=[];
       if(samePerson)for(let parent=node;parent;parent=parent.parentElement)scroll.push([parent,parent.scrollTop??0,parent.scrollLeft??0]);
       const drafts=samePerson?[...(node.querySelectorAll?.('[data-people-dirty]')??[])].filter(n=>n.type!=='file').map(n=>({attr:[...n.attributes].find(a=>a.name.startsWith('data-')&&a.name!=='data-people-dirty')?.name,value:n.value,checked:n.checked,active:n===node.ownerDocument?.activeElement,start:n.selectionStart,end:n.selectionEnd})):[];
       const mergeOpen=samePerson&&Boolean(node.querySelector?.('[data-people-merge-form]')&&!node.querySelector('[data-people-merge-form]').hidden);
       const composeFocus=composeNode.contains?.(node.ownerDocument?.activeElement)?node.ownerDocument.activeElement:null;
       if(node.contains?.(composeNode))root.append?.(composeNode);
-      node.innerHTML = detail;
+      if (samePerson) patchMemoryList(node,detail);
+      else node.innerHTML=detail;
       if(mergeOpen){const form=node.querySelector('[data-people-merge-form]');if(form)form.hidden=false;node.querySelector('[data-people-merge-toggle]')?.setAttribute('aria-expanded','true');}
       positionCompose();if(composeFocus?.isConnected)composeFocus.focus({preventScroll:true});
       for(const item of drafts){const n=item.attr?node.querySelector('['+item.attr+']'):null;if(!n)continue;n.value=item.value;if(n.type==='checkbox')n.checked=item.checked;n.dataset.peopleDirty='true';if(item.active){n.focus({preventScroll:true});if(typeof item.start==='number')n.setSelectionRange?.(item.start,item.end);}}
-      for(const [i,d] of [...(node.querySelectorAll?.('details')??[])].entries())if(opened.includes(i))d.open=true;
+      for(const d of node.querySelectorAll?.('[data-person-category]')??[])if(opened.has(d.dataset.personCategory) && !d.open)d.open=true;
       for(const [parent,top,left] of scroll){parent.scrollTop=top;parent.scrollLeft=left;}
       rendered = detail;renderedPerson=selected;
     }
@@ -596,7 +588,7 @@ export function mountPeopleView({ panel, app, run, host, setPage, onSelect, avat
     $('[data-people-compose-text-label]').hidden=kind==='person';
     const textArea=$('[data-people-compose-text]');
     textArea.placeholder=['awareness','experience'].includes(kind)?'写一句事实即可（按普通记忆按需召回，不占高优强调权重）':'';
-    textArea.value=record?String(record.to??record.value??record.newValue??recordDescription(record)):'';
+    textArea.value=record?String(kind==='profile'?record.value:kind==='attribute'?factValue(record):record.stage??record.content??record.knowledge??record.description??recordDescription(record)):'';
     composeNode.hidden=false;positionCompose();
     $(kind==='person'?'[data-people-compose-name]':needsField?'[data-people-compose-field]':'[data-people-compose-text]')?.focus({preventScroll:true});
     if(body&&top!==undefined)body.scrollTop=top;
@@ -627,7 +619,9 @@ export function mountPeopleView({ panel, app, run, host, setPage, onSelect, avat
     if(category==='dynamic-persona'){const group=groups.find(g=>g.key===selected);const profile=group?.profiles.find(p=>p.id===id);if(profile)compose('profile',{id:profile.id,value:profile.text});return;}
     const record=sourceCards.find(c=>c.id===id);if(record)compose(category==='entityFactChanges'?'attribute':category,record);
   }
-  root.addEventListener('click', event => {
+  const listeners=[];
+  const listen=(type,fn,capture=false)=>{listeners.push([type,fn,capture]);root.addEventListener(type,fn,capture);};
+  listen('click', event => {
     if (event.target.closest?.('button')) return;
     const summary = event.target.closest?.('.memo-field-sum');
     if (!summary) return;
@@ -637,24 +631,24 @@ export function mountPeopleView({ panel, app, run, host, setPage, onSelect, avat
     if (row.dataset.open !== '1') { row.dataset.open = '1'; open.hidden = false; return; }
     openFieldEditor(row);
   });
-  root.addEventListener('compositionstart', event => {
+  listen('compositionstart', event => {
     if (event.target.closest?.('[data-people-search]')||event.target.matches?.('input,textarea')) composing = true;
   });
-  root.addEventListener('compositionend', event => {
+  listen('compositionend', event => {
     if (!event.target.closest?.('[data-people-search]')&&!event.target.matches?.('input,textarea')) return;
     composing = false;if(!event.target.closest?.('[data-people-search]')){draw();return;}
     query = String(event.target.value ?? '');
     draw();
   });
   // Filter after IME commits; never replace or refocus the composing input.
-  root.addEventListener('input', event => {
+  listen('input', event => {
     if(event.target.closest?.('[data-people-detail]')&&event.target.matches?.('input,textarea,select'))event.target.dataset.peopleDirty='true';
     if (!event.target.closest?.('[data-people-search]')) return;
     if (composing || event.isComposing) return;
     query = String(event.target.value ?? '');
     draw(true);
   });
-  root.addEventListener('change', event => {
+  listen('change', event => {
     const fileInput = event.target.closest?.('[data-people-avatar-file]');
     if (fileInput) {
       const group = groups.find(g => g.key === selected), file = fileInput.files?.[0], pickedScope = avatarScope, scopeAtPick = scope;
@@ -675,12 +669,12 @@ export function mountPeopleView({ panel, app, run, host, setPage, onSelect, avat
     const allProfiles = groups.flatMap(g => g.profiles);
     target.innerHTML = allProfiles.filter(p => p.id !== select.value).sort((a, b) => b.name.length - a.name.length || a.name.localeCompare(b.name, 'zh-CN')).map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.bindings?.length ? ' · 已关联原书' : ''}</option>`).join('');
   });
-  root.addEventListener('toggle', event => {
+  listen('toggle', event => {
     if (event.target?.matches?.('[data-people-minor-drawer]')) {
       minorOpen = Boolean(event.target.open);
     }
   }, true);
-  root.addEventListener('click', event => {
+  listen('click', event => {
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
     if (button.hasAttribute('data-people-role-filter')) {
@@ -728,7 +722,7 @@ export function mountPeopleView({ panel, app, run, host, setPage, onSelect, avat
         else if(action.kind==='profile')await app.editDynamicPersona(action.record.id,{text});
         else if(action.kind==='module'){const id=makeId('module');await app.saveModule({id,name:field,subject:action.name,description:'',mode:'manual',fields:[{id:'value',label:field,type:'text'}],enabled:true,inject:false,archived:false},{expected:null});if(text)await app.rememberModule(id,'value',text);}
         else if(action.kind==='module-value'){let value=text;if(action.type==='number')value=Number(text);if(action.type==='boolean'){if(!['true','false'].includes(text))throw Error('开关请填写 true 或 false');value=text==='true';}await app.rememberModule(action.moduleId,action.fieldId,value);}
-        else if(action.record)await app.editRecord(action.record.id,text,action.kind==='attribute'?{entity:action.name,field}:{});
+        else if(action.record)await app.editRecord(action.record.id,text,{expected:sha256(action.record),...(action.kind==='attribute'?{entity:action.name,field}:{})});
         else if(['awareness','experience'].includes(action.kind))await app.remember(text,action.name,{category:'events',subject:action.name});
         else await app.remember(text,action.name,{category:({attribute:'entityFactChanges',relationship:'relationshipChanges',commitment:'commitmentChanges',persona:'personaChanges'})[action.kind]??action.kind,subject:action.name,target:['relationship','persona'].includes(action.kind)?field:'',field});
         if(scope===action.scope&&draft?.token===action.token){closeCompose();stamp='';paint(app.state);}
@@ -900,8 +894,6 @@ export function mountPeopleView({ panel, app, run, host, setPage, onSelect, avat
       }, { name: 'save-dictionary-entry', button });
       return;
     }
-    if (button.dataset.peoplePageLink) { setPage?.(button.dataset.peoplePageLink); return; }
-    if (button.dataset.peopleAll) { onSelect?.({ name: '', profileId: null, kind: button.dataset.peopleAll }); return; }
     if (button.hasAttribute('data-people-persona-bind-commit')) {
       const group = groups.find(g => g.key === selected);
       const targetId = root.querySelector('[data-people-persona-bind-target]')?.value;
@@ -938,19 +930,14 @@ export function mountPeopleView({ panel, app, run, host, setPage, onSelect, avat
       }, { name: 'dynamic-persona', button });
       return;
     }
-    if (button.dataset.peopleOpen) {
-      const group = groups.find(g => g.key === selected);
-      // A profile-specific link is safe even when another unresolved record
-      // shares its nickname; only broad record navigation stays disabled.
-      if (group && (!group.ambiguous || button.dataset.peopleProfile)) onSelect?.({ name: group.name, profileId: button.dataset.peopleProfile || null, kind: button.dataset.peopleOpen });
-    }
   });
-  root.addEventListener('error', event => {
+  listen('error', event => {
     const image = event.target;
     if (image?.tagName !== 'IMG' || !image.closest?.('.memo-person-avatar')) return;
     image.hidden = true;
     const initial = image.parentElement?.querySelector('span');
     if (initial) initial.hidden = false;
   }, true);
-  return { paint, dispose: () => avatarStore.dispose?.() };
+  const off = app.subscribeMemoryPatch?.(()=>paint(readViewState(app)));
+  return {paint,dispose(){off?.();for(const args of listeners)root.removeEventListener(...args);avatarStore.dispose?.();}};
 }

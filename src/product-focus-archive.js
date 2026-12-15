@@ -5,7 +5,8 @@
  */
 
 import { makeId, clone } from './utils.js';
-import { parseMemo2Yaml, parseInlineList } from './memo2-yaml.js';
+import { memo2ResponseContent } from './summary-armor.js';
+import { parseCompleteMemo2Yaml, parseInlineList, priorityValue, threadIds } from './memo2-yaml.js';
 import { MEMO2_FOCUS_SYSTEM_PROMPT, extractCleanNarrativeText } from './memo2-summary.js';
 import { cleanMemo2Prose } from './memo2-prose-cleaner.js';
 import { foldName } from './persona-identity.js';
@@ -29,20 +30,24 @@ export function normalizeFocusArchive(input = {}) {
   const starredFloors = Array.isArray(input.starredFloors)
     ? [...new Set(input.starredFloors.map(Number).filter(n => Number.isInteger(n) && n >= 0))].sort((a, b) => a - b)
     : [];
+  const salience = priorityValue(input.salience);
+  const linkedThreads = threadIds(input.thread_ids);
   const now = Date.now();
   return {
     id: typeof input.id === 'string' && input.id.trim() ? input.id.trim() : makeId('focus'),
-    title: title.slice(0, 160),
-    topic: String(input.topic ?? '').trim().slice(0, 240),
+    title: title,
+    topic: String(input.topic ?? '').trim(),
     eventStatus: String(input.eventStatus ?? '').trim() || '进行中',
+    ...(salience ? { salience } : {}),
+    ...(linkedThreads.length ? { thread_ids: linkedThreads } : {}),
     ...(input.updatesEventId ? { updatesEventId: String(input.updatesEventId).trim() } : {}),
     ...(input.eventKey ? { eventKey: String(input.eventKey).trim() } : {}),
-    ...(input.targetEventTitle ? { targetEventTitle: String(input.targetEventTitle).trim().slice(0, 160) } : {}),
+    ...(input.targetEventTitle ? { targetEventTitle: String(input.targetEventTitle).trim() } : {}),
     startIndex,
     endIndex,
     starredFloors,
-    time: String(input.time ?? '').trim().slice(0, 120),
-    location: String(input.location ?? '').trim().slice(0, 160),
+    time: String(input.time ?? '').trim(),
+    location: String(input.location ?? '').trim(),
     participants,
     searchCues,
     evolutionSteps,
@@ -66,9 +71,12 @@ export function projectFocusArchiveCards(archives = []) {
   return (Array.isArray(archives) ? archives : []).map(raw => {
     const item = normalizeFocusArchive(raw);
     const floors = [];
-    if (Number.isInteger(item.startIndex) && Number.isInteger(item.endIndex) && item.endIndex >= item.startIndex) {
-      const span = Math.min(item.endIndex, item.startIndex + 200);
-      for (let f = item.startIndex; f <= span; f++) floors.push(f);
+    if (Number.isSafeInteger(item.startIndex) && Number.isSafeInteger(item.endIndex) && item.endIndex >= item.startIndex) {
+      if (item.endIndex - item.startIndex < 300) {
+        for (let f = item.startIndex; f <= item.endIndex; f++) floors.push(f);
+      } else {
+        floors.push(item.startIndex, ...item.starredFloors.filter(f => f > item.startIndex && f < item.endIndex), item.endIndex);
+      }
     }
     const dialogueText = item.keyDialogues.length ? `\n关键原话：\n${item.keyDialogues.map(q => `- ${q}`).join('\n')}` : '';
     const aftermathText = item.aftermath ? `\n后续影响：${item.aftermath}` : '';
@@ -92,6 +100,8 @@ export function projectFocusArchiveCards(archives = []) {
       priorityTier: 'focus',
       pinned: item.pinned,
       eventStatus: item.eventStatus,
+      ...(item.salience ? { salience: item.salience } : {}),
+      ...(item.thread_ids?.length ? { thread_ids: clone(item.thread_ids) } : {}),
       ...(item.updatesEventId ? { updatesEventId: item.updatesEventId } : {}),
       ...(item.eventKey ? { eventKey: item.eventKey } : {}),
       ...(item.targetEventTitle ? { targetEventTitle: item.targetEventTitle } : {}),
@@ -209,7 +219,7 @@ export function buildFocusSummaryRequest({
 }
 
 export function parseFocusSummaryResponse(rawText, { startIndex = null, endIndex = null, starredFloors = [], topic = '', pinned = false, model = '', existingEventIndex = null, replaceId = null, proseCleanEnabled = true } = {}) {
-  const parsed = parseMemo2Yaml(rawText);
+  const parsed = parseCompleteMemo2Yaml(memo2ResponseContent(rawText), { focus: true });
   const src = parsed.focusArchive ?? parsed.eventUpdates?.[0] ?? parsed.microSummaries?.[0] ?? parsed.macroSummary;
   if (!src) throw new Error('重点事件返回中未包含可解析的 YAML 内容');
   const clean = s => cleanMemo2Prose(String(s ?? ''), { enabled: proseCleanEnabled !== false, preserveQuotes: true });
@@ -232,6 +242,8 @@ export function parseFocusSummaryResponse(rawText, { startIndex = null, endIndex
     title: clean(src.title || targetMeta?.title || topic || '重点事件'),
     topic,
     eventStatus: src.status || '进行中',
+    ...(priorityValue(src.salience) ? { salience: priorityValue(src.salience) } : {}),
+    ...(threadIds(src.thread_ids).length ? { thread_ids: threadIds(src.thread_ids) } : {}),
     startIndex,
     endIndex,
     starredFloors,

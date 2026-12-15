@@ -118,7 +118,7 @@ function normalizeWholeSourceRef(ref,sourceMessages,{confirmedWholeEvent=false,c
   // non-floor module. A real/ambiguous fragment never reaches here; unknown
   // machine-looking IDs remain invalid. This supplies no new coverage,
   // epistemic status or source ID, and hash/version checks still run later.
-  const annotatedRecord=confirmedWholeRecord&&typeof hint==='string'&&/[\u3400-\u9fff]/u.test(hint);
+  const annotatedRecord=confirmedWholeRecord&&typeof hint==='string'&&/[\u3400-鿿]/u.test(hint);
   const eventAnnotation=(confirmedWholeEvent||annotatedRecord)&&typeof hint==='string'&&hint.trim()===hint&&hint.length>=2&&hint.length<=80;
   if(hint!==null&&hint!==''&&!literal&&!eventAnnotation)return ref;
   const normalized={...ref};delete normalized.fragmentId;return normalized;

@@ -1,7 +1,7 @@
 import { stableStringify, throwIfAborted } from './utils.js';
 import { sameFactForRecall, explicitSubjectNames } from './product-person-profiles.js';
 import { tokenizeChinese } from './retrieval.js';
-import { dictionaryQuery } from './product-dictionary.js';
+import { dictionaryQuery, isScenePerson } from './product-dictionary.js';
 import { foldName } from './persona-identity.js';
 import { nameMentionAt } from './name-fold.js';
 import { sceneClockFromMessages } from './temporal.js';
@@ -38,6 +38,21 @@ export function auxiliaryInjectionReason(payload){
     ?'variable_update':null;
 }
 
+const HUD_KEY = /^(?:hp|mp|sp|xp|exp|lv|level|time|location|status|stamina|mana|时间|地点|位置|体力|灵力|状态|等级|生命|境界)\s*[:：=]\s*\S/iu;
+
+export function stripSceneHud(source) {
+  return String(source ?? '')
+    .replace(/<((?:[a-z0-9]+_)*hud)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, '\n')
+    .replace(/<(?:[a-z0-9]+_)*hud\b[^>]*>[\s\S]*$/iu, '')
+    .split(/\r?\n/u).filter(line => {
+      if (!/[|｜]/u.test(line) || /^\s*["'“「『〔]/u.test(line)) return true;
+      const slots = line.split(/[|｜]/u).map(s => s.trim()).filter(Boolean);
+      if (HUD_KEY.test(slots[0]) && slots.filter(s => HUD_KEY.test(s)).length >= 2) return false;
+      return !(slots.length >= 8 && slots.filter(s => /^\d+\s*\/\s*\d+$/u.test(s)).length >= 2 &&
+        slots.some(s => /^(?:S\d+N\d+|\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2})$/iu.test(s)));
+    }).join('\n');
+}
+
 export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtraction=''}={}) {
   const text=m=>typeof m?.content==='string'?m.content:Array.isArray(m?.content)?m.content.filter(p=>p?.type==='text').map(p=>p.text??'').join('\n'):'';
   // The host already sends previous assistant turns to the model. Reusing that
@@ -71,11 +86,11 @@ export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtracti
   const rawSpeaker=String(sourceUser?.speaker??sourceUser?.name??'').trim();
   const playerSpeaker=rawSpeaker&&rawSpeaker.length<=48&&!/^(?:user|assistant|system|玩家|用户|我|主角|narrator|旁白)$/iu.test(rawSpeaker)?rawSpeaker:'';
   const stripSceneMetaBlocks=input=>{
-    let s=narrativeEvidence(withoutPrivateSpeech(String(input??'')))
+    let s=narrativeEvidence(withoutPrivateSpeech(stripSceneHud(input)))
       .replace(/<(wave_plan|qj_think|kyoko_note|kyoko1_note|kyoko_director|check_report|combat_options|scene_lookahead|original_node_synopsis|wave_weather|dice_system|system_dice_pool|cultivation_forecast|breakthrough_check|dw_battle_summary|dw_battle_actor|dw_battle_actor_unknown|dw_rpg_recap|ooc|options|summary|status_bar|action_choices|pending_threads|mainline_status|UpdateVariable|JSONPatch|status_current_variable)\b[^>]*>[\s\S]*?<\/\1\s*>/giu,'')
       .replace(/<(?:wave_plan|qj_think|kyoko_note|kyoko1_note|kyoko_director|check_report|combat_options|scene_lookahead|original_node_synopsis|wave_weather|dice_system|system_dice_pool|cultivation_forecast|breakthrough_check|dw_battle_summary|dw_battle_actor|dw_battle_actor_unknown|dw_rpg_recap|ooc|options|summary|status_bar|action_choices|pending_threads|mainline_status|UpdateVariable|JSONPatch|status_current_variable)\b[^>]*>[\s\S]*$/giu,'')
       .replace(/^[ \t]*\[Opt\d+:[^\]\r\n]*\][^\r\n]*/gmu,'');
-    if((s.match(/[\u4e00-\u9fff]/gu)??[]).length>=40){
+    if((s.match(/[一-鿿]/gu)??[]).length>=40){
       s=s.replace(/<(ja|en|jp|ko|wave_original)\b[^>]*>[\s\S]*?<\/\1\s*>/giu,'');
     }
     return s.replace(/<[^>]+>/gu,' ').replace(/\s+/gu,' ').trim();
@@ -84,7 +99,7 @@ export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtracti
     const rawPrior=String(prior?.text??'');
     if(!rawPrior.trim())return {summaryText:'',sceneContext:''};
     const summaries=[...rawPrior.matchAll(/<summary>([\s\S]*?)<\/summary>/giu)];
-    const summaryText=String(summaries.at(-1)?.[1]??'').replace(/<[^>]*>/gu,'').trim().slice(0,500);
+    const summaryText=stripSceneHud(summaries.at(-1)?.[1]).replace(/<[^>]*>/gu,'').trim().slice(0,500);
     let filteredPrior=rawPrior;
     if(narrativeExtraction){
       try{
@@ -237,15 +252,20 @@ const QUOTED_SPEECH_RE=/“[^”]{0,600}”|「[^」]{0,600}」|『[^』]{0,600}
 const BOOK_TITLE_RE=/《([^《》\r\n]{2,32})》/gu;
 
 export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=[],focusQuery=''){
-  const text=String(sceneContext??'').trim();
+  const text=stripSceneHud(sceneContext).trim();
   const entries=(dictionary.entries??[]).filter(e=>!e.disabled);
-  const people=entries.filter(e=>e.kind==='人物');
+  const people=entries.filter(isScenePerson);
   const owners=new Map();
   for(const p of people)for(const n of [p.name,...(p.aliases??[])]){
     const k=foldName(n);if((p.ambiguous??[]).some(a=>foldName(a)===k))continue;
     const set=owners.get(k)??new Set();set.add(p.name);owners.set(k,set);
   }
-  const canonical=n=>{const set=owners.get(foldName(n));return set?.size===1?[...set][0]:String(n??'').trim();};
+  const canonical=n=>{
+    const k=foldName(n),set=owners.get(k);
+    if(set?.size===1)return [...set][0];
+    if(set||entries.some(e=>[e.name,...(e.aliases??[])].some(a=>foldName(a)===k)))return '';
+    return isScenePerson({name:n,kind:'人物'})?String(n).trim():'';
+  };
   const presentSet=new Map();
   for(const name of dossierPeople??[]){const c=canonical(name);if(c)presentSet.set(foldName(c),c);}
   const discussedSet=new Map();
@@ -256,13 +276,13 @@ export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=
     // identifies 角色甲 as present and keeps 角色乙 out of presentPeople.
     // Exclude reporting/memory/past/absent/distant narrative contexts ("想起当年角色丙",
     // "想到远在西京的角色乙以及失散的角色丁") while accepting any live action/dialogue subject.
-    const outsideQuotes=text.replace(QUOTED_SPEECH_RE,' ');
+    const outsideQuotes=text.replace(QUOTED_SPEECH_RE,' ').replace(/〔[^〕]{0,600}〕/gu,' ');
     const offstageBefore=/(?:提起|提到|想起|想到|想着|回忆|说起|谈及|提及|谈起|谈到|聊起|聊到|问起|打听|担心|担忧|惦记|牵挂|想念|挂念|听闻|听说|别提|别像|别学|不像|比不上|比起|不如|关于|当年|昔日|从前|记得|托人|派人|传信给|留给|寄给|模仿|如同|宛如|堪比|正如)$/u;
     const offstageAfter=/^(?:(?:当年|昔日|从前|曾经|曾|已故|不在|没来|还没来|还未到|尚未归来|去了|前往|住在|远在|身在|失散|留下的)|的(?:信|书|遗物|旧事|传闻|消息|下落|去向|名字|名号))/u;
     const clauseOffstageRe=/(?:想起|想到|想着|思及|思念|想念|惦记|牵挂|担忧|担心|挂念|回忆|忆起|提到|提起|谈及|提及|说起|问起|打听|听说|听闻|远在|身在|留在|滞留|失散|分别|分开后|告别后|不知去向|不知下落|未归|尚未归来|还未到|还没来|不在场|已离开|已离去|已经离开|隔着|千里之外|另一边|彼端|传信给|寄给|留给|托人)/u;
     const clauseArrivalRe=/(?:突然出现|推门|走了进来|走进|走到|走来|来到|赶到|现身|站在|坐在|就在眼前|迎面|开口|说道|笑道|问道|望向|看向)/u;
     for(const p of people){
-      const spellings=[...new Set([p.name,...(p.aliases??[])].filter(n=>n&&!(p.ambiguous??[]).includes(n)))].sort((a,b)=>b.length-a.length);
+      const spellings=[...new Set([p.name,...(p.aliases??[])].filter(n=>n&&owners.get(foldName(n))?.size===1&&!(p.ambiguous??[]).includes(n)))].sort((a,b)=>b.length-a.length);
       let active=false;
       const coveredSpans=[];
       for(const spelling of spellings){
@@ -275,7 +295,7 @@ export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=
             const after=outsideQuotes.slice(end,end+12).trimStart();
             const clauseBefore=outsideQuotes.slice(Math.max(0,at-40),at).split(/[，,。！？；\n]/u).at(-1)??'';
             const absentInClause=clauseOffstageRe.test(clauseBefore)&&!clauseArrivalRe.test(clauseBefore);
-            if(!offstageBefore.test(before)&&!offstageAfter.test(after)&&!absentInClause){
+            if(!offstageBefore.test(before)&&!offstageAfter.test(after)&&!/^(?:手底下|那头)/u.test(after)&&!absentInClause){
               active=true;break;
             }
           }
@@ -287,7 +307,7 @@ export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=
     }
     // Scope discussedPeople & sceneTopics to avoid R3 echo-chamber leaks when
     // the player pivots to a fresh topic not mentioned in sceneContext.
-    const focusText=String(focusQuery??'').trim();
+    const focusText=stripSceneHud(focusQuery).trim();
     const focusTitles=[...focusText.matchAll(BOOK_TITLE_RE)].map(m=>m[1].trim()).filter(Boolean);
     const focusNonPeople=focusText?dictionaryQuery(focusText,{...dictionary,entries:nonPeople},{expandTopics:false,entityLimit:8}).entities:[];
     const focusConcreteTopics=[...new Set([...focusTitles,...focusNonPeople].map(t=>t.toLocaleLowerCase()).filter(t=>t.length>=2))];

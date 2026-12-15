@@ -6,7 +6,9 @@
 import { sha256, clone } from './utils.js';
 import { cleanMemo2Prose } from './memo2-prose-cleaner.js';
 import { activeModules, moduleField, checkValue } from './product-custom-modules.js';
-import { parseFloorSpan, parseInlineList } from './memo2-yaml.js';
+import { parseFloorSpan, parseInlineList, sanitizeKeyDialogues, threadIds, validThreadId, priorityValue } from './memo2-yaml.js';
+import { scopedGap } from './memo2-context.js';
+import { clipNarrative, clipItemList } from './memo2-render.js';
 import { sourceFloors, narrativeText, recordTitle } from './product-narrative.js';
 import { factKey, factValue } from './product-person-profiles.js';
 import { foldName } from './persona-identity.js';
@@ -54,11 +56,169 @@ export function threadStateLabel(state) {
 }
 
 export function isTerminalThreadState(state) {
-  return ['completed', 'canceled', 'declined'].includes(String(state ?? '').toLowerCase());
+  return ['completed', 'canceled', 'cancelled', 'resolved', 'declined'].includes(String(state ?? '').toLowerCase());
 }
 
 function stableRecordId(prefix, seed) {
   return `${prefix}-${sha256(seed).slice(0, 16)}`;
+}
+
+function scopeOf(row) {
+  return JSON.stringify([row.scopeKey ?? row.scope ?? row.story, row.branch, row.visibility]);
+}
+
+function lastObserved(row) {
+  return row.observed_tick ?? row.tick ?? sourceFloors(row).at(-1) ?? row.floorRange?.[1] ?? -1;
+}
+
+function unique(values) {
+  return [...new Set(values.filter(Boolean))];
+}
+
+const noDelta = value => !value || /^(?:null|undefined|unknown|none|n\/a|no[-_ ]?(?:op|change)|unchanged|same as before|未知|无|空|未变|无变化|无变动|不变|同上|维持原状|[|>][+-]?|\[\]|\{\})$/iu.test(value);
+
+function deltaText(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return noDelta(text) ? '' : text;
+}
+
+function proofMetadata(row) {
+  const salience = priorityValue(row?.salience);
+  const refs = row?.proof_refs ? threadIds(row.proof_refs) : [];
+  return { ...(salience ? { salience } : {}), ...(refs.length ? { proof_refs: refs } : {}) };
+}
+
+export function foldThreads(rows = [], { asOf = Infinity } = {}) {
+  const byTitle = new Map(), byId = new Map(), byRef = new Map(), chains = [];
+  const skipped = new WeakMap();
+  const ordered = rows.filter(r => r && !['retracted', 'superseded'].includes(r.lifecycleState))
+    .map(row => ({ row, tick: lastObserved(row), scope: scopeOf(row) }))
+    .filter(x => x.tick <= asOf)
+    .sort((a, b) => a.tick - b.tick || (a.row.commit_seq ?? 0) - (b.row.commit_seq ?? 0));
+  for (const { row, tick, scope } of ordered) {
+    const title = String(row.threadTitle || row.title || recordTitle(row) || '').trim();
+    const ref = row.id ?? stableRecordId('thread-row', [scope, tick, title, row.content]);
+    const key = JSON.stringify([scope, foldName(title) || ref]);
+    const refKey = JSON.stringify([scope, ref]);
+    if (byRef.has(refKey)) continue;
+    const group = byTitle.get(key) ?? [];
+    const actors = unique(row.participants ?? []);
+    const op = String(row.op ?? '').toUpperCase();
+    const prev = row.prev_ref ? byRef.get(JSON.stringify([scope, row.prev_ref])) : null;
+    if (row.prev_ref && (!prev || (prev.history.at(-1).ref !== row.prev_ref && skipped.get(prev) !== row.prev_ref))) continue;
+    const id = row.thread_id || prev?.thread_id;
+    if (prev && id !== prev.thread_id) continue;
+    const epoch = Number(row.epoch) || (op === 'REOPEN' ? (prev?.epoch ?? 1) + 1 : prev?.epoch ?? 1);
+    const idKey = JSON.stringify([scope, id, epoch]);
+    let chain = id ? byId.get(idKey) : null;
+    if (op === 'REOPEN' && (!prev || !isTerminalThreadState(prev.state) || epoch !== prev.epoch + 1)) continue;
+    if (op !== 'REOPEN' && prev && chain !== prev) continue;
+    const declared = typeof row.immutable_anchor === 'string' ? { origin_text: row.immutable_anchor } : row.immutable_anchor;
+    const anchor = deltaText(declared?.origin_text);
+    if (!id && op !== 'CREATE') {
+      const matches = group.filter(g => !isTerminalThreadState(g.state)
+        && (!actors.length || !g.participants.size || actors.some(p => g.participants.has(foldName(p))))
+        && (!anchor || anchor === g.immutable_anchor.origin_text));
+      if (matches.length === 1) chain = matches[0];
+      if (!matches.length && group.length && group.every(g => isTerminalThreadState(g.state))) continue;
+    }
+    if (chain && isTerminalThreadState(chain.state)) continue;
+    const delta = typeof row.mutable_progress === 'string' ? { delta: row.mutable_progress } : row.mutable_progress;
+    const text = deltaText(delta?.delta ?? row.content ?? row.description ?? row.body);
+    const body = op === 'NOOP' || op === 'UNCHANGED' || (chain && text === title) ? '' : text;
+    const status = String(delta?.status || row.state || chain?.state || 'accepted').toLowerCase();
+    const closing = isTerminalThreadState(status) || ['CANCEL', 'RESOLVE', 'REVOKE', 'CLEAR'].includes(op);
+    const trigger = deltaText(delta?.next_trigger);
+    if (!body && !closing && !trigger && (chain || !anchor)) {
+      if (chain) {
+        skipped.set(chain, ref);
+        byRef.set(refKey, chain);
+      }
+      continue;
+    }
+    if (!chain) {
+      const thread_id = id || stableRecordId('thread', [scope, ref]);
+      const incomplete = !anchor && (row.threadStatus || op === 'UPDATE' || tick < 0);
+      const immutable_anchor = {
+        ...declared, origin_ref: incomplete ? null : ref, origin_tick: incomplete ? null : tick,
+        origin_text: anchor || (incomplete ? '' : body),
+      };
+      chain = { thread_id, epoch, immutable_anchor, history: [], participants: new Map(), ambiguous: Boolean(!id && group.length) };
+      if (chain.ambiguous) for (const peer of group) peer.ambiguous = true;
+      group.push(chain);
+      byTitle.set(key, group);
+      byId.set(JSON.stringify([scope, thread_id, epoch]), chain);
+      chains.push(chain);
+    }
+    for (const p of actors) chain.participants.set(foldName(p), p);
+    skipped.delete(chain);
+    chain.state = op === 'RESOLVE' || status === 'resolved' ? 'completed'
+      : ['CANCEL', 'REVOKE', 'CLEAR'].includes(op) || status === 'cancelled' ? 'canceled' : status;
+    chain.mutable_progress = {
+      ...chain.mutable_progress, ...delta, ref, tick, status: chain.state,
+      ...(trigger || chain.mutable_progress?.next_trigger ? { next_trigger: trigger || chain.mutable_progress.next_trigger } : {}),
+      delta: body || chain.mutable_progress?.delta || chain.immutable_anchor.origin_text,
+    };
+    chain.history.push({ ref, tick, body, knownBy: extractKnownBy(row),
+      ...proofMetadata(row), linked: Boolean(row.provenance?.linked || row.eventRef || row.quote_refs?.length || row.proof_refs?.length) });
+    chain.latest = row;
+    byRef.set(refKey, chain);
+  }
+  return chains.map(({ latest, participants, ...chain }) => {
+    const { immutable_anchor: a, history } = chain;
+    const pins = [a.naming_constraints, a.triggers, a.terms].flat().filter(x => typeof x === 'string');
+    const content = unique([a.origin_text, ...pins, ...history.map(h => h.body)]).join('\n');
+    return {
+      ...latest, ...chain, content, participants: [...participants.values()],
+      historyCount: history.length - 1, historyIds: history.slice(0, -1).map(h => h.ref),
+    };
+  });
+}
+
+export function renderThread(record, cap = 260) {
+  return renderThreadParts(record, cap).content;
+}
+
+export function renderThreadParts(record, cap = 260) {
+  const budget = Math.max(0, Math.floor(Number(cap) || 0));
+  const a = record.immutable_anchor ?? {};
+  const pins = [a.naming_constraints, a.triggers, a.terms].flat().filter(x => typeof x === 'string');
+  const initial = unique([...pins, a.origin_text]).join('\n');
+  const latest = String(record.mutable_progress?.delta || record.content || '');
+  const seen = new Set([a.origin_text, latest]);
+  const mids = [];
+  for (const h of record.history ?? []) {
+    if (!h.body || seen.has(h.body)) continue;
+    seen.add(h.body);
+    mids.push(h);
+  }
+  const pack = (origin, rows, progress, omitted = []) => {
+    const history = rows.map(h => h.body).join('\n');
+    const content = unique([origin, history, progress]).join('\n');
+    const split = Boolean(origin && progress && origin !== progress);
+    return { origin: split ? origin : '', progress: split ? progress : '', history: split ? history : '', content, omitted };
+  };
+  const full = pack(initial, mids, latest);
+  if (full.content.length <= budget) return full;
+  const omitted = mids.map(h => h.ref);
+  if (!initial || !latest || initial === latest || budget < 5) {
+    return pack('', [], clipNarrative(latest || initial, budget), omitted);
+  }
+  const room = budget - 1;
+  const first = Math.min(initial.length, Math.max(room - latest.length, Math.floor(room / 2)));
+  const origin = clipNarrative(initial, first, { pivot: pins[0] || '' });
+  const progress = clipNarrative(latest, room - origin.length);
+  let spare = budget - origin.length - progress.length - 1;
+  const keep = new Set();
+  const ranked = [...mids].sort((a, b) =>
+    Number(Boolean(b.linked)) - Number(Boolean(a.linked))
+    || (b.salience ?? 3) - (a.salience ?? 3) || b.tick - a.tick);
+  for (const h of ranked) {
+    if (h.body.length + 1 > spare) continue;
+    keep.add(h);
+    spare -= h.body.length + 1;
+  }
+  return pack(origin, mids.filter(h => keep.has(h)), progress, mids.filter(h => !keep.has(h)).map(h => h.ref));
 }
 
 function matchSourceRefs(floorSpec, sourceMessages) {
@@ -236,7 +396,7 @@ function stripOuterQuotes(s) {
 }
 
 function parseDialogueCandidates(rawList, defaultSpeaker = '') {
-  const items = Array.isArray(rawList) ? rawList : (rawList ? [rawList] : []);
+  const items = sanitizeKeyDialogues(rawList);
   const parsed = [];
   const displayStrings = [];
   for (const item of items) {
@@ -248,13 +408,14 @@ function parseDialogueCandidates(rawList, defaultSpeaker = '') {
       const context = String(item.context || '').trim();
       const meaning = String(item.meaning || '').trim();
       if (!text) continue;
-      displayStrings.push(`${speaker ? `${speaker}${to ? `对${to}` : ''}：` : ''}${text}`);
+      const payload = /[\r\n]/u.test(item.text) ? item.text : text;
+      displayStrings.push((speaker ? speaker + (to ? '对' + to : '') + '：' : '') + payload);
       if (speaker) parsed.push({ speaker, to, text, context, meaning, floors: item.floors });
       continue;
     }
     const rawStr = String(item).trim();
     if (!rawStr || /^(?:无|空|null|none|\[\])$/i.test(rawStr)) continue;
-    displayStrings.push(stripOuterQuotes(rawStr));
+    displayStrings.push(/[\r\n]/u.test(item) ? item : stripOuterQuotes(rawStr));
     let body = rawStr;
     let context = '';
     const ctxMatch = /^(.*[”」』"])\s*[（(]([^）)]{1,120})[）)]\s*$/u.exec(body);
@@ -448,12 +609,12 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
     const location = normalizeLocation(rawEv.location);
     const time = String(rawEv.time ?? '').trim();
     const evolutionSteps = normalizeEvolutionSteps(rawEv.evolution);
-    const { parsed: dialogueCands, displayStrings: focusDialogues } = parseDialogueCandidates(rawEv.keyDialogues, '');
+    const { parsed: dialogueCands, displayStrings: focusDialogues } = parseDialogueCandidates(rawEv.keyDialogues ?? rawEv.QUOTES, '');
     const { verified: verifiedEventDialogues, extraRefs: dialogueRefs } = resolveVerifiedDialogues(dialogueCands, sourceMessages);
     const fullRefs = mergeUniqueRefs(baseRefs, dialogueRefs);
     const eventStatus = normalizeEventStatus(rawEv.status);
     const effectiveParticipants = participants.length ? participants : (targetMeta?.participants ?? []);
-    const effectiveKnownBy = knownBy.length ? knownBy : (effectiveParticipants.length ? [...effectiveParticipants] : (targetMeta?.knownBy ?? []));
+    const effectiveKnownBy = knownBy.length || Array.isArray(rawEv.knownBy) ? knownBy : [...(targetMeta?.knownBy ?? effectiveParticipants)];
     const { refs, refFloors, floorSpans } = compactAnchorRefs(fullRefs, sourceMessages, {
       mustKeepRefs: dialogueRefs,
       mustMatchTerms: [...effectiveParticipants, location].filter(Boolean),
@@ -463,9 +624,15 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
     const eventKey = targetMeta?.eventKey || stableRecordId('evk', [foldName(title) || idx, minFloor]);
     const id = stableRecordId(isUpdate ? 'm2-ev-upd' : 'm2-micro', [minFloor, maxFloor, idx, eventKey, title, fullRefs.map(r => r.sourceId)]);
     const hasStar = refFloors.some(f => starredFloorSet.has(f));
-    const recallSummaryText = (body || evolutionSteps.at(-1) || title).length > 180
-      ? `${(body || evolutionSteps.at(-1) || title).slice(0, 180).trimEnd()}…`
-      : (body || evolutionSteps.at(-1) || title);
+    const salience = priorityValue(rawEv.salience);
+    const importance = priorityValue(rawEv.importance, 10);
+    const level = priorityValue(rawEv.importanceLevel);
+    const links = threadIds(rawEv.thread_ids);
+    const sourceSpans = [...new Set([rawEv.source_spans].flat().flatMap(parseFloorSpan).filter(n => refFloors.includes(n)))];
+    const quoteRefs = threadIds(rawEv.quote_refs).filter(id => dialogueRefs.some(r => r.sourceId === id));
+    const sourceIds = threadIds(rawEv.source_refs).filter(id => refs.some(r => r.sourceId === id));
+    const recallSummaryText = clipNarrative(body || evolutionSteps.at(-1) || title, 180,
+      { beats: [{ description: body, starred: hasStar, salience }] });
     events.push({
       id,
       memo2Version: 2,
@@ -473,6 +640,12 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
       eventKey,
       ...(targetMeta?.id ? { updatesEventId: targetMeta.id } : {}),
       eventStatus,
+      ...(salience ? { salience } : {}),
+      ...(level ? { importanceLevel: level } : {}),
+      ...(links.length ? { thread_ids: links } : {}),
+      ...(sourceSpans.length ? { source_spans: sourceSpans } : {}),
+      ...(sourceIds.length ? { source_refs: sourceIds } : {}),
+      ...(quoteRefs.length ? { quote_refs: quoteRefs } : {}),
       ...(evolutionSteps.length ? { evolutionSteps } : {}),
       ...(focusDialogues.length ? { focusDialogues } : {}),
       ...(verifiedEventDialogues.length ? { keyDialogues: verifiedEventDialogues } : {}),
@@ -492,7 +665,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
       state: eventStatus === '已完结' ? 'completed' : eventStatus === '已取消' ? 'canceled' : 'accepted',
       epistemicStatus: 'observed',
       perspective: 'third_person',
-      importance: hasStar ? 10 : 7,
+      importance: hasStar ? 10 : importance ?? (salience ? salience * 2 : 7),
       sourceRefs: refs,
     });
 
@@ -531,6 +704,8 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
       for (const actor of candidateActors) {
         const ak = foldName(actor);
         if (!ak || knownFolded.has(ak) || !infoGap.includes(actor)) continue;
+        const gapClause = scopedGap(infoGap, actor);
+        if (!gapClause) continue;
         const gapRefs = compactAnchorRefs(fullRefs, sourceMessages, {
           mustMatchTerms: [actor],
           maxRefs: 3,
@@ -540,7 +715,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
           memo2Version: 2,
           eventRef: id,
           person: actor,
-          knowledge: `${title}（信息差）：${infoGap}`,
+          knowledge: `${title}（信息差）：${gapClause}`,
           status: 'explicitly_unaware',
           via: 'unknown',
           learnedAt: { kind: 'unknown' },
@@ -564,7 +739,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
   // 2. 批次锚点（仅供旧存档兼容与覆盖校验；不向用户展示“大总结”）
   const macro = parsed?.macroSummary;
   const macroText = String(macro?.summary ?? '').trim() ||
-    events.map(e => `${e.title}：${e.recallSummary}`).join('\n').trim();
+    [...new Set(events.map(e => e.title).filter(Boolean))].join('、');
   const macroParticipants = parseInlineList(macro?.participants).length
     ? parseInlineList(macro?.participants)
     : [...new Set(events.flatMap(e => e.participants ?? []))];
@@ -604,8 +779,8 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
   // 3. 关系演变 -> relationshipChanges (append-only evolution milestones with knownBy)
   for (const [idx, rel] of (parsed?.relationshipShifts ?? []).entries()) {
     const pair = parseInlineList(rel.pair);
-    const change = String(rel.change ?? '').trim();
-    const stage = String(rel.stage ?? '').trim();
+    const change = deltaText(rel.change);
+    const stage = deltaText(rel.stage);
     if (pair.length < 2 || (!change && !stage)) continue;
     const rawRefs = matchSourceRefs(rel.floors, sourceMessages);
     const relCompact = compactAnchorRefs(rawRefs, sourceMessages, {
@@ -619,6 +794,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
       id: stableRecordId('m2-rel', [minFloor, maxFloor, idx, pair, stage, change.slice(0, 60)]),
       memo2Version: 2,
       evolutionChain: true,
+      ...proofMetadata(rel),
       from: pair[0],
       to: pair[1],
       stage: stage || '关系阶段推进',
@@ -636,11 +812,20 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
   // 4. 长期伏笔 -> commitmentChanges
   for (const [idx, thread] of (parsed?.longThreads ?? []).entries()) {
     const title = String(thread.title ?? '').trim();
-    const content = String(thread.content ?? '').trim();
-    if (!title && !content) continue;
+    const initial = typeof thread.immutable_anchor === 'string'
+      ? { origin_text: thread.immutable_anchor } : thread.immutable_anchor;
+    const progress = typeof thread.mutable_progress === 'string'
+      ? { delta: thread.mutable_progress } : thread.mutable_progress;
     const rawThreadStatus = String(thread.status ?? '新增').trim();
-    const state = THREAD_STATE_MAP.get(rawThreadStatus) ?? 'accepted';
-    const isProgressing = /^(?:推进|推进中|延续|in_progress)$/i.test(rawThreadStatus);
+    const op = String(thread.op ?? '').toUpperCase();
+    const state = op === 'RESOLVE' ? 'completed' : ['CANCEL', 'REVOKE', 'CLEAR'].includes(op)
+      ? 'canceled' : THREAD_STATE_MAP.get(rawThreadStatus) ?? 'accepted';
+    const isProgressing = /^(?:推进|推进中|延续|in_progress)$/i.test(rawThreadStatus) || op === 'UPDATE' || validThreadId(thread.prev_ref);
+    const origin = deltaText(initial?.origin_text);
+    const text = deltaText(progress?.delta ?? thread.content);
+    const content = (isProgressing && text === title) || op === 'NOOP' || op === 'UNCHANGED' ? ''
+      : text || (!isProgressing ? origin : '');
+    if (!content && (!title || !isTerminalThreadState(state))) continue;
     const participants = parseInlineList(thread.participants);
     const knownBy = parseInlineList(thread.knownBy);
     const rawRefs = matchSourceRefs(thread.floors, sourceMessages);
@@ -655,6 +840,14 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
       memo2Version: 2,
       title: title || content.slice(0, 28),
       threadTitle: title || content.slice(0, 28),
+      ...proofMetadata(thread),
+      ...(validThreadId(thread.thread_id) ? { thread_id: thread.thread_id } : {}),
+      ...(validThreadId(thread.prev_ref) ? { prev_ref: thread.prev_ref } : {}),
+      ...(Number.isSafeInteger(Number(thread.epoch)) && Number(thread.epoch) > 0 ? { epoch: Number(thread.epoch) } : {}),
+      ...(thread.op ? { op: String(thread.op).toUpperCase() } : {}),
+      ...(!isProgressing && !isTerminalThreadState(state)
+        ? { immutable_anchor: { ...initial, origin_text: origin || content } } : {}),
+      mutable_progress: { ...progress, delta: content, status: state },
       ...(isProgressing ? { threadStatus: '推进中' } : {}),
       content: content || title,
       participants,
@@ -703,16 +896,23 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
       : [];
     for (const [rawField, rawVal] of attrEntries) {
       const field = canonicalLegacyFieldLabel(String(rawField ?? '').trim());
-      const val = String(rawVal ?? '').replace(RPG_PAREN_GAUGE_RE, '').trim();
-      if (!field || !val || /^(?:无|空|未知|未变|null|none|\||\|-|\|\+|>|>-|>\+)$/i.test(val)) continue;
-      if (LEGACY_NOISY_FACT_RE.test(field) || LEGACY_NOISY_FACT_RE.test(val)) continue;
+      const object = rawVal && typeof rawVal === 'object' ? rawVal : null;
+      const source = object ?? (attrEntries.length === 1 ? cu : null);
+      const meta = { ...factMetadata(source), ...(facetKey(field) === 'K_ITEMS' ? itemMetadata(source) : {}),
+        ...proofMetadata(cu), ...proofMetadata(object) };
+      const val = String(object ? object.name ?? object.value ?? object.to ?? '' : rawVal ?? '').trim();
+      if (source && ['NOOP', 'UNCHANGED'].includes(itemOp(source))) continue;
+      if (!field || (noDelta(val) && !CUSTODY_END.has(meta.op) && meta.op !== 'SCENE_EXIT')) continue;
       if (confirmedFactKeys.has(`${foldName(name)}\0${foldName(field)}`)) continue;
       entityFactChanges.push({
-        id: stableRecordId('m2-char-fact', [minFloor, maxFloor, cIdx, name, field, val.slice(0, 60)]),
+        id: stableRecordId('m2-char-fact', [minFloor, maxFloor, cIdx, name, field, val.slice(0, 60),
+          ...(meta.item_id ? [meta.item_id, meta.rev, meta.op, meta.epoch] : Object.keys(meta).length ? [meta] : [])]),
         memo2Version: 2,
         entity: name,
         field,
-        to: val,
+        ...(rawField !== field ? { raw_field: rawField } : {}),
+        ...meta,
+        to: noDelta(val) ? null : val,
         ...(inferredRole ? { inferredRole } : {}),
         ...(time ? { temporal: { occurredAt: time } } : {}),
         ...(charCompact.floorSpans ? { floorSpans: charCompact.floorSpans } : {}),
@@ -749,6 +949,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
     if (cleanPersona) {
       personaChanges.push({
         id: stableRecordId('m2-char-persona', [minFloor, maxFloor, cIdx, name, cleanPersona.slice(0, 60)]),
+        ...proofMetadata(cu),
         memo2Version: 2,
         subject: name,
         ...(inferredRole ? { inferredRole } : {}),
@@ -769,6 +970,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
     } else if (innerLifeObj || verifiedDialogues.length) {
       performanceHints.push({
         id: stableRecordId('m2-char-hint', [minFloor, maxFloor, cIdx, name, (cleanInner || verifiedDialogues[0]?.text || '').slice(0, 60)]),
+        ...proofMetadata(cu),
         memo2Version: 2,
         subject: name,
         ...(inferredRole ? { inferredRole } : {}),
@@ -863,7 +1065,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
  * Extract concise knownBy actor list for any Memo 2.0 OR legacy 1.x record.
  */
 export function extractKnownBy(record) {
-  if (Array.isArray(record?.knownBy) && record.knownBy.length) {
+  if (Array.isArray(record?.knownBy) && (record.knownBy.length || (record.memo2Version === 2 && record.eventKey))) {
     return [...new Set(record.knownBy.map(s => String(s ?? '').trim()).filter(Boolean))];
   }
   const fromAwareness = (record?.awareness ?? [])
@@ -893,89 +1095,198 @@ export function extractInfoGap(record) {
   return gaps.slice(0, 2).join('；');
 }
 
-// Universal RPG/MVU numeric counter & inventory laundry-list fields in archives that bloat recall unless explicitly queried
-const LEGACY_NOISY_FACT_RE = /(?:当日销量|单日销量|当日收入|单日收入|收支明细|现金流水|零花钱|情绪值|好感度数值|经验值|\bxp\b|生命值|\bhp\b|\bmp\b|灵力值|法力值|内力值|体力值|精力值|饱食度|理智值|\bsan\b|进度条|当前点数|剩余点数|积分余额|金币余额|账户余额明细|余额明细|资金余额|持有金额|战利品清单|背包明细|背包|随身物品|持有物品|携带物品|道具清单|物品栏|储物空间|装备栏|资产清单|技能栏|属性面板|数值面板|骰点|检定值)/iu;
-
-const LEGACY_FIELD_SYNONYMS = [
-  [/^(?:当前)?(?:修炼|修行|修为|境界)?(?:境界|等级|修为|实力|段位|状态)(?:修为|状态)?$/u, '当前境界'],
-  [/^(?:身份|职业|社会身份|当前身份|所属势力|明面学籍身份)$/u, '身份与归属'],
-  [/^(?:技能|技艺|专长|能力与技能|语言|掌握语言|通晓语言|技能与技艺|技能与语言|语言与技能)$/u, '技能与语言'],
-  [/^(?:功法|核心功法|主修功法|修炼功法|武学)$/u, '核心功法'],
-  [/^(?:居所|住址|当前住处|常驻地点|所在地)$/u, '常驻地点'],
-  [/^(?:身体状况|伤势|健康状态)$/u, '身体状态'],
+const FACETS = [
+  ['K_LOC', '常驻地点', /^(?:kloc|loc|location|currentlocation|whereabouts|positionplace|居所|住所|住址|当前住处|当前地点|当前位置|常驻地点|常驻地|所在地|所在位置|位置|地点)$/u],
+  ['K_TIER', '当前境界', /^(?:ktier|tier|realm|rankpower|powerlevel|cultivationlevel|资质与修行|资质与修为|资质与境界|(?:当前)?(?:修炼|修行|修为|境界)?(?:境界|等级|修为|实力|段位)(?:修为|状态)?)$/u],
+  ['K_SKILL', '技能与语言', /^(?:kskill|skills?|ability|abilities|techniques|技能|技艺|专长|能力|能力与专长|特征与专长|能力与技能|语言|掌握语言|通晓语言|技能与技艺|技能与语言|语言与技能)$/u],
+  ['K_SKILL', '核心功法', /^(?:功法|核心功法|主修功法|修炼功法|武学)$/u],
+  ['K_STATE', '阶段状态', /^(?:kstate|state|condition|status|状态|阶段状态|当前状态|修炼状态|修行状态)$/u],
+  ['K_STATE', '身体状态', /^(?:身体状况|伤势|健康状态|身体状态)$/u],
+  ['K_ID', '身份与归属', /^(?:kid|identity|role|disguise|身份|身份与归属|职业|社会身份|当前身份|所属势力|明面学籍身份)$/u],
+  ['K_ITEMS', '重要持有物', /^(?:kitems|items|inventory|keepsakes?|possessions|重要持有物|物品|信物|纪念品|叙事信物|随身物品|持有物品|携带物品)$/u],
 ];
 
-const RPG_PAREN_GAUGE_RE = /[（(][^（）()]{0,120}(?:经验\s*\d+|生命\s*\d+\/\d+|灵力\s*\d+\/\d+|\bHP\s*\d+|\bMP\s*\d+|\bxp\s*\d+)[^（）()]*[）)]/giu;
+const CUSTODY_START = new Set(['GIFT', 'TRANSFER', 'TRANSFER_IN', 'CUSTODY', 'ENTRUST']);
+const CUSTODY_END = new Set(['CLEAR', 'REMOVE', 'LOSS', 'LOST', 'CONSUME', 'RETURN', 'TRANSFER_OUT', 'REVOKE']);
+const itemOp = c => String(c.op ?? c.action ?? 'SET').toUpperCase();
 
-export function canonicalLegacyFieldLabel(label) {
-  const clean = String(label ?? '').trim();
-  for (const [re, canon] of LEGACY_FIELD_SYNONYMS) {
-    if (re.test(clean)) return canon;
-  }
-  return clean;
+function factMetadata(row) {
+  const fields = {};
+  if (!row) return fields;
+  if (['stable', 'stationary', 'durable', 'milestone'].includes(row.kind)) fields.kind = row.kind;
+  if (CUSTODY_END.has(itemOp(row)) || itemOp(row) === 'SCENE_EXIT') fields.op = itemOp(row);
+  if (/^\d+$/.test(String(row.expires_at)) && Number.isSafeInteger(Number(row.expires_at))) fields.expires_at = Number(row.expires_at);
+  return fields;
 }
 
-const SKILL_SUBKEY_RE = /^(?:技能|技艺|专长|能力与技能|技能与技艺)$/u;
-const LANG_SUBKEY_RE = /^(?:语言|掌握语言|通晓语言)$/u;
+function itemMetadata(row) {
+  if (!validThreadId(row?.item_id)) return {};
+  const result = { item_id: row.item_id };
+  for (const k of ['holder', 'from', 'recipient', 'thread_ref', 'kind']) {
+    if (validThreadId(row[k])) result[k] = row[k];
+  }
+  for (const k of ['rev', 'epoch']) {
+    if (Number.isSafeInteger(Number(row[k])) && Number(row[k]) >= 0) result[k] = Number(row[k]);
+  }
+  const op = itemOp(row);
+  if (CUSTODY_START.has(op) || CUSTODY_END.has(op)) result.op = op;
+  if (row.tracked === true || row.tracked === 'true') result.tracked = true;
+  return result;
+}
 
-/**
- * Clean & fold legacy 1.x entityFactChanges so 249 chaotic fields compress cleanly
- * into stable core facts without dropping user-queried details.
- */
-export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6 } = {}) {
-  const byCanonical = new Map();
-  const qLower = String(query ?? '').toLocaleLowerCase();
-  for (const card of factCards ?? []) {
-    if (card.customModuleId) continue;
-    let rawLabel = String(card.fieldLabel ?? factKey(card) ?? '').trim();
-    if (!rawLabel) continue;
-    let rawVal = narrativeText(factValue(card)).replace(RPG_PAREN_GAUGE_RE, '').trim();
-    if (!rawVal || /^(?:null|undefined|unknown|未知|无|\||\|-|\|\+|>|>-|>\+)$/i.test(rawVal)) continue;
-    // Heal legacy timestamp-colon false splits (e.g. "...12:55..." split at "12" / "55...")
-    if ((rawLabel.length > 18 || /(?:^|[^\d])\d{1,2}$/u.test(rawLabel)) && /^\d{2}(?:\D|$)/u.test(rawVal)) {
-      rawVal = `${rawLabel}:${rawVal}`.trim();
-      rawLabel = '阶段状态';
-    }
-    // Skip RPG numeric counters unless explicitly asked
-    const queried = rawLabel.length >= 2 && qLower.includes(rawLabel.toLocaleLowerCase());
-    if (!queried && (LEGACY_NOISY_FACT_RE.test(rawLabel) || LEGACY_NOISY_FACT_RE.test(rawVal))) continue;
-    const canon = canonicalLegacyFieldLabel(rawLabel);
-    const subKind = canon === '技能与语言'
-      ? (SKILL_SUBKEY_RE.test(rawLabel) ? 'skill' : LANG_SUBKEY_RE.test(rawLabel) ? 'lang' : 'unified')
-      : '';
-    const floor = Math.max(-1, ...sourceFloors(card));
-    const prev = byCanonical.get(canon);
-    // If a legacy save stored separate `技能` and `语言` rows, merge both cleanly into `技能与语言` instead of letting one erase the other!
-    if (prev && canon === '技能与语言' && ((prev.subKind === 'skill' && subKind === 'lang') || (prev.subKind === 'lang' && subKind === 'skill'))) {
-      const mergedVal = prev.value.includes(rawVal)
-        ? prev.value
-        : rawVal.includes(prev.value)
-          ? rawVal
-          : `${prev.value}；${rawVal}`;
-      byCanonical.set(canon, {
-        label: canon,
-        subKind: 'merged',
-        value: mergedVal.length > 220 ? `${mergedVal.slice(0, 220).trimEnd()}…` : mergedVal,
-        floor: Math.max(prev.floor, floor),
-        queried: prev.queried || queried,
-        importance: Math.max(prev.importance, card.importanceLevel ?? 3),
-      });
+export function resolveItemCustody(item, changes, person, asOf) {
+  const id = item.item_id ?? item.id;
+  if (!id || !person || !Number.isFinite(asOf)) return null;
+  const scope = scopeOf(item);
+  const rows = changes.filter(c => c && c.item_id === id && scopeOf(c) === scope
+    && (c.epoch ?? 1) === (item.epoch ?? 1) && c.source_ref && Number.isSafeInteger(c.tick)
+    && c.tick >= 0 && c.tick <= asOf).sort((a, b) => a.tick - b.tick || (a.rev ?? 0) - (b.rev ?? 0));
+  let holder = item.owner, active = item.tracked === true, prior;
+  for (const c of rows) {
+    if (prior && prior.tick === c.tick && (prior.rev ?? 0) === (c.rev ?? 0)) {
+      if (prior.source_ref !== c.source_ref || prior.from !== c.from || prior.to !== c.to || itemOp(prior) !== itemOp(c)) return null;
       continue;
     }
-    if (!prev || floor >= prev.floor) {
-      byCanonical.set(canon, {
-        label: canon,
-        subKind,
-        value: rawVal.length > 180 ? `${rawVal.slice(0, 180).trimEnd()}…` : rawVal,
-        floor,
-        queried,
-        importance: card.importanceLevel ?? 3,
-      });
+    if (c.from !== holder || !holder) return null;
+    const op = itemOp(c);
+    if (CUSTODY_START.has(op)) {
+      if (!c.to) return null;
+      holder = c.to;
+      active = true;
+    } else if (CUSTODY_END.has(op)) {
+      holder = c.to ?? null;
+      active = false;
+    } else return null;
+    prior = c;
+  }
+  return active && holder === person ? id : null;
+}
+
+function facetSpec(label) {
+  const key = String(label ?? '').normalize('NFKC').toLowerCase().replace(/[\s._-]/gu, '');
+  return FACETS.find(([, , re]) => re.test(key));
+}
+
+export function canonicalLegacyFieldLabel(label) {
+  return facetSpec(label)?.[1] ?? String(label ?? '').trim();
+}
+
+export function facetKey(label) {
+  return facetSpec(label)?.[0] ?? 'OTHER';
+}
+
+function ttl(key, kind) {
+  if (kind === 'stable' || kind === 'stationary') return Infinity;
+  switch (key) {
+    case 'K_LOC': return 40;
+    case 'K_STATE': return 60;
+    case 'K_ID': return kind === 'stable' ? Infinity : 80;
+    case 'K_TIER': return 400;
+    case 'K_SKILL': return kind === 'learned' ? 800 : 30;
+    case 'K_ITEMS': return kind === 'keepsake' ? Infinity : 200;
+    default: return Infinity;
+  }
+}
+
+export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, asOf, liveFacts = [], excludeLive = false,
+  includeHistorical = false, itemChanges = [], retainedIds } = {}) {
+  const qLower = String(query ?? '').toLowerCase();
+  const rows = [factCards, liveFacts].flatMap((list, source) => (list ?? [])
+    .filter(card => card && !card.customModuleId && !['retracted', 'superseded'].includes(card.lifecycleState))
+    .map(card => ({ card, floor: lastObserved(card), live: Boolean(source) })));
+  const now = Number.isFinite(asOf) ? asOf : rows.reduce((t, r) => Math.max(t, r.floor), 0);
+  const winners = new Map();
+  const milestones = new Map();
+  const ordered = rows.filter(r => Number.isSafeInteger(r.floor) && r.floor >= 0 && r.floor <= now).sort((a, b) =>
+    Number(Boolean(a.live && a.card.active_lock)) - Number(Boolean(b.live && b.card.active_lock))
+    || a.floor - b.floor || Number(a.live) - Number(b.live) || (a.card.rev ?? 0) - (b.card.rev ?? 0));
+  for (const { card, floor, live } of ordered) {
+    let rawLabel = String(card.raw_field ?? card.fieldLabel ?? factKey(card) ?? '').trim();
+    if (!rawLabel) continue;
+    const op = itemOp(card);
+    const transfer = Boolean(card.item_id && CUSTODY_START.has(op));
+    const entity = card.entity ?? card.subject ?? card.entityId;
+    const holder = card.recipient ?? card.holder ?? card.custodian ?? (transfer ? card.to : entity);
+    const changes = card.custody_changes ?? itemChanges;
+    const custody = card.item_id && Array.isArray(changes) && changes.some(c => c?.item_id === card.item_id)
+      ? resolveItemCustody({ ...card, owner: card.owner ?? holder }, changes, entity, now) : undefined;
+    const remove = CUSTODY_END.has(op) || op === 'SCENE_EXIT' || card.revoked === true || card.scene_exit === true
+      || custody === null || (transfer && (!holder || !card.from || (!card.source_ref && !card.id)
+        || (entity && holder !== entity)));
+    const rawValue = narrativeText(transfer ? card.item_name ?? card.value ?? card.name ?? card.item_id : factValue(card));
+    let value = rawValue.trim();
+    if (!remove && (noDelta(value) || op === 'NOOP' || op === 'UNCHANGED')) continue;
+    if ((rawLabel.length > 18 || /(?:^|[^\d])\d{1,2}$/u.test(rawLabel)) && /^\d{2}(?:\D|$)/u.test(value)) {
+      value = rawLabel + ':' + value;
+      rawLabel = '阶段状态';
+    }
+    const label = canonicalLegacyFieldLabel(rawLabel);
+    const key = facetKey(rawLabel);
+    const queried = [rawLabel, label].some(k => k.length >= 2 && qLower.includes(k.toLowerCase()));
+    const source_ref = card.id ?? card.source_ref;
+    const referenced = Boolean(source_ref && retainedIds?.has(source_ref));
+    const proof = proofMetadata(card);
+    const milestone = Boolean(source_ref && !live && (referenced || card.milestone === true || card.durable === true
+      || card.kind === 'milestone' || card.kind === 'durable' || card.starred === true || card.pinned === true
+      || proof.salience >= 4 || proof.proof_refs?.length || card.importance >= 9));
+    const subKind = key === 'K_SKILL'
+      ? (/^(?:语言|掌握语言|通晓语言)$/u.test(rawLabel) ? 'lang' : 'skill') : '';
+    const item = card.item_id ?? card.skill_id ?? card.subkey ?? subKind;
+    const bucket = JSON.stringify([scopeOf(card), card.epoch ?? 1, foldName(entity || ''), label]);
+    const slot = JSON.stringify([bucket, item]);
+    if ((remove && !item) || op === 'REPLACE_COMPLETE') {
+      for (const [s, prev] of winners) if (prev.bucket === bucket) {
+        winners.delete(s);
+        milestones.delete(s);
+      }
+    }
+    const prev = winners.get(slot);
+    const carried = prev && !prev.remove && !prev.conflict && prev.expires > floor && prev.tracked && prev.holder === holder;
+    const tracked = Boolean(source_ref && card.item_id && (card.tracked === true || card.thread_ref || custody || transfer
+      || (carried && card.tracked !== false)));
+    const keepsake = key === 'K_ITEMS' && (card.kind === 'keepsake' || tracked);
+    const kind = keepsake ? 'keepsake' : card.stationary === true || card.stable === true ? 'stable' : card.kind || '';
+    const hardExpiry = card.expires_at ?? (carried && tracked ? prev.hardExpiry : Infinity);
+    const expires = Math.min(floor + ttl(key, kind), hardExpiry);
+    const conflict = prev && prev.floor === floor && prev.live === live && prev.rev === card.rev
+      && (prev.conflict || ((card.rev != null || tracked) && (prev.value !== value || prev.remove !== remove
+        || (tracked && (prev.source_ref !== source_ref || prev.holder !== holder)))));
+    const candidate = {
+      bucket, label, subKind, key, value, floor, live, queried, keepsake, rev: card.rev, remove, expires,
+      hardExpiry, referenced, milestone, ...proof, ...(milestone ? { value_exact: rawValue } : {}),
+      source_ref, item_id: card.item_id, kind, entity, holder: custody ? entity : holder, tracked, custody, thread_ref: card.thread_ref,
+      importance: card.importanceLevel ?? 3, active: live && card.active_lock && now < hardExpiry, conflict,
+      historical: now >= expires && !(live && card.active_lock && now < hardExpiry),
+    };
+    winners.set(slot, candidate);
+    if (remove || conflict || hardExpiry <= now) milestones.delete(slot);
+    else if (milestone) {
+      if (!milestones.has(slot)) milestones.set(slot, new Map());
+      milestones.get(slot).set(source_ref, candidate);
     }
   }
-  return [...byCanonical.values()]
-    .sort((a, b) => Number(b.queried) - Number(a.queried) || b.importance - a.importance || b.floor - a.floor)
-    .slice(0, limit);
+  const result = [...winners.values()];
+  for (const [slot, history] of milestones) {
+    const latest = winners.get(slot);
+    for (const prior of history.values()) {
+      if (prior.source_ref === latest.source_ref || (!prior.referenced && latest.value === prior.value)) continue;
+      result.push({ ...prior, historical: true, active: false });
+    }
+  }
+  const ranked = result
+    .filter(f => !f.conflict && !f.remove && now < f.hardExpiry && (!f.historical || f.milestone || includeHistorical || f.queried))
+    .filter(f => !excludeLive || !f.live)
+    .sort((a, b) => Number(b.referenced) - Number(a.referenced) || Number(b.queried) - Number(a.queried)
+      || Number(b.live) - Number(a.live) || Number(b.keepsake) - Number(a.keepsake)
+      || Number(b.milestone) - Number(a.milestone) || (b.salience ?? 0) - (a.salience ?? 0)
+      || b.importance - a.importance || b.floor - a.floor);
+  const current = ranked.findIndex(f=>!f.historical);
+  if (current >= limit && limit>0) ranked.splice(limit-1,0,...ranked.splice(current,1));
+  return ranked.slice(0,limit)
+    .map(({ bucket, conflict, remove, hardExpiry, ...f }) => ({
+      ...f,
+      value: f.value_exact ?? (f.key === 'K_ITEMS' ? clipItemList(f.value, 220, f.item_id ? [f] : []) : clipNarrative(f.value, 180)),
+    }));
 }
 
 /**
@@ -984,20 +1295,21 @@ export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6 } =
  * immutable per-batch records intact for lossless batch rollback/deletion.
  * 100% backward-compatible with legacy Memo 1.x / 2.0 event archives.
  */
-export function consolidateEvolvingEvents(cards = [], { includeFocus = true } = {}) {
+export function consolidateEvolvingEvents(cards = [], { includeFocus = true, lazySummary = false } = {}) {
   const rawEvents = (Array.isArray(cards) ? cards : []).filter(c =>
     c &&
     c.category === 'events' &&
+    c.summaryTier !== 'macro' &&
     !['retracted', 'superseded'].includes(c.lifecycleState) &&
     (includeFocus || !c.isFocusArchive)
-  );
+  ).flatMap(c => c.beats?.length ? c.beats : [c]);
   if (!rawEvents.length) return [];
 
   const floorMemo = new WeakMap();
   const floorsOf = c => {
     let fl = floorMemo.get(c);
     if (!fl) {
-      fl = sourceFloors(c).filter(Number.isInteger);
+      fl = sourceFloors(c);
       if (!fl.length && Array.isArray(c.floorRange) && c.floorRange.length >= 2) {
         const lo = Number(c.floorRange[0]), hi = Number(c.floorRange[1]);
         if (Number.isInteger(lo) && Number.isInteger(hi) && hi >= lo) {
@@ -1026,97 +1338,90 @@ export function consolidateEvolvingEvents(cards = [], { includeFocus = true } = 
     ((a.updatedAt ?? a.createdAt ?? 0) - (b.updatedAt ?? b.createdAt ?? 0))
   );
 
-  const byIdToBucket = new Map();
-  const byKeyToBucket = new Map();
-  const byTitleToBucket = new Map();
-  const buckets = [];
-
+  const byId = new Map(), byKey = new Map(), byTitle = new Map();
+  const parent = new Map();
+  function root(card) {
+    const next = parent.get(card);
+    if (!next) return card;
+    const top = root(next);
+    parent.set(card, top);
+    return top;
+  }
+  const key = (r, id) => JSON.stringify([scopeOf(r), id]);
+  const uniqueRows = [];
   for (const card of ordered) {
-    let bucket = null;
-    if (card.updatesEventId && byIdToBucket.has(card.updatesEventId)) {
-      bucket = byIdToBucket.get(card.updatesEventId);
-    } else if (card.eventKey && byKeyToBucket.has(card.eventKey)) {
-      bucket = byKeyToBucket.get(card.eventKey);
-    } else if (card.targetEventTitle) {
-      const tf = foldName(card.targetEventTitle);
-      if (tf && byTitleToBucket.has(tf)) bucket = byTitleToBucket.get(tf);
+    if (card.id && byId.has(key(card, card.id))) continue;
+    if (card.id) byId.set(key(card, card.id), card);
+    uniqueRows.push(card);
+  }
+  for (const card of uniqueRows) {
+    const target = card.updatesEventId && byId.get(key(card, card.updatesEventId));
+    const eventKey = card.eventKey && key(card, card.eventKey);
+    const prior = target || (eventKey && byKey.get(eventKey)) ||
+      (card.targetEventTitle && byTitle.get(key(card, foldName(card.targetEventTitle))));
+    if (prior && root(prior) !== root(card)) parent.set(root(card), root(prior));
+    if (eventKey && !byKey.has(eventKey)) byKey.set(eventKey, card);
+    const title = foldName(recordTitle(card));
+    if (title.length >= 3) {
+      const tk = key(card, title);
+      const other = byTitle.get(tk);
+      byTitle.set(tk, other === null || (other && root(other) !== root(card)) ? null : card);
     }
-
-    if (!bucket) {
-      bucket = { members: [] };
-      buckets.push(bucket);
-    }
-    bucket.members.push(card);
-    if (card.id) byIdToBucket.set(card.id, bucket);
-    if (card.eventKey) byKeyToBucket.set(card.eventKey, bucket);
-    const titleKey = foldName(recordTitle(card));
-    if (titleKey && titleKey.length >= 3) byTitleToBucket.set(titleKey, bucket);
+  }
+  const groups = new Map();
+  for (const card of uniqueRows) {
+    const group = root(card);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(card);
   }
 
-  return buckets.map(bucket => {
-    if (bucket.members.length === 1) {
-      const only = bucket.members[0];
-      const fl = floorsOf(only);
-      return {
-        ...only,
-        sourceFloors: fl,
-        floorSpanText: formatFloorSpans(fl),
-        knownBy: extractKnownBy(only),
-        infoGap: extractInfoGap(only),
-        eventStatus: only.eventStatus || (only.state === 'completed' ? '已完结' : only.state === 'canceled' ? '已取消' : '进行中'),
-        evolutionSteps: Array.isArray(only.evolutionSteps) ? only.evolutionSteps : [],
-        isFocusEvent: Boolean(only.isFocusArchive || only.priorityTier === 'focus'),
-        revisionCount: 1,
-        memberIds: [only.id],
-      };
-    }
-
-    const sorted = [...bucket.members].sort((a, b) =>
+  return [...groups.values()].map(members => {
+    let chosenBody = '';
+    const sorted = members.sort((a, b) =>
       (maxFloorOf(a) - maxFloorOf(b)) ||
       (Number(Boolean(a.isFocusArchive)) - Number(Boolean(b.isFocusArchive))) ||
       ((a.updatedAt ?? a.createdAt ?? 0) - (b.updatedAt ?? b.createdAt ?? 0))
-    );
+    ).map(m => {
+      const text = String(m.rawDescription || m.description || m.text || m.recallSummary || '').trim();
+      const cumulative = Boolean(chosenBody && text.startsWith(chosenBody));
+      const description = cumulative ? text.slice(chosenBody.length).trimStart() : text;
+      chosenBody = cumulative ? text : [chosenBody, text].filter(Boolean).join('\n');
+      return {
+        ...m, sourceFloors: floorsOf(m), beat_id: m.beat_id ?? m.id, description,
+        ...(cumulative ? { rawDescription: text } : {}),
+        focusDialogues: sanitizeKeyDialogues(m.focusDialogues),
+        keyDialogues: sanitizeKeyDialogues(m.keyDialogues),
+        ...(priorityValue(m.salience) ? { salience: priorityValue(m.salience) } : {}),
+      };
+    });
     const latest = sorted.at(-1);
-    const focusMember = [...sorted].reverse().find(m => m.isFocusArchive || m.priorityTier === 'focus');
-    const allFloors = [...new Set(sorted.flatMap(floorsOf))].sort((a, b) => a - b);
+    const focusMember = sorted.findLast(m => m.isFocusArchive || m.priorityTier === 'focus');
+    const allFloors = sorted.length === 1 ? latest.sourceFloors.slice() : [...new Set(sorted.flatMap(m => m.sourceFloors))].sort((a, b) => a - b);
     const participants = [...new Set(sorted.flatMap(m => m.participants ?? []).filter(Boolean))];
     const searchCues = [...new Set(sorted.flatMap(m => [...(m.searchCues ?? []), ...(m.tags ?? [])]).filter(Boolean))];
     const focusDialogues = [...new Set(sorted.flatMap(m => m.focusDialogues ?? []).filter(Boolean))];
     const knownByLatest = extractKnownBy(latest);
-    const knownBy = knownByLatest.length
+    const knownBy = knownByLatest.length || (latest.memo2Version === 2 && latest.eventKey && Array.isArray(latest.knownBy))
       ? knownByLatest
       : [...new Set(sorted.flatMap(extractKnownBy))];
-    const infoGap = extractInfoGap(latest) || sorted.map(extractInfoGap).filter(Boolean).at(-1) || '';
+    const infoGap = extractInfoGap(latest);
 
-    // Merge evolution steps: if latest provides a full multi-step evolution, keep it;
-    // otherwise synthesize chronological milestones from each member.
-    let evolutionSteps = [];
-    if (Array.isArray(latest.evolutionSteps) && latest.evolutionSteps.length >= 2) {
-      evolutionSteps = latest.evolutionSteps;
-    } else {
-      const seenStep = new Set();
-      for (const m of sorted) {
-        const steps = Array.isArray(m.evolutionSteps) && m.evolutionSteps.length
-          ? m.evolutionSteps
-          : [String(m.recallSummary || m.description || '').trim().slice(0, 140)];
-        for (const st of steps) {
-          const clean = String(st ?? '').trim();
-          if (!clean || seenStep.has(clean)) continue;
-          seenStep.add(clean);
-          evolutionSteps.push(clean);
-        }
-      }
-    }
+    const evolutionSteps = unique(sorted.flatMap(m => m.evolutionSteps?.length
+      ? m.evolutionSteps : [m.description]));
 
-    const chosenBody = String(latest.description || focusMember?.description || latest.recallSummary || '').trim();
     const chosenTitle = String(latest.title || focusMember?.title || recordTitle(latest)).trim();
-    return {
+    const summary = () => clipNarrative(chosenBody, 180, { beats: sorted, provenance: latest.provenance });
+    const result = {
       ...latest,
       id: latest.id,
       eventKey: latest.eventKey || sorted[0].eventKey || sorted[0].id,
       title: chosenTitle,
       description: chosenBody,
-      recallSummary: chosenBody.length > 180 ? `${chosenBody.slice(0, 180).trimEnd()}…` : chosenBody,
+      beats: sorted,
+      thread_ids: unique(sorted.flatMap(m => threadIds(m.thread_ids))),
+      salience: Math.max(0, ...sorted.map(m => priorityValue(m.salience) || 0)) || undefined,
+      keyDialogues: sanitizeKeyDialogues(sorted.flatMap(m => m.keyDialogues)),
+      recallSummary: lazySummary ? undefined : summary(),
       participants,
       searchCues,
       tags: searchCues,
@@ -1130,14 +1435,23 @@ export function consolidateEvolvingEvents(cards = [], { includeFocus = true } = 
       priorityTier: focusMember ? 'focus' : latest.priorityTier,
       pinned: sorted.some(m => Boolean(m.pinned)),
       starred: sorted.some(m => Boolean(m.starred)),
-      importance: Math.max(...sorted.map(m => Number(m.importance) || 7)),
-      importanceLevel: Math.max(...sorted.map(m => Number(m.importanceLevel) || 3)),
+      importance: sorted.length === 1 ? latest.importance : Math.max(...sorted.map(m => Number(m.importance) || 7)),
+      importanceLevel: sorted.length === 1 ? latest.importanceLevel : Math.max(...sorted.map(m => Number(m.importanceLevel) || 3)),
       sourceFloors: allFloors,
       floorRange: allFloors.length ? [allFloors[0], allFloors.at(-1)] : latest.floorRange,
       floorSpanText: formatFloorSpans(allFloors),
       revisionCount: sorted.length,
       memberIds: sorted.map(m => m.id),
     };
+    if (lazySummary) {
+      let cached;
+      Object.defineProperty(result, 'recallSummary', {
+        enumerable: true, configurable: true,
+        get() { return cached ??= summary(); },
+        set(value) { cached = value; },
+      });
+    }
+    return result;
   });
 }
 
@@ -1155,7 +1469,7 @@ export function synthesizeLegacyMacroWindows(cards, { startFloor, endFloor, wind
     }
     return fl;
   };
-  const eligible = (cards ?? []).filter(c => {
+  const eligible = (cards ?? []).flatMap(c => c.beats?.length ? c.beats : [c]).filter(c => {
     if (c.category !== 'events' || c.isFocusArchive) return false;
     const floors = floorsOf(c);
     if (!floors.length) return false;
@@ -1183,7 +1497,10 @@ export function synthesizeLegacyMacroWindows(cards, { startFloor, endFloor, wind
       const picked = sorted.length <= 5
         ? sorted
         : [...sorted]
-          .sort((a, b) => (b.importanceLevel ?? 3) - (a.importanceLevel ?? 3) || (b.description?.length ?? 0) - (a.description?.length ?? 0))
+          .sort((a, b) => Number(Boolean(b.provenance?.linked)) - Number(Boolean(a.provenance?.linked))
+            || (b.salience ?? 3) - (a.salience ?? 3)
+            || (b.importanceLevel ?? 3) - (a.importanceLevel ?? 3)
+            || (b.importance ?? 7) - (a.importance ?? 7))
           .slice(0, 5)
           .sort((a, b) => Math.min(...floorsOf(a)) - Math.min(...floorsOf(b)));
       const participants = [...new Set(picked.flatMap(e => e.participants ?? []))].slice(0, 10);
@@ -1192,8 +1509,7 @@ export function synthesizeLegacyMacroWindows(cards, { startFloor, endFloor, wind
       const timeRange = times.length >= 2 ? `${times[0]} 至 ${times.at(-1)}` : (times[0] || '');
       const summary = picked.map(e => {
         const title = recordTitle(e);
-        const body = String(e.recallSummary || e.description || '').trim();
-        const clipped = body.length > 170 ? `${body.slice(0, 170).trimEnd()}…` : body;
+        const clipped = clipNarrative(e.description || e.recallSummary || '', 100);
         return title && !clipped.startsWith(title) ? `【${title}】${clipped}` : clipped;
       }).join('\n');
       const allFloors = picked.flatMap(floorsOf);

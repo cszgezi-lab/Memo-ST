@@ -22,7 +22,7 @@ export function storyTimeRange(value) {
   // Explicit end points only. Do not infer a next day for a reversed clock.
   const interval=/^(\d{4}-\d{1,2}-\d{1,2})\s+(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:[-–—~～至到])\s*((?:\d{4}-\d{1,2}-\d{1,2}\s+)?\d{1,2}:\d{2}(?::\d{2})?)$/.exec(text);
   if(interval)return joinTimeRange(storyTimeRange(`${interval[1]} ${interval[2]}`),storyTimeRange(/^\d{4}-/.test(interval[3])?interval[3]:`${interval[1]} ${interval[3]}`));
-  const m=/^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?)?)?)?(?:\s*([\u3400-\u9fff]{1,12}))?$/.exec(text);
+  const m=/^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?)?)?)?(?:\s*([\u3400-鿿]{1,12}))?$/.exec(text);
   if(!m)return null;
   const year=Number(m[1]),month=Number(m[2]??1),day=Number(m[3]??1),hour=Number(m[4]??0),minute=Number(m[5]??0),second=Number(m[6]??0),millisecond=Number((m[7]??'').padEnd(3,'0'));
   const startDate=new Date(0);startDate.setUTCFullYear(year,month-1,day);startDate.setUTCHours(hour,minute,second,millisecond);

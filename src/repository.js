@@ -58,11 +58,14 @@ const CATEGORIES = [
 // knowledge with a different proposition/source are never rewritten.
 function projectManualNoteKnowledge(records, controls) {
   const events = new Map(records.events.map(r => [r.id, r]));
-  records.awarenessChanges = records.awarenessChanges.map(row => {
-    const event = events.get(row.eventRef), patch = controls.edits?.[event?.id];
+  records.awarenessChanges = records.awarenessChanges.map(row => manualNoteKnowledge(row, events.get(row.eventRef), controls));
+}
+
+export function manualNoteKnowledge(row, event, controls) {
+    const patch = controls.edits?.[event?.id];
     if (!event || !patch || Object.hasOwn(controls.edits ?? {}, row.id)
       || !String(event.id).startsWith('note_') || !String(row.id).startsWith('aware_')
-      || event.subject !== '用户补充设定' || event.epistemicStatus !== 'user_asserted'
+      || (event.user_authored !== true && event.subject !== '用户补充设定') || event.epistemicStatus !== 'user_asserted'
       || row.via !== 'user_confirmed' || row.status !== 'known'
       || row.knowledge !== event.description || typeof patch.description !== 'string'
       || !patch.description.trim() || event.sourceRefs?.length !== 1
@@ -70,7 +73,6 @@ function projectManualNoteKnowledge(records, controls) {
       || stableStringify(row.sourceRefs) !== stableStringify(event.sourceRefs)) return row;
     return { ...row, knowledge: patch.description, description: patch.description,
       content: patch.description, fact: patch.description, entities: [], tags: [], recallSummary: null };
-  });
 }
 
 // HostStore has no CAS in the public contract.  Repositories sharing one

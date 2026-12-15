@@ -1,4 +1,3 @@
-import {summaryPresetFromRules} from './summary-presets.js';
 import {productApiProfile} from './product-model-list.js';
 import {normalizeProviderProfile} from './provider.js';
 import {resolveArchiveSession,exportMemoryArchive,previewMemoryArchive,importMemoryArchive} from './memory-archive.js';
@@ -210,7 +209,6 @@ export function createProductShellController({
   let manualOperation = null;
   // Private proof registry: no source bodies/IDs are copied into public UI state.
   let summarySourceGuard = null;
-  let parallelSourceGuard = null;
 
   const state = {
     schemaVersion: 1,
@@ -350,7 +348,7 @@ export function createProductShellController({
       now,
       verifySourceRevision: async ({ bundle }) => {
         if (manualOperation && bundle.operationId === manualOperation.id && tokenValid(manualOperation.token, session)) return manualOperation.sourceRevision;
-        if(parallelSourceGuard?.operationId===bundle.operationId)return parallelSourceGuard.verify(bundle);
+
         const guard=summarySourceGuard,started=now();
         const valid=()=>guard&&summarySourceGuard===guard&&activeTask===guard.operationId&&tokenValid(guard.token,session)&&!abortController?.signal.aborted;
         const fail=(reason,error)=>{
@@ -390,6 +388,7 @@ export function createProductShellController({
     clearSourceEvidence();
     if (destroyed) return { status: PRODUCT_SHELL_STATUS.FAILED, errorCode: 'HOST_CONTRACT_INVALID' };
     if (bindingPromise) return bindingPromise;
+    if(options.externalSourceWatcher&&subscriptions.length)await removeSubscriptions();
     const pending = (async () => {
       const matchesExpected=ref=>options.expectedRef===undefined||stableStringify(ref)===stableStringify(options.expectedRef);
       if (state.session) {
@@ -440,7 +439,7 @@ export function createProductShellController({
         }
         const finalRef=await adapterInstance.currentRef();
         if(!matchesExpected(finalRef)||stableStringify(finalRef)!==session.refKey)throw Object.assign(new Error('读取期间聊天已切换'),{code:'CHAT_CHANGED'});
-        subscribeInvalidation(session);
+        if(!options.externalSourceWatcher)subscribeInvalidation(session);
         mark(PRODUCT_SHELL_STATUS.READY);
         state.draft.status = state.range ? 'ready' : 'empty';
         return { status: 'ready', identityReady: true, persistence: store ? 'available' : 'unavailable' };
@@ -539,102 +538,7 @@ export function createProductShellController({
     return makeModel();
   }
 
-  function prepareParallelSummary({focus='',check=()=>{},previewOnly=false}={}){
-    if(!state.session||!repository||activeTask&&!previewOnly)throw new Error('请先打开聊天并等待当前任务结束');
-    const settings=state.settings,session=state.session,repo=repository,token=currentToken();
-    if(settings.summaryStaged||settings.summaryReviewEnabled)throw new Error('并行补总结每批只发一次请求。当前启用了分工或原文复核，请用顺序总结或先调整总结设置。');
-    const summaryModel=configuredSummaryModel({isolated:previewOnly});
-    if(!summaryModel)throw Object.assign(new Error('请先配置总结 API'),{code:'MODEL_UNAVAILABLE'});
-    const validate=summaryBundleValidator();
-    const rules=freezeSummaryRules([settings.recordingRules,settings.skillEvidenceEnabled===true?SKILL_RECORDING_RULE:'',runtimeRules({currentOnly:true})].filter(Boolean).join('\n'),
-      settings.summaryPresets,settings.narrativeExtraction,{currentOnly:true});
-    const focusSpec={mode:'inherit',confirmed:true,focus:text(focus)||null};
-    const {inputBudgetUnits,outputBudgetUnits}=settings;
-    const recipe=sha256([rules,focusSpec,inputBudgetUnits,outputBudgetUnits]);
-    const signature=sha256([recipe,settings.providerEndpoint,settings.providerModel,settings.providerEndpointMode,settings.providerAuthMode,
-      settings.summaryRequestMode,settings.summaryStreaming,settings.summaryDeadlineMs,state.sessionApiKey,session.scope]);
-    const guard=()=>{check();if(!tokenValid(token,session))throw Object.assign(new Error('聊天或来源已变化'),{code:'CHAT_CHANGED'});};
-    async function read(range,operationId){
-      guard();
-      if(stableStringify(await adapterInstance.currentRef())!==session.refKey)throw Object.assign(new Error('聊天已切换'),{code:'CHAT_CHANGED'});
-      const result=await readProductHostRange(session,{startIndex:range.startIndex,endIndex:range.endIndex,maxMessages,check:guard});
-      guard();
-      if(stableStringify(await adapterInstance.currentRef())!==session.refKey)throw Object.assign(new Error('聊天已切换'),{code:'CHAT_CHANGED'});
-      guard();
-      return createSummaryBatch({scope:session.scope,operationId,expectedRevision:0,messages:cleanMessages(result.messages),
-        requestedRange:result.requestedRange,focusSpec,configVersion:String(PRODUCT_SETTINGS_VERSION),rulesVersion:'product-shell-1',
-        inputBudget:inputBudgetUnits,outputBudget:outputBudgetUnits,outputReserveUnits:0,recordingRules:rules,trigger:'manual'});
-    }
-    function engine(){
-      const useMemo2 = settings.memo2Enabled === true && !settings.summaryStaged && !settings.summaryReviewEnabled;
-      return new SummaryEngine({repository:repo,model:summaryModel,summaryArmor:summaryPresetFromRules(rules)?.armor,
-        memo2Enabled:useMemo2,autoStripRpgBlocks:settings.autoStripRpgBlocks!==false,proseCleanEnabled:settings.proseCleanEnabled!==false,excludedTags:settings.excludedTags,customModules:customModulesProvider(),starredFloors:starredFloorsProvider(),dictionary:dictionaryProvider(),castingOverrides:castingOverridesProvider(),
-        isolateIds:true,packRequests:true,maxInputUnits:inputBudgetUnits,requireFloorSummaries:!useMemo2,outputReserveUnits:0,now});
-    }
-    const readFrozen=async row=>{
-      const batch=await read(row,row.operationId);
-      if(batch.sourceRevision!==row.parallelSourceRevision)throw Object.assign(new Error('本批正文已变化，请重新预览'),{code:'SOURCE_INVALIDATED'});
-      return batch;
-    };
-    const preview={
-      signature,recipe,
-      async inspect(range){
-        const batch=await read(range,range.operationId);
-        await engine().checkSingleRequest(batch);
-        return batch.sourceRevision;
-      },
-    };
-    if(previewOnly)return preview;
-    return {
-      ...preview,
-      async generate(row,{signal,parallelGroup,parallelLimit,onDiagnostic}){
-        const batch=await readFrozen(row);
-        const cached=await repo.readPrivateTask(session.scope,row.operationId);
-        guard();
-        const prior=cached?.parallelDraft;
-        if(prior?.recipe===recipe&&prior.bundle?.sourceRevision===batch.sourceRevision&&prior.bundle.operationId===row.operationId&&
-          prior.hash===sha256(prior.bundle))return {bundle:prior.bundle,requests:0};
-        const result=await engine().process(batch,{signal,parallel:{parallelGroup,parallelLimit},verifyParallelSource:()=>readFrozen(row),onDiagnostic});
-        guard();
-        if(result.status!=='prepared'||result.partialSummary)throw Object.assign(new Error('本批摘要尚未完整，可单独重试'),{code:'COVERAGE_INCOMPLETE'});
-        validate(result.bundle);
-        return result;
-      },
-      async save(row,{bundle,requests}){
-        guard();
-        if(requests){
-          const patch={parallelDraft:{recipe,bundle,hash:sha256(bundle)}};
-          repo.retainPrivateResponse(session.scope,row.operationId,patch);
-          await repo.savePrivateTask(session.scope,row.operationId,patch).catch(()=>{});
-        }
-        guard();
-        const previous=row.parallelRegeneration;
-        const snapshot=await repo.readScope(session.scope,{includeHistory:false,excludeOperations:previous?[previous]:[],check:guard});
-        const operations=snapshot.manifest?.controls?.operations;
-        if(operations?.[row.operationId]==='active')return;
-        if(previous&&operations?.[previous]!=='active')
-          throw Object.assign(new Error('本批旧结果已变化，请重新选择'),{code:'REVISION_CONFLICT'});
-        if(snapshot.records.summaryView.some(r=>r.floorIndex>=row.startIndex&&r.floorIndex<=row.endIndex))
-          throw Object.assign(new Error('这些楼层已有新保存的总结，请重新预览缺口'),{code:'REVISION_CONFLICT'});
-        const expectedRevision=snapshot.committedRevision;
-        const rebased={...bundle,expectedRevision};
-        validate(rebased);
-        const proof={operationId:row.operationId,async verify(candidate){
-          guard();
-          if(candidate.expectedRevision!==expectedRevision||candidate.sourceRevision!==row.parallelSourceRevision||
-            stableStringify(candidate.scope)!==stableStringify(session.scope))return null;
-          const batch=await readFrozen(row);guard();return batch.sourceRevision;
-        }};
-        parallelSourceGuard=proof;
-        try{
-          await repo.commitBundle(rebased,{scope:session.scope,expectedRevision,check:guard,
-            controlsPatch:{operations:{...(previous?{[previous]:'deleted'}:{}),[row.operationId]:'active'}}});
-        }finally{if(parallelSourceGuard===proof)parallelSourceGuard=null;}
-      },
-    };
-  }
-
-  async function startSummary({ focus = state.focus, confirmedFocus = state.focusConfirmed, trigger = 'manual', requireFloorSummaries = false, operationId = makeId('product-summary'), resume = false, excludeOperations = [], onDiagnostic = () => {}, allowInvalidToolRetry = false } = {}) {
+  async function startSummary({ focus = state.focus, confirmedFocus = state.focusConfirmed, trigger = 'manual', requireFloorSummaries = false, operationId = makeId('product-summary'), resume = false, excludeOperations = [], onDiagnostic = () => {} } = {}) {
     if (state.status === PRODUCT_SHELL_STATUS.INVALIDATED) return { status: state.status, errorCode: state.errorCode };
     if (!state.session || !repository) return { status: PRODUCT_SHELL_STATUS.UNAVAILABLE, errorCode: state.capabilities.persistence === 'unavailable' ? 'PERSISTENCE_UNAVAILABLE' : 'CHAT_IDENTITY_NOT_READY' };
     if (activeTask) return { status: PRODUCT_SHELL_STATUS.FAILED, errorCode: 'HOST_CONTRACT_INVALID' };
@@ -733,8 +637,8 @@ export function createProductShellController({
     if(repository.readSummaryContext)summaryRepository.readSummaryContext=(scope,options={})=>repository.readSummaryContext(scope,{...options,includeOperations:[operationId],excludeOperations});
     try {
       const useMemo2 = state.settings.memo2Enabled === true && !state.settings.summaryStaged && !state.settings.summaryReviewEnabled;
-      engine = new SummaryEngine({ repository: summaryRepository, model: summaryModel, summaryArmor:summaryPresetFromRules(batch.rules)?.armor, supplementModel:supplementModelFactory?.()??null, staged:state.settings.summaryStaged, verified:state.settings.summaryReviewEnabled, memo2Enabled:useMemo2, autoStripRpgBlocks:state.settings.autoStripRpgBlocks!==false, proseCleanEnabled:state.settings.proseCleanEnabled!==false, excludedTags:state.settings.excludedTags, customModules:customModulesProvider(), starredFloors:starredFloorsProvider(), dictionary:dictionaryProvider(), castingOverrides:castingOverridesProvider(), isolateIds:true, packRequests:state.job.requestPlanning==='wire-v1', maxInputUnits: state.settings.inputBudgetUnits, maxSourceUnits: state.job.splitUnits, requireFloorSummaries:requireFloorSummaries && !useMemo2, stageCrossBatchMerges:batch.rules?.summaryCurrentOnly!==true, recoveryEnabled:true, outputReserveUnits: 0, now });
-      const result = await engine.process(batch, { signal: preflightAbort.signal, onDiagnostic, allowInvalidToolRetry, onSourcePlan:plan=>{
+      engine = new SummaryEngine({ repository: summaryRepository, model: summaryModel, supplementModel:supplementModelFactory?.()??null, staged:state.settings.summaryStaged, verified:state.settings.summaryReviewEnabled, memo2Enabled:useMemo2, autoStripRpgBlocks:state.settings.autoStripRpgBlocks!==false, proseCleanEnabled:state.settings.proseCleanEnabled!==false, excludedTags:state.settings.excludedTags, customModules:customModulesProvider(), starredFloors:starredFloorsProvider(), dictionary:dictionaryProvider(), castingOverrides:castingOverridesProvider(), isolateIds:true, packRequests:state.job.requestPlanning==='wire-v1', maxInputUnits: state.settings.inputBudgetUnits, maxSourceUnits: state.job.splitUnits, requireFloorSummaries:requireFloorSummaries && !useMemo2, stageCrossBatchMerges:batch.rules?.summaryCurrentOnly!==true, recoveryEnabled:true, outputReserveUnits: 0, now });
+      const result = await engine.process(batch, { signal: preflightAbort.signal, onDiagnostic, onSourcePlan:plan=>{
         if(!tokenValid(token,session)||preflightAbort.signal.aborted||activeTask!==operationId||abortController!==preflightAbort)throw Object.assign(new Error('任务已停止'),{code:'CANCELED'});
         if(plan.operationId!==operationId||plan.sourceRevision!==batch.sourceRevision||stableStringify(plan.scope)!==stableStringify(session.scope))throw Object.assign(new Error('总结来源计划不一致'),{code:'SOURCE_INVALIDATED'});
         summarySourceGuard={operationId,token,sourceRevision:plan.sourceRevision,scopeKey:stableStringify(plan.scope),range:clone(plan.range),children:new Map(plan.children.map(child=>[child.operationId,Object.freeze({...child})])),report:onDiagnostic};
@@ -775,7 +679,7 @@ export function createProductShellController({
       if (token === generation) mark(PRODUCT_SHELL_STATUS.FAILED, code, code === 'PERSISTENCE_UNAVAILABLE' ? '持久保存/读回失败，未显示为已保存。' : `${safeFailure.message} 总结范围与侧重点已保留，可重试。`);
       state.draft.status = 'retryable';
       state.capabilities.summary = code === 'PERSISTENCE_UNAVAILABLE' ? 'persistence_failed' : 'failed';
-      return { status: PRODUCT_SHELL_STATUS.FAILED, errorCode: code, failure: safeFailure, errorDetails: { ...safeLogDetails(errorDiagnostics(error)), status: safeFailure.status }, operationId };
+      return { status: PRODUCT_SHELL_STATUS.FAILED, errorCode: code, failure: safeFailure, errorDetails: { ...safeLogDetails(errorDiagnostics(error)), recoveryExhausted: error?.details?.recoveryExhausted === true, status: safeFailure.status ?? error?.details?.status }, operationId };
     } finally {
       if(summarySourceGuard?.operationId===operationId&&summarySourceGuard.token===token)summarySourceGuard=null;
       if (activeTask === operationId && abortController === preflightAbort) { activeTask = null; abortController = null; }
@@ -882,7 +786,7 @@ export function createProductShellController({
     return { status: 'session_only', configured: Boolean(state.sessionApiKey) };
   }
 
-  async function remember(textValue, { people = '', category='events',subject='',target='',field='补充信息',eventRef='',context='当前聊天',term='直至用户修改',typedValue,profileFacts=null,controlsPatch=null,innerLife=null } = {}) {
+  async function remember(textValue, { people = '', category='events',subject='',target='',field='补充信息',eventRef='',context='当前聊天',term='直至用户修改',typedValue,profileFacts=null,controlsPatch=null,innerLife=null,title='',keepsake=false,observedTick=0 } = {}) {
     const content = text(textValue);
     if (!content || content.length > 12000) throw new Error('记事需要 1–12000 字');
     if (!repository || !state.session || state.status === 'invalidated' || activeTask) throw new Error('请先打开当前聊天，等待当前整理结束');
@@ -925,11 +829,32 @@ export function createProductShellController({
       bundle[category][0].journalOnly=true;
       bundle[category][0].description=`${subject} · 角色心迹：${diary.stage}`;
     }
+    const added = {};
+    for (const key of Object.keys(output)) {
+      if (!Array.isArray(bundle[key]) || !bundle[key].length) continue;
+      for (const row of bundle[key]) {
+        Object.assign(row, { user_authored:true, author:'user_authored', protected:true, durable:true, salience:5, editedAt:new Date().toISOString() });
+        if (key === 'events') {
+          row.eventKey = row.id;
+          if (title.trim()) row.title = title.trim();
+        }
+        if (key === 'entityFactChanges') {
+          row.observed_tick = Number.isSafeInteger(observedTick) && observedTick >= 0 ? observedTick : 0;
+          row.stable = true;
+          row.subkey = row.id;
+          if (keepsake) Object.assign(row, { kind:'keepsake', item_id:row.id, holder:subject, tracked:true });
+        }
+        if (key === 'commitmentChanges') Object.assign(row, { memo2Version:2, thread_id:row.id, state:'accepted', participants:peopleList,
+          threadTitle:title.trim() || content.split(/\r?\n/)[0], op:'CREATE' });
+        if (key === 'relationshipChanges') Object.assign(row, { stage:content, participants:peopleList });
+      }
+      added[key] = clone(bundle[key]);
+    }
     manualOperation = { id: operationId, sourceRevision, token };
     try {
       const receipt = await repository.commitBundle(bundle,{controlsPatch});
       if (!tokenValid(token, session)) throw new Error('聊天已变化');
-      return { status: 'saved', committedRevision: receipt.committedRevision, eventId, source: 'user_asserted' };
+      return { status: 'saved', committedRevision: receipt.committedRevision, eventId, added, source: 'user_asserted' };
     } finally { manualOperation = null; }
   }
 
@@ -1091,7 +1016,7 @@ export function createProductShellController({
     readRange,
     setFocus,
     startSummary,
-    prepareParallelSummary,
+    invalidateBoundSource: invalidate,
     cancelSummary,
     previewRecall,
     saveSettings,

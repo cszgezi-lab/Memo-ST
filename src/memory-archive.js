@@ -37,11 +37,19 @@ async function historySnapshot(session,check){
  while(true){
   if(!Array.isArray(page?.messages)||!Number.isSafeInteger(page.startIndex)||page.startIndex<0||page.startIndex+page.messages.length!==(pages.length?pages.at(-1).startIndex:total))throw fail('聊天分页不完整，请保存聊天后重试');
   pages.push(page);if(page.startIndex===0)break;
-  if(pages.length>20000||!session.handle.history.before)throw fail('无法完整读取聊天前缀');
+  if(!page.messages.length||pages.length>20000||!session.handle.history.before)throw fail('无法完整读取聊天前缀');
   page=await session.handle.history.before(page,{limit:500});await check();
  }
  const rows=[];for(const p of pages.reverse()){for(let i=0;i<p.messages.length;i++){const raw=p.messages[i],m=normalizeHostMessage(raw,p.startIndex+i);rows.push({...m,speaker:String(raw.name??'')});}await yieldLocalWork({prioritized:false});await check();}
+ checkSourceIds(rows);
  return rows;
+}
+function checkSourceIds(rows){
+ const ids=new Set();
+ for(const row of rows){
+  if(ids.has(row?.id))throw fail('DUPLICATE_SOURCE_ID');
+  ids.add(row?.id);
+ }
 }
 const descriptor=m=>({index:m.index,id:m.id,version:m.version,hash:m.hash,role:m.role,speaker:m.speaker??''});
 const sameBody=(a,b)=>a?.hash===b?.hash&&a?.role===b?.role&&a?.speaker===b?.speaker;
@@ -105,6 +113,7 @@ function validateArchive(input){
  normalizeScope(input.scope);if(input.hash!==sha256({...input,hash:undefined}))throw fail('档案内容不完整，请重新导出');
  const seen=new Set();for(const e of input.documents){if(![MEMORY,WORK].includes(e.namespace)||typeof e.key!=='string'||e.key.length>600||seen.has(addressKey(e)))throw fail('档案存储目录无效');seen.add(addressKey(e));}
  for(let i=0;i<input.sources.length;i++){const s=input.sources[i];if(s?.index!==i||typeof s.id!=='string'||!s.id||typeof s.hash!=='string'||!/^[a-f0-9]{64}$/.test(s.hash)||!['assistant','user','system'].includes(s.role)||typeof s.speaker!=='string')throw fail('档案来源索引无效');}
+ checkSourceIds(input.sources);
  return input;
 }
 
@@ -341,20 +350,27 @@ export async function resolveArchiveSession(session,global){
  global=losslessStore(global);
  const found=await optionalLegacyRead(global,bindingAddress(session.scope));if(!found.found)return session;
  const b=found.value;if(b?.kind!=='memo-archive-binding'||b.version!==1||stableStringify(b.hostScope)!==stableStringify(session.scope)||!Array.isArray(b.sources))throw fail('档案绑定无法读取，已有档案保留');normalizeScope(b.scope);
- if(b.sources.length&&typeof session.handle?.history?.tail==='function'){
-  let page=null;try{page=await session.handle.history.tail({limit:500});}catch{page=null;}
-  if(page&&Array.isArray(page.messages)&&Number.isSafeInteger(page.startIndex)&&page.startIndex>=0){
+ if (b.sources.length) {
+  if(typeof session.handle?.history?.tail!=='function')throw fail('HISTORY_UNAVAILABLE');
+  const page=await session.handle.history.tail({limit:500});
+  if(!Array.isArray(page?.messages)||!Number.isSafeInteger(page.startIndex)||page.startIndex<0||
+     (page.totalCount!=null&&page.startIndex+page.messages.length!==page.totalCount))throw fail('HISTORY_UNAVAILABLE');
    if(!page.messages.length)return session;
    const matchAt=(raw,idx)=>idx<b.sources.length&&sameBody(b.sources[idx],{...normalizeHostMessage(raw,idx),speaker:String(raw.name??'')});
    let anchored=page.messages.some((raw,i)=>matchAt(raw,page.startIndex+i));
    if(!anchored&&page.startIndex>0&&typeof session.handle.history.before==='function'){
     let cur=page,steps=0;
-    while(cur.startIndex>0&&steps++<20000){try{cur=await session.handle.history.before(cur,{limit:500});}catch{cur=null;break;}if(!cur||!Array.isArray(cur.messages)||!Number.isSafeInteger(cur.startIndex))break;}
+    while(cur.startIndex>0 && steps++<20000){
+     const end=cur.startIndex;
+     cur=await session.handle.history.before(cur,{limit:500});
+     if(!Array.isArray(cur?.messages)||!Number.isSafeInteger(cur.startIndex)||cur.startIndex<0||cur.startIndex>=end||
+        cur.startIndex+cur.messages.length!==end)throw fail('HISTORY_INCOMPLETE');
+    }
     if(cur?.startIndex===0&&cur.messages.length)anchored=matchAt(cur.messages[0],0);
    }
    if(!anchored)return session;
-  }
  }
+ checkSourceIds(b.sources);
  const canonicalMessage=(raw,index)=>{const old=b.sources[index];if(!old)return raw;const current={...normalizeHostMessage(raw,index),speaker:String(raw.name??'')};return sameBody(old,current)?{...raw,id:old.id,version:old.version}:raw;};
  const mapPage=page=>({...page,messages:page.messages.map((raw,i)=>canonicalMessage(raw,page.startIndex+i))});
  const history={tail:async o=>mapPage(await session.handle.history.tail(o)),before:async(p,o)=>mapPage(await session.handle.history.before(p,o))};

@@ -1,12 +1,47 @@
 import { DRAFT_CATEGORIES } from './contracts.js';
+import { recoveryDelay } from './summary-recovery.js';
+
+export function batchErrorKind(error) {
+  const details = error?.details ?? {};
+  const status = Number(details.status ?? error?.status ?? error?.statusCode);
+  const code = error?.code ?? error?.name;
+  if ([401, 403].includes(status) || error?.name === 'AbortError' ||
+      ['CANCELED', 'CHAT_CHANGED', 'SOURCE_INVALIDATED', 'MODEL_OUTPUT_BLOCKED', 'AUTH_REQUIRED', 'API_KEY_REQUIRED', 'SCOPE_CONFLICT'].includes(code) ||
+      ['content_blocked', 'invalid_api_key'].includes(details.upstreamHint) ||
+      ['invalid_api_key','api_key_missing','insufficient_quota','content_filter'].includes(details.upstreamCode)) return 'stop';
+  if (details.recoveryExhausted) return 'failed';
+  if (['stream_invalid', 'stream_incomplete', 'invalid_envelope_json', 'timeout', 'network_error', 'empty_model_content'].includes(details.reason)) return 'transient';
+  if (code === 'MODEL_OUTPUT_TRUNCATED' || details.reason === 'output_truncated') return 'truncated';
+  if (details.protocolDrop || String(code).startsWith('network.') || (!status && ['PROVIDER_REQUEST_FAILED','PROVIDER_STREAM_ERROR'].includes(code)) ||
+      [408, 425, 429].includes(status) || (status >= 500 && status <= 599) ||
+      ['TIMEOUT', 'STREAM_INVALID', 'NETWORK_ERROR', 'PROVIDER_UNAVAILABLE', 'network.connect_failed', 'network.timeout', 'network.body_interrupted', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(code)) return 'transient';
+  return 'failed';
+}
+
+export async function retrySequentialRequest(operation, { signal, check = () => {}, onRetry = () => {}, retryTruncated = true } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    check();
+    if (signal?.aborted) throw Object.assign(new Error('CANCELED'), { code: 'CANCELED' });
+    try {
+      const result = await operation(attempt);
+      check();
+      return result;
+    } catch (error) {
+      check();
+      const kind = batchErrorKind(error);
+      if (attempt >= 2 || signal?.aborted || (kind !== 'transient' && !(retryTruncated && !attempt && kind === 'truncated'))) throw error;
+      const delay = Math.max(Number(error?.details?.retryAfterMs) || 0, Number(error?.details?.retryDelayMs) || 0);
+      if (!Number.isFinite(delay) || delay > 2147483647) throw error;
+      onRetry({ attempt: attempt + 1, kind, retryDelayMs: delay, code: error.code });
+      if (delay > 0) await recoveryDelay(delay, signal);
+    }
+  }
+}
+
 
 export const MEMORY_CATEGORIES=Object.freeze(DRAFT_CATEGORIES.filter(k=>k!=='coverage'));
 export const batchOperationIds=b=>[...new Set([b.operationId,b.previousOperation,...(b.attempts??[])].filter(Boolean))];
 export const savedBatchOperation=b=>b.replacement&&!b.savedOperationId?null:b.savedOperationId??(b.status==='saved'||b.status==='deleted'&&!b.error?b.operationId:b.previousOperation)??null;
-export const canRegenerateInParallel=b=>Boolean(b?.parallelBatch&&!b.replacement&&!b.replacedBy&&
-  Number.isInteger(b.startIndex)&&Number.isInteger(b.endIndex)&&['saved','queued','failed','interrupted'].includes(b.status));
-export const canRetryInParallel=b=>canRegenerateInParallel(b)&&b.status!=='saved'&&
-  (!savedBatchOperation(b)||savedBatchOperation(b)===b.parallelRegeneration);
 export const sameBatchRange=(a,b)=>Number.isInteger(a.startIndex)&&Number.isInteger(a.endIndex)&&a.startIndex===b.startIndex&&a.endIndex===b.endIndex;
 
 // Associate derived recall cards with their contributing batch, including a

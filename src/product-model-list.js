@@ -30,8 +30,8 @@ export function modelListEndpoint(profile, explicit = '') {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('模型列表地址必须是无内嵌凭据的 HTTP(S) 地址');
   if (explicit.trim()) return url.toString();
   const path = url.pathname.replace(/\/+$/, '');
-  if (/\/(?:chat\/completions|embeddings|rerank|models)$/.test(path)) {
-    url.pathname = path.replace(/\/(?:chat\/completions|embeddings|rerank|models)$/, '/models');
+  if (/\/(?:chat\/completions|embeddings|rerank|models|messages|responses)$/.test(path)) {
+    url.pathname = path.replace(/\/(?:chat\/completions|embeddings|rerank|models|messages|responses)$/, '/models');
     return url.toString();
   }
   if (profile.endpointMode === 'exact') throw new Error('此完整端点无法推导模型列表，请展开地址选项填写列表地址，或直接输入模型名称');
@@ -54,6 +54,7 @@ export async function fetchProductModels(profile, { fetchImpl, signal, modelsUrl
   }
   // A separate model-list address must not forward a saved provider key to another origin.
   const apiKey=new URL(endpoint).origin===new URL(profile.endpoint).origin?profile.apiKey:'';
-  const client = new ProviderClient({ ...profile, apiKey, endpoint, endpointMode: 'exact' }, { fetchImpl, recordRequests: false,modelRole });
+  const protocol=profile.endpointMode==='anthropic'||/\/messages\/?$/.test(new URL(profile.endpoint).pathname)?'anthropic':profile.protocol;
+  const client = new ProviderClient({ ...profile, apiKey, protocol, endpoint, endpointMode: 'exact' }, { fetchImpl, recordRequests: false,modelRole });
   return normalizeModelList(await client.models({}, { signal }));
 }
