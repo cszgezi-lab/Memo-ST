@@ -71,17 +71,27 @@ function profileAliases(record,evidence) {
 
 // Search-only shorthand. It never merges people or grants knowledge. Require
 // an independent occurrence, reject familial compounds and retain ambiguity.
-export function enrichRetrievalMetadata(record,evidence='',knownNames=[]){
+function personIndex(names) {
+  const set = new Set(names);
+  return { set, ordered: [...set].sort((a,b)=>b.length-a.length) };
+}
+
+export function enrichRetrievalMetadata(record,evidence='',knownNames=[],index=personIndex(knownNames)){
   const entities=normalizeTerms(record.entities),aliases=profileAliases(record,evidence);
   if(aliases.length){
     const name=record.entity??record.entityId;let term=entities.find(t=>t.name===name);
     if(!term){term={name,kind:'人物',aliases:[],indexWords:[]};entities.push(term);}
     term.aliases=[...new Set([...term.aliases,...aliases])];
   }
-  const people=[...new Set([...knownNames,...entities.filter(t=>t.kind==='人物').map(t=>t.name)])];
-  let mentions=String(evidence);
-  for(const name of [...people].sort((a,b)=>b.length-a.length))mentions=mentions.split(name).join(' ');
-  const standalone=(word,title=false)=>{let i=mentions.indexOf(word);while(i>=0){const after=mentions.slice(i+word.length).trimStart();if(!/^(?:母亲|父亲|妈妈|爸爸|姐姐|妹妹|哥哥|弟弟|家族|一家|的母|的父)/.test(after)&&(title||/^(?:说|问|答|道|点头|摇头|挥手|听|看向|望|低头|抬头|走|回|接|递|笑|叹|解释|表示|介绍|就读|住在|同意|拒绝|向|对|将|把|让|被|和|与|却|仍|也|则|拿|松|感到|神情|脸|耳|轻|朝|的(?:家|学校|性格|态度|名字|住址)|[：:“「『])/.test(after)))return true;i=mentions.indexOf(word,i+word.length);}return false;};
+  const extra=entities.filter(t=>t.kind==='\u4eba\u7269'&&!index.set.has(t.name));
+  const people=extra.length?personIndex([...knownNames,...extra.map(t=>t.name)]):index;
+  let mentions;
+  const standalone=(word,title=false)=>{
+    if(mentions===undefined){
+      mentions=String(evidence);
+      for(const name of people.ordered)if(mentions.includes(name))mentions=mentions.split(name).join(' ');
+    }
+    let i=mentions.indexOf(word);while(i>=0){const after=mentions.slice(i+word.length).trimStart();if(!/^(?:\u6bcd\u4eb2|\u7236\u4eb2|\u5988\u5988|\u7238\u7238|\u59d0\u59d0|\u59b9\u59b9|\u54e5\u54e5|\u5f1f\u5f1f|\u5bb6\u65cf|\u4e00\u5bb6|\u7684\u6bcd|\u7684\u7236)/.test(after)&&(title||/^(?:\u8bf4|\u95ee|\u7b54|\u9053|\u70b9\u5934|\u6447\u5934|\u6325\u624b|\u542c|\u770b\u5411|\u671b|\u4f4e\u5934|\u62ac\u5934|\u8d70|\u56de|\u63a5|\u9012|\u7b11|\u53f9|\u89e3\u91ca|\u8868\u793a|\u4ecb\u7ecd|\u5c31\u8bfb|\u4f4f\u5728|\u540c\u610f|\u62d2\u7edd|\u5411|\u5bf9|\u5c06|\u628a|\u8ba9|\u88ab|\u548c|\u4e0e|\u5374|\u4ecd|\u4e5f|\u5219|\u62ff|\u677e|\u611f\u5230|\u795e\u60c5|\u8138|\u8033|\u8f7b|\u671d|\u7684(?:\u5bb6|\u5b66\u6821|\u6027\u683c|\u6001\u5ea6|\u540d\u5b57|\u4f4f\u5740)|[\uff1a:\u201c\u300c\u300e])/.test(after)))return true;i=mentions.indexOf(word,i+word.length);}return false;};
   for(const term of entities){
     if(term.kind!=='人物')continue;
     const inferred=explicitAliases(term.name, String(evidence));
@@ -94,7 +104,7 @@ export function enrichRetrievalMetadata(record,evidence='',knownNames=[]){
     term.indexWords=[...new Set([...term.indexWords,...normalizeTags([record.field,record.aspect,record.action])])].slice(0,16);
   }
   const tags=normalizeTags(record.tags);
-  if(!tags.length)tags.push(...normalizeTags([record.action,record.field,record.aspect,...String(record.title??'').split(/[·：:，,、]/)]).filter(t=>!people.includes(t)&&!/^(事件|人物|记忆|总结|纪要|关系|重要|普通|第\s*\d+\s*楼.*)$/.test(t)).slice(0,5));
+  if(!tags.length)tags.push(...normalizeTags([record.action,record.field,record.aspect,...String(record.title??'').split(/[\u00b7\uff1a:\uff0c,\u3001]/)]).filter(t=>!people.set.has(t)&&!/^(\u4e8b\u4ef6|\u4eba\u7269|\u8bb0\u5fc6|\u603b\u7ed3|\u7eaa\u8981|\u5173\u7cfb|\u91cd\u8981|\u666e\u901a|\u7b2c\s*\d+\s*\u697c.*)$/.test(t)).slice(0,5));
   return {...record,entities,tags};
 }
 export function manualDictionary(value='') {
@@ -131,9 +141,10 @@ export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}
     ...(Array.isArray(c.knownBy)?c.knownBy:[]),
     c.from,c.to,c.subject,c.speaker,
   ].filter(v=>typeof v==='string'&&validTerm(v)&&v!=='公开')))];
+  const index=personIndex(names);
   for(const raw of cards){
     const evidence=[raw.description,raw.text,...(Array.isArray(raw.keyDialogues)?raw.keyDialogues:[]).flatMap(q=>typeof q==='string'?[q]:[q?.text,q?.to,q?.speaker])].filter(Boolean).join('\n');
-    const card=enrichRetrievalMetadata(raw,evidence,names);
+    const card=enrichRetrievalMetadata(raw,evidence,names,index);
     const rolePeople=[
       ...(Array.isArray(card.participants)?card.participants:[]),
       ...(Array.isArray(card.knownBy)?card.knownBy:[]),
@@ -219,9 +230,18 @@ export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}
   }
   for(const term of manualDictionary(aliases)){const previous=words.get(key(term.name));words.set(key(term.name),{...term,sources:previous?.sources??[],kind:previous?.kind??term.kind});}
   const canonicalProfiles=new Set(profiles.filter(p=>!p.deleted).map(p=>key(p.name)));
+  const manualIds=new Set(profiles.filter(p=>!p.deleted&&p.aliasPolicy==='manual').map(p=>key(p.name)));
+  const ownersByAlias=new Map();
+  for(const term of words.values()){
+    if(term.disabled||!(term.manual||manualIds.has(key(term.name))))continue;
+    for(const alias of new Set(term.aliases.map(key))){
+      if(!ownersByAlias.has(alias))ownersByAlias.set(alias,[]);
+      ownersByAlias.get(alias).push(term);
+    }
+  }
   for(const [id,term] of words){
     if(term.manual||term.disabled||term.kind!=='人物'||canonicalProfiles.has(id))continue;
-    const targets=[...words.values()].filter(p=>!p.disabled&&key(p.name)!==id&&(p.manual||profiles.some(profile=>!profile.deleted&&profile.aliasPolicy==='manual'&&key(profile.name)===key(p.name)))&&p.aliases.some(a=>key(a)===id));
+    const targets=ownersByAlias.get(id)??[];
     if(targets.length===1){targets[0].sources=[...targets[0].sources,...term.sources].slice(0,12);words.delete(id);}
   }
   const owners=new Map();

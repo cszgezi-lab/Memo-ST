@@ -9,14 +9,15 @@
  *  - Zero floor/batch numbers in emitted YAML
  */
 
-import { scopedGap, readLiveState, retainEvidence, relationshipWindow, claimContent, epistemicTargets, epistemicBridges, annotateProvenance, verifiedLiveThread, directTerms, eventGap, guardText, liveProjection, sceneBridges } from './memo2-context.js';
+import { pairGuardClues, scopedGap, readLiveState, retainEvidence, relationshipWindow, claimContent, epistemicTargets, epistemicBridges, annotateProvenance, verifiedLiveThread, directTerms, eventGap, guardText, liveProjection, sceneBridges } from './memo2-context.js';
 import { tokenizeChinese, retrieveMemories } from './retrieval.js';
-import { estimateUnits } from './utils.js';
-import { buildDictionary, dictionaryQuery } from './product-dictionary.js';
+import { estimateUnits, clone } from './utils.js';
+import { buildDictionary, dictionaryQuery, isScenePerson } from './product-dictionary.js';
 import { sourceFloors, narrativeText, recordTitle } from './product-narrative.js';
-import { extractSceneSignals, classifyPersonIntent } from './product-recall-packing.js';
+import { extractSceneSignals, classifyPersonIntent, SCENE_BRANCH } from './product-recall-packing.js';
 import { characterRecordSubjects, factValue } from './product-person-profiles.js';
 import { foldName } from './persona-identity.js';
+import { nameMentionAt } from './name-fold.js';
 import { memoryHistoryIntent } from './memory-current-state.js';
 import { parseModuleField, activeModules } from './product-custom-modules.js';
 import { renderRecallYaml, sanitizeKeyDialogues, stripProvenanceFloors } from './memo2-yaml.js';
@@ -219,12 +220,12 @@ export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = 
     if (!titleCounts) continue;
     for (const [title, count] of titleCounts.entries()) {
       if (count < 1) continue;
-      const sharesRootChar = owner.length >= 2 && [...owner.slice(0, 2)].some(ch => title.includes(ch));
+      const sharesOwner = owner.length >= 2 && title.includes(owner);
       const matchesConcept = [...conceptTerms].some(ct => title.includes(ct));
       const titleClusters = graph.titleToClusters?.get(title);
       const sharesCluster = titleClusters && [...conceptClusterIds].some(cid => titleClusters.has(cid));
-      if (!sharesRootChar && !matchesConcept && !(sharesCluster && pairOwnerRoots.has(owner))) continue;
-      const weight = (sharesRootChar ? 4.5 : 0) + (matchesConcept ? 3.5 : 0) + (sharesCluster ? 1.0 : 0) + Math.min(2, count * 0.4);
+      if (!sharesOwner && !matchesConcept && !(sharesCluster && pairOwnerRoots.has(owner))) continue;
+      const weight = (sharesOwner ? 4.5 : 0) + (matchesConcept ? 3.5 : 0) + (sharesCluster ? 1.0 : 0) + Math.min(2, count * 0.4);
       if (weight > (scoredTitles.get(title) ?? 0)) scoredTitles.set(title, weight);
     }
   }
@@ -275,7 +276,8 @@ export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = 
   const direct = directTerms(cleanQuery, graph.events ?? []);
   const words = new Set();
   if (cleanQuery.length > 64 && typeof Intl.Segmenter === 'function') {
-    const segments = new Intl.Segmenter('zh', {granularity:'word'}).segment(maskedForNgrams);
+    wordSegmenter ??= new Intl.Segmenter('zh', {granularity:'word'});
+    const segments = wordSegmenter.segment(maskedForNgrams);
     for (const part of segments) {
       const word = foldName(part.segment);
       if (part.isWordLike && keepToken(word) && word.length <= 12) words.add(word);
@@ -300,6 +302,8 @@ export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = 
     dictHit,
   };
 }
+
+let wordSegmenter;
 
 function cardMaxFloor(card) {
   const floors = sourceFloors(card);
@@ -520,6 +524,22 @@ async function scoreColdAndFocusCandidates({
 
   // Build document frequency table across cold corpus for IDF & high-frequency person damping
   const corpusSize = Math.max(1, coldCards.length);
+  const features = expansion.features ?? new WeakMap();
+  function fields(card) {
+    if (features.has(card)) return features.get(card);
+    const cuesText = foldName([...(card.searchCues ?? []), ...(card.tags ?? [])].join(' '));
+    const titleText = foldName(String(card.title ?? ''));
+    const locText = foldName(String(card.location ?? ''));
+    const raw = card.description || card.recallSummary || '';
+    const bodyText = foldName(card.aftermath ? raw + ' ' + card.aftermath : raw);
+    const plain = !card.aftermath && raw === card.description ? bodyText : foldName(card.description ?? '');
+    const actorList = (card.participants ?? []).map(foldName);
+    const blob = foldName([card.title, ...(card.searchCues ?? card.tags ?? []), card.location, card.description].join(' '));
+    const fullText = [titleText,cuesText,locText,bodyText,...actorList].join(' ');
+    const value = {cuesText,titleText,locText,bodyText,plain,actorList,blob,fullText};
+    features.set(card,value);
+    return value;
+  }
   const personDf = new Map();
   const termDf = new Map();
   const personEntries = (lexicon?.entries ?? []).filter(e => !e.disabled && e.kind === '人物');
@@ -535,19 +555,20 @@ async function scoreColdAndFocusCandidates({
   }
 
   for (const card of coldCards) {
-    const actors = new Set((card.participants ?? []).map(foldName));
+    const actors = new Set(fields(card).actorList);
     for (const a of actors) personDf.set(a, (personDf.get(a) ?? 0) + 1);
     if (!expansion.rareQueryTerms.length) continue;
-    const blob = foldName(`${card.title ?? ''} ${(card.searchCues ?? card.tags ?? []).join(' ')} ${card.location ?? ''} ${card.description ?? ''}`);
+    const {blob} = fields(card);
     for (const t of expansion.rareQueryTerms) {
       if (blob.includes(t)) termDf.set(t, (termDf.get(t) ?? 0) + 1);
     }
   }
 
-  const corpusText = expansion.grams.length ? coldCards.map(c => foldName(c.description ?? '')) : [];
+  const corpusText = expansion.grams.length ? coldCards.map(c => fields(c).plain) : [];
   const grams = expansion.grams.filter(t => {
-    const df = corpusText.filter(s => s.includes(t)).length;
-    return df > 0 && df / corpusSize <= 0.05;
+    let df = 0;
+    for (const body of corpusText) if (body.includes(t) && ++df / corpusSize > 0.05) return false;
+    return df > 0;
   }).sort((a,b) => b.length - a.length).filter((t,i,a) => !a.slice(0,i).some(x => x.includes(t))).slice(0,2);
   const isHighFreqPerson = term => {
     if (term === expansion.player || casualTermSet.has(term)) return true;
@@ -609,14 +630,7 @@ async function scoreColdAndFocusCandidates({
   const scored = [];
   for (const card of allSearchable) {
     const isFocus = Boolean(card.isFocusArchive);
-    const cuesText = foldName([...(card.searchCues ?? []), ...(card.tags ?? [])].join(' '));
-    const rawTitle = String(card.title ?? '');
-    const titleText = foldName(rawTitle);
-    const locText = foldName(String(card.location ?? ''));
-    const rawBody = card.description || card.recallSummary || '';
-    const bodyText = card.aftermath ? foldName(rawBody + ' ' + card.aftermath) : foldName(rawBody);
-    const actorList = (card.participants ?? []).map(foldName);
-    const fullText = `${titleText} ${cuesText} ${locText} ${bodyText} ${actorList.join(' ')}`;
+    const {cuesText,titleText,locText,bodyText,actorList,fullText} = fields(card);
     const cardFloor = cardMinFloor(card);
 
     let score = 0;
@@ -630,7 +644,7 @@ async function scoreColdAndFocusCandidates({
       const hitsOwner = pair.owners.some(o => fullText.includes(o));
       const hitsConcept = pair.conceptTerms.some(ct => fullText.includes(ct));
       const ownerTitles = expansion.associatedTitles.filter(t =>
-        [...pair.rawOwner.slice(0, 2)].some(ch => t.includes(ch)) || (graph?.ownerToTitles?.get(pair.rawOwner)?.has(t))
+        pair.owners.some(o=>t.includes(o) || graph?.ownerToTitles?.get(o)?.has(t))
       );
       const hitsOwnerTitle = ownerTitles.some(t => fullText.includes(t));
       if (hitsOwner && (hitsConcept || hitsOwnerTitle)) {
@@ -696,6 +710,7 @@ async function scoreColdAndFocusCandidates({
         continue;
       }
 
+      if (!isFocus && expansion.commonTerms?.has(term) && !inTitle && !inCue) continue;
       const df = termDf.get(term) ?? 1;
       const isDictEntity = dictEntitySet.has(term);
       const isConcept = conceptTermSet.has(term);
@@ -718,8 +733,10 @@ async function scoreColdAndFocusCandidates({
       else if (inLoc) tierMult = 1.5;
 
       const personFactor = isRarePerson ? 0.9 : 1.0;
-      const delta = tierMult * idfFactor * personFactor;
+      const common = !isFocus && expansion.commonTerms?.has(term);
+      const delta = tierMult * idfFactor * personFactor * (common ? 1-Math.min(1,df/corpusSize) : 1);
       score += delta;
+      if (common) continue;
       rareTermHits++;
       anchoredTerm ||= expansion.direct.includes(term) || !!card.provenance?.anchors?.some(a=>a.includes(term));
       if (inTitle || inCue || inLoc) titleOrCueTermHits++;
@@ -813,7 +830,8 @@ async function scoreColdAndFocusCandidates({
       }
     }
     const bridge = expansion.bridges?.get(card.id);
-    const targeted = queryHasExplicitTopic || expansion.words.size || expansion.explicitTitleRoots.length;
+    const coactor = actorList.some(n=>n!==expansion.player && expansion.present?.has(n));
+    const targeted = !expansion.commonTerms?.size && (queryHasExplicitTopic || expansion.words.size || expansion.explicitTitleRoots.length);
     const belief = expansion.epistemic?.get(card.id);
     if (belief) {
       score = Math.max(score,minThreshold);
@@ -841,9 +859,10 @@ async function scoreColdAndFocusCandidates({
       if (origin?.linked) reasons.push('thread_ref');
     }
     if (!isFocus && !hasSubstantiveSignal) continue;
-    const incidental = expansion.words.size && !facets.size && !anchoredTerm && !card.provenance?.explicit && !card.salience;
+    const corroborated = coactor || bridge || (titleOrCueTermHits && expansion.direct.some(t=>fullText.includes(t)));
+    const incidental = expansion.words.size && !facets.size && !anchoredTerm && !(corroborated && (card.salience || card.provenance?.explicit));
     if (!isFocus && incidental && (rareTermHits < 2 || !titleOrCueTermHits) && !Number.isFinite(vec) && !Number.isFinite(rr)) continue;
-    if (hasSubstantiveSignal && score >= minThreshold) score += grams.filter(t => bodyText.includes(t)).length * 0.125;
+    if (!expansion.commonTerms?.size && hasSubstantiveSignal && score >= minThreshold) score += grams.filter(t => bodyText.includes(t)).length * 0.125;
     if (!isFocus && !hasHighValueSignal && strongTermHits === 0 && !Number.isFinite(vec) && !Number.isFinite(rr)) continue;
     if (!card.pinned && score < minThreshold) continue;
 
@@ -930,6 +949,21 @@ async function scoreColdAndFocusCandidates({
   return { focusHits, coldHits, trace: { vector: vectorTrace, rerank: rerankTrace } };
 }
 
+const projections = new WeakMap();
+
+function archiveProjection(cache, scope, revision, cards, dictionary, player, overrides) {
+  if (!cache || typeof cache !== 'object' || !scope || !['number','string'].includes(typeof revision)) return {};
+  const generation = cache.generation;
+  const cast = JSON.stringify(overrides);
+  const prior = projections.get(cache);
+  if (prior && prior.scope === scope && prior.revision === revision && prior.generation === generation
+    && prior.dictionary === dictionary && prior.player === player && prior.cast === cast
+    && prior.cards.length === cards.length && cards.every((card,i) => card === prior.cards[i])) return prior;
+  const projection = { scope, revision, generation, cards, dictionary, player, cast };
+  projections.set(cache,projection);
+  return projection;
+}
+
 /**
  * Full Memo 2.0 Three-Tier YAML Recall Entrypoint.
  * Returns the exact result contract expected by `application/recall.js` & UI.
@@ -939,10 +973,14 @@ export async function recallMemoryMemo2(cards, query, settings, {
   reranker = null,
   signal,
   index = null,
+  indexCache = null,
+  revision,
   dictionary = null,
   focusQuery = query,
   sceneContext = '',
   dossierPeople = [],
+  triggeredCast = [],
+  triggeredPairs = [],
   playerName = '',
   castingOverrides = {},
   customModules = [],
@@ -980,10 +1018,11 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const canonical = name => canonMap.get(foldName(name)) ?? name;
 
   // Clean RPG noise from sceneContext & query before extracting on-stage actors
-  const cleanedScene = stripNonStoryRpgBlocks(sceneContext, { stripBilingual: true });
+  const cleanedScene = String(sceneContext??'').split(SCENE_BRANCH).map(part=>stripNonStoryRpgBlocks(part, { stripBilingual: true })).join(SCENE_BRANCH);
   const cleanedFocusQuery = stripNonStoryRpgBlocks(focusQuery, { stripBilingual: true });
   const sceneSignals = extractSceneSignals(cleanedScene, lexicon, dossierPeople, cleanedFocusQuery);
   const historyIntent = memoryHistoryIntent(cleanedFocusQuery);
+  const pendingCast = new Set(sceneSignals.pendingPeople.map(n=>foldName(canonical(n))));
 
   // Determine on-stage / active people & quarantine casual off-stage mentions BEFORE conceptual expansion!
   const activePeople = new Set();
@@ -1038,7 +1077,8 @@ export async function recallMemoryMemo2(cards, query, settings, {
   }
 
   // Build Entity-Concept Graph & Conceptual Query Expansion (casual off-stage mentions quarantined!)
-  const graph = buildEntityConceptGraph(activeCards, lexicon);
+  const view = archiveProjection(vectorAdapter || reranker ? null : indexCache, scopeKey, revision, activeCards, lexicon, playerName, castingOverrides);
+  const graph = view.graph ??= buildEntityConceptGraph(activeCards, lexicon);
   const expansion = expandConceptualQuery(cleanedFocusQuery, lexicon, graph, {
     dictResult: preDictHit,
     excludedOwners: casualPeople,
@@ -1062,6 +1102,22 @@ export async function recallMemoryMemo2(cards, query, settings, {
     }
   }
 
+  const commonTerms = new Set();
+  if (!historyIntent && !expansion.explicitTitleRoots.length && !expansion.ownerConceptPairs.length && !expansion.direct.length && expansion.rareQueryTerms.length) {
+    const corpus = view.corpus ??= graph.events.map(c=>foldName([c.title,c.location,c.description,...(c.searchCues??[]),...(c.participants??[])].join(' ')));
+    const actors = new Set([...presentPeople,...pendingCast]);
+    let concrete = false;
+    for (const term of expansion.rareQueryTerms) {
+      if (actors.has(term)) continue;
+      let df=0;
+      for (const body of corpus) if (body.includes(term) && ++df>corpus.length*0.05) break;
+      if (df>corpus.length*0.05) commonTerms.add(term);
+      else if (df && (expansion.dictEntityTerms.includes(term) || expansion.conceptTerms.includes(term))) concrete=true;
+    }
+    if (concrete) commonTerms.clear();
+  }
+  expansion.commonTerms = commonTerms;
+
   // Anchor Hot/Warm/Cold boundaries to latestSummarizedFloor (fixes F942 vs F860 gap!)
   const storyCards = activeCards.filter(c => !c.isFocusArchive && ['events', 'summaryView'].includes(c.category));
   const latestSummarizedFloor = storyCards.reduce((f, c) => Math.max(f, cardMaxFloor(c)), 0);
@@ -1077,19 +1133,59 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const recentBudget = budget(settings.recentBudgetUnits, 6000);
   const activeStateBudget = budget(settings.activeStateBudgetUnits, 3000);
   const coldBudget = budget(settings.coldRecallBudgetUnits, 3500);
+  const remote = new Set();
+  if (triggeredCast.length) {
+    const known = new Set((lexicon.entries ?? []).filter(isScenePerson).map(e=>e.name));
+    for (const actor of triggeredCast) {
+      const key = foldName(actor);
+      if (known.has(actor) && !presentPeople.has(key) && canonical(actor)===actor) remote.add(key);
+      if (remote.size===4) break;
+    }
+  }
+  const eligible = remote.size ? new Set([...activePeople,...remote]) : activePeople;
+  const paired = actors => {
+    const keys = actors.map(foldName);
+    return keys.some(k=>remote.has(k)) && (keys.some(k=>presentPeople.has(k))
+      || triggeredPairs.some(pair=>pair.length===2 && pair.every(n=>remote.has(foldName(n)) && keys.includes(foldName(n)))));
+  };
+  const render = args => {
+    if (!args.epistemicGuards?.length) return renderRecallYaml(args);
+    const separate = g=>remote.has(g.whoKey);
+    const outside = args.epistemicGuards.filter(separate);
+    let core = renderRecallYaml(outside.length ? {...args,epistemicGuards:args.epistemicGuards.filter(g=>!separate(g))} : args);
+    if (outside.length) {
+      const guards = outside.map(g=>({actor:canonical(g.whoKey),epistemicGuard:stripProvenanceFloors(g.text)}));
+      core+='\n\ntriggeredCast: '+JSON.stringify(guards);
+    }
+    const clues = new Map();
+    for (const {whoKey,clue} of args.epistemicGuards) {
+      if (!clue) continue;
+      if (clue.kind==='fact' && args.characterFacts.some(p=>p.facts.some(f=>f.source_ref===clue.id))) continue;
+      const evidence=stripProvenanceFloors(clue.proof);
+      if (!evidence || core.includes(evidence)) continue;
+      clues.set(JSON.stringify([whoKey,evidence]),{actor:canonical(whoKey),evidence});
+    }
+    return clues.size ? core+'\n\npartialClues: '+JSON.stringify([...clues.values()]) : core;
+  };
   const sectionUnits = args => {
-    const yaml = renderRecallYaml({ ...args, proseCleanEnabled: settings.proseCleanEnabled !== false });
+    const yaml = render({ ...args, proseCleanEnabled: settings.proseCleanEnabled !== false });
     const pos = yaml.indexOf('\n\n');
     return pos < 0 ? 0 : estimateUnits(yaml.slice(pos));
   };
   const live = liveProjection(liveChat, latestSummarizedFloor, cleanPlayer);
-  const folded = foldThreads(activeCards.filter(c => c.category === 'commitmentChanges'));
+  const folded = view.folded ??= foldThreads(activeCards.filter(c => c.category === 'commitmentChanges'));
   const openThreads = folded.filter(t => !isTerminalThreadState(t.state) && !verifiedLiveThread(t,live).closed);
-  const consolidatedEvents = consolidateEvolvingEvents(activeCards, { includeFocus: true, lazySummary:true });
+  const consolidatedEvents = view.events ??= consolidateEvolvingEvents(activeCards, { includeFocus: true, lazySummary:true });
   const focusCards = consolidatedEvents.filter(c => c.isFocusEvent || c.isFocusArchive || c.priorityTier === 'focus');
   const nativeMacros = activeCards.filter(c => c.category === 'summaryView' && c.summaryTier === 'macro');
-  const deltas = projectEventDeltas(consolidatedEvents, nativeMacros);
-  annotateProvenance(deltas,openThreads);
+  const reusable = view.open?.length === openThreads.length && openThreads.every((t,i)=>t===view.open[i]);
+  const deltas = reusable ? view.deltas : projectEventDeltas(consolidatedEvents, nativeMacros);
+  if (!reusable) {
+    annotateProvenance(deltas,openThreads);
+    view.open = openThreads;
+    view.deltas = deltas;
+    view.cold = null;
+  }
   const directoryRows = buildEventDirectory(activeCards, { starredFloors, overrides: directoryOverrides, deltaEvents: deltas });
   const priority = c => Number(c.salience || 0) + Number(c.importance || 0) / 10 + Number(!!c.provenance?.linked) + Number(isCardStarred(c,starredFloorSet));
   const newest = (a, b) => b.last - a.last || priority(b) - priority(a) || String(a.id).localeCompare(String(b.id));
@@ -1101,7 +1197,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     return list.length > 3 ? [list[0], ...list.slice(-2)] : list;
   };
   // --- TIER 2: ACTIVE RELATIONSHIPS (with knownBy!), THREADS, DIY & CLEAN CORE FACTS ---
-  const roleAnalysis = analyzeCharacterAutoRoles(activeCards, {
+  const roleAnalysis = view.roles ??= analyzeCharacterAutoRoles(activeCards, {
     dictionary: lexicon,
     castingOverrides,
     preparedEvents: consolidatedEvents,
@@ -1122,7 +1218,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   for (const c of activeCards) {
     if (c.hidden || c.is_hidden || c.category !== 'awarenessChanges' || String(c.status ?? c.knowledgeStatus).toLowerCase() !== 'known') continue;
     const k = foldName(canonical(c.person ?? c.subject ?? ''));
-    if (!k || !activePeople.has(k)) continue;
+    if (!k || !eligible.has(k)) continue;
     if (!laterKnownByPerson.has(k)) laterKnownByPerson.set(k, []);
     laterKnownByPerson.get(k).push({card:c,floor:cardMaxFloor(c)});
   }
@@ -1147,7 +1243,8 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const seenGuardKeys = new Set();
   const guardCandidates = activeCards.filter(c => c.category === 'awarenessChanges'
     && ((c.status ?? c.knowledgeStatus) !== 'known' || c.via === 'user_confirmed' || c.epistemicStatus === 'user_asserted'));
-  if (targets.terms.size) {
+  if (targets.terms.size || remote.size) {
+    const observers = new Set([...presentPeople,...remote]);
     const typed = new Set();
     for (const g of guardCandidates) {
       const parent = parentOf(g);
@@ -1156,11 +1253,11 @@ export async function recallMemoryMemo2(cards, query, settings, {
     for (const event of deltas) {
       if (!event.infoGap || event.gap?.resolved || event.hidden || event.is_hidden || event.ambiguous) continue;
       const gap = foldName(event.infoGap);
-      for (const who of presentPeople) {
+      for (const who of observers) {
         if (!gap.includes(who) || typed.has(event.id+'|'+who)) continue;
         const person = canonical(who);
         const fact = scopedGap(event.infoGap,person);
-        if (!fact || !targets.match(who,fact,event)?.direct) continue;
+        if (!fact || (!remote.has(who) && !targets.match(who,fact,event)?.direct)) continue;
         guardCandidates.push({ ...event, category:'awarenessChanges', eventRef:event.id, id:'gap:'+event.id+'|'+who,
           person, knowledge:fact, status:'explicitly_unaware', derived:true });
       }
@@ -1174,7 +1271,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     if (!['explicitly_unaware', 'mistaken'].includes(status) && !isUserConfirmedKnown) continue;
     const who = canonical(String(c.person ?? c.subject ?? '').trim());
     const whoKey = foldName(who);
-    if (!who || !activePeople.has(whoKey)) continue;
+    if (!who || !eligible.has(whoKey)) continue;
     const rawFact = narrativeText(c.knowledge ?? c.fact ?? c.content ?? c.description).trim();
     const fact = (c.derived ? rawFact : guardText(c, c.person || c.subject || who, rawFact)).split('；')
       .filter(part => isUserConfirmedKnown || !isContradictedLater(whoKey,cardMaxFloor(c),part,c)).join('；');
@@ -1185,12 +1282,13 @@ export async function recallMemoryMemo2(cards, query, settings, {
     const event = parentOf(c);
     if (!isUserConfirmedKnown && event && (event.gap?.resolved || !targets.compatible(event,c))) continue;
     const proof = !isUserConfirmedKnown && targets.match(whoKey,fact,event,c);
-    const contentHit = expansion.rareQueryTerms.some(t => !activePeople.has(t) && factFold.includes(t))
+    const contentHit = expansion.rareQueryTerms.some(t => !activePeople.has(t) && factFold.includes(t)
+      && (presentPeople.has(whoKey) || !expansion.words.has(t) || expansion.direct.includes(t) || expansion.dictEntityTerms.includes(t)))
       || expansion.associatedTitles.some(t => factFold.includes(t));
     const topicHit = proof && event?.searchCues?.some(cue=>expansion.rareQueryTerms.some(t=>
       !targets.terms.has(t) && !targets.terms.get(proof.target).some(n=>n.includes(t)) && foldName(cue).includes(t)));
     const importance = c.importanceLevel ?? (isUserConfirmedKnown ? 4 : 3);
-    if (!isUserConfirmedKnown && (floor < 0 || (!presentPeople.has(whoKey) && !contentHit))) continue;
+    if (!isUserConfirmedKnown && (floor < 0 || (!presentPeople.has(whoKey) && !remote.has(whoKey) && !contentHit))) continue;
     const dedupe = `${whoKey}|${status}|${factFold}`;
     if (seenGuardKeys.has(dedupe)) continue;
     seenGuardKeys.add(dedupe);
@@ -1208,11 +1306,28 @@ export async function recallMemoryMemo2(cards, query, settings, {
   }
   epistemicGuards.sort((a, b) => Number(b.isUserConfirmed) - Number(a.isUserConfirmed) || Number(b.direct) - Number(a.direct)
     || Number(!!b.target) - Number(!!a.target) || Number(b.topicHit) - Number(a.topicHit)
-    || b.queryHit - a.queryHit || b.floor - a.floor || b.importance - a.importance);
+    || b.queryHit - a.queryHit || Number(remote.has(b.whoKey) && !!b.event?.provenance?.linked)-Number(remote.has(a.whoKey) && !!a.event?.provenance?.linked) || b.floor - a.floor || b.importance - a.importance);
   const retainedIds = retainEvidence(activeCards,[...openThreads,...epistemicGuards.map(g=>g.card)]);
-  const allRelChains = buildRelationshipChains(activeCards, activePeople, canonical, roleWeightOf, retainedIds);
   expansion.player = foldName(canonical(cleanPlayer));
-  const allActiveThreads = buildActiveThreads(activeCards, activePeople, expansion.rareQueryTerms, canonical, { warmCutoff, live, playerKey: expansion.player, presentPeople, folded });
+  const sceneFold = foldName(cleanedScene);
+  const mentioned = (text,k) => {
+    if (k.length < 2) return false;
+    for (let i=text.indexOf(k); i>=0; i=text.indexOf(k,i+1)) if (nameMentionAt(text,k,i)) return true;
+    return false;
+  };
+  const relevant = k => k !== expansion.player && (eligible.has(k) || mentioned(sceneFold,k) || expansion.rareQueryTerms.includes(k));
+  const allRelChains = buildRelationshipChains(activeCards, eligible, canonical, roleWeightOf, retainedIds)
+    .filter(r=>!expansion.player || r.lastFloor>=hotCutoff || r.pair.some(n=>relevant(foldName(n))) || r.cardIds.some(id=>retainedIds.has(id)));
+  const allActiveThreads = buildActiveThreads(activeCards, eligible, expansion.rareQueryTerms.filter(t=>!commonTerms.has(t)), canonical, { warmCutoff, live, playerKey: expansion.player, presentPeople, folded });
+  if (remote.size || pendingCast.size) {
+    allRelChains.sort((a,b)=>Number(paired(b.pair))-Number(paired(a.pair)));
+    const tier = t => {
+      const actors = t.knownBy.map(n=>canonical(n));
+      if (paired(actors)) return 2;
+      return Number(actors.some(n=>remote.has(foldName(n)) || pendingCast.has(foldName(n))));
+    };
+    allActiveThreads.sort((a,b)=>tier(b)-tier(a));
+  }
   const loops = [...live.pending.values(), ...allActiveThreads];
   const allDiyItems = buildDiyRecallItems(activeCards, customModules, activePeople, expansion.rareQueryTerms, canonical);
 
@@ -1225,7 +1340,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     for (const subj of characterRecordSubjects(c)) {
       const canon = canonical(subj);
       const key = foldName(canon);
-      if (!activePeople.has(key)) {
+      if (!eligible.has(key)) {
         if (casualPeople.has(key) && casualDeferredDecisions.length < 8) {
           casualDeferredDecisions.push({
             id: c.id,
@@ -1253,37 +1368,49 @@ export async function recallMemoryMemo2(cards, query, settings, {
     const rWeight = roleWeightOf(key);
     const explicitlyQueried = key.length >= 2 && queryFold.includes(key);
     // Mob (龙套, weight 1) never consumes standing core-fact budget unless explicitly queried
-    if (rWeight <= 1 && !presentPeople.has(key) && !explicitlyQueried && !live.facts.some(f=>canonical(f.entity) === subject)) continue;
+    if (rWeight <= 1 && !remote.has(key) && !pendingCast.has(key) && !presentPeople.has(key) && !explicitlyQueried && !live.facts.some(f=>canonical(f.entity) === subject)) continue;
     const factLimit = Infinity;
     const liveFacts = live.facts.filter(f => foldName(canonical(f.entity)) === key);
-    const cleaned = cleanLegacyCharacterFacts(fCards, { query: cleanedFocusQuery, limit: factLimit, asOf: live.asOf, liveFacts, excludeLive: delivered, includeHistorical: explicitlyQueried, retainedIds });
+    const cleaned = cleanLegacyCharacterFacts(fCards, { projection: true, query: cleanedFocusQuery, limit: factLimit, asOf: live.asOf, liveFacts, excludeLive: delivered, includeHistorical: explicitlyQueried, retainedIds });
     if (cleaned.length) {
       allCharFacts.push({
         subject,
         facts: cleaned,
         isPresent: presentPeople.has(key),
+        triggered: remote.has(key) || pendingCast.has(key),
+        focused: explicitlyQueried || key === expansion.player,
         roleWeight: rWeight,
       });
     }
   }
-  allCharFacts.sort((a, b) => Number(b.isPresent) - Number(a.isPresent) || b.roleWeight - a.roleWeight);
+  allCharFacts.sort((a, b) => Number(b.isPresent) - Number(a.isPresent) || Number(b.focused) - Number(a.focused) || b.roleWeight - a.roleWeight);
 
   const chosenRels = [], chosenThreads = [], chosenDiy = [], chosenFacts = [], chosenGuards = [];
   const activeRejected = [];
-  const crowd = Math.max(1, presentPeople.size);
+  const crowd = Math.max(1, presentPeople.size + remote.size);
   const factor = Math.max(1, Math.ceil(Math.sqrt(crowd)));
   const factRows = [];
   for (const row of allCharFacts) {
-    const current = row.facts.findIndex(f=>!f.historical);
-    if (current>0) row.facts.unshift(...row.facts.splice(current,1));
-    row.facts.forEach((f,i)=>factRows.push({subject:row.subject, facts:[f], index:i}));
+    const latest = new Map();
+    for (const fact of row.facts) {
+      const previous = latest.get(fact.label);
+      if (!previous || previous.floor < fact.floor) latest.set(fact.label,fact);
+    }
+    const ranked = row.facts.map(f => {
+      const dated = f.historical && f.key === 'K_ID' && latest.get(f.label) === f;
+      const primary = (row.isPresent || row.triggered) && (!f.historical || dated);
+      const rank = f.historical ? (dated ? 1 : 3) : row.isPresent || row.triggered ? 0 : 2;
+      return {subject:row.subject, facts:[f], primary, rank, focused:row.focused, triggered:row.triggered};
+    });
+    ranked.sort((a,b)=>a.rank-b.rank);
+    ranked.forEach((r,index)=>factRows.push({...r,index}));
   }
-  factRows.sort((a,b)=>a.index-b.index);
+  factRows.sort((a,b)=>a.rank-b.rank || a.index-b.index || Number(b.triggered)-Number(a.triggered));
   const guardCountByActor = new Map();
   const prioritizedGuards = [], passiveFirst = [], passiveSecond = [];
   for (const g of epistemicGuards) {
     const count = guardCountByActor.get(g.whoKey) ?? 0;
-    if (g.target || g.queryHit || g.isUserConfirmed) {
+    if (g.target || g.queryHit || g.isUserConfirmed || (!count && remote.has(g.whoKey))) {
       prioritizedGuards.push(g);
       guardCountByActor.set(g.whoKey, count + 1);
     } else if (count === 0) {
@@ -1297,6 +1424,10 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const passiveGuardCap = Math.max(4, Math.min(6, crowd + 2));
   const passiveOrdered = [...passiveFirst, ...passiveSecond];
   const guardRows = [...prioritizedGuards, ...passiveOrdered.slice(0, Math.max(0, passiveGuardCap - prioritizedGuards.length))];
+  pairGuardClues(guardRows,allActiveThreads,settings.personaEnabled===false?[]:allCharFacts,deltas,activeCards,canonical,lexicon,view,r=>renderThreadParts(r,260));
+  const pairedFacts = new Set(guardRows.filter(g=>g.clue?.kind==='fact').map(g=>g.clue.id));
+  if (pairedFacts.size) factRows.sort((a,b)=>Number(pairedFacts.has(b.facts[0].source_ref))-Number(pairedFacts.has(a.facts[0].source_ref)));
+  const passive = g=>!g.target && !g.queryHit && !g.isUserConfirmed && !remote.has(g.whoKey);
   const guardPassiveBudget = Math.max(280, Math.floor(activeStateBudget * 0.25));
   const lanes = [
     ['guards',guardRows,chosenGuards,1,g=>g.text],
@@ -1336,11 +1467,21 @@ export async function recallMemoryMemo2(cards, query, settings, {
   };
   let activeUsed = 0;
   let passiveGuardUsed = 0;
+  const buddy = clue => {
+    if (!clue || clue.kind==='event') return;
+    const lane=pending.find(l=>l.kind===(clue.kind==='thread'?'threads':'facts'));
+    const index=lane?.queue.findIndex(e=>(e.item.id??e.item.facts?.[0].source_ref)===clue.id);
+    if (index>=0) return {lane,index,cost:lane.queue[index].cost};
+  };
+  const linked = item=>chosenGuards.some(g=>g.clue &&
+    (g.clue.kind==='thread' && g.clue.id===item.id ||
+      g.clue.kind==='fact' && item.facts?.some(f=>f.source_ref===g.clue.id)));
   const accept = (lane,available) => {
     if (available<lane.minimum) return false;
     const i = lane.queue.findIndex(e=>{
       if (e.cost>available) return false;
-      if (lane.kind==='guards' && !e.item.target && !e.item.queryHit && !e.item.isUserConfirmed) {
+      if (lane.kind==='guards' && e.cost+(buddy(e.item.clue)?.cost??0)>available) return false;
+      if (lane.kind==='guards' && passive(e.item)) {
         return lane.accepted.length===0 || passiveGuardUsed + e.cost <= guardPassiveBudget;
       }
       return true;
@@ -1348,8 +1489,16 @@ export async function recallMemoryMemo2(cards, query, settings, {
     if (i<0) return false;
     const [next] = lane.queue.splice(i,1);
     const entry = next.fullCost<=available ? {item:next.full,cost:next.fullCost} : next;
+    const companion=lane.kind==='guards' && buddy(entry.item.clue);
+    if (companion) {
+      const {lane:other,index}=companion;
+      const [peer]=other.queue.splice(index,1);
+      other.accepted.push(peer);
+      if (other.kind==='threads') other.picked.push(peer.item);
+      activeUsed+=peer.cost;
+    }
     lane.accepted.push(entry);
-    if (lane.kind==='guards' && !entry.item.target && !entry.item.queryHit && !entry.item.isUserConfirmed) passiveGuardUsed += entry.cost;
+    if (lane.kind==='guards' && passive(entry.item)) passiveGuardUsed += entry.cost;
     if (lane.kind!=='facts') lane.picked.push(entry.item);
     activeUsed += entry.cost;
     return true;
@@ -1375,7 +1524,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   activeUsed = activeCost();
   if (activeUsed<activeStateBudget && fill()) activeUsed = activeCost();
   while (activeUsed>activeStateBudget) {
-    const candidates = pending.filter(l=>l.accepted.length);
+    const candidates = pending.filter(l=>l.accepted.length && !linked(l.accepted.at(-1).item));
     const lane = candidates.sort((a,b)=>Number(b.accepted.length>1)-Number(a.accepted.length>1) ||
       b.accepted.length/b.weight-a.accepted.length/a.weight)[0];
     if (!lane) break;
@@ -1383,6 +1532,43 @@ export async function recallMemoryMemo2(cards, query, settings, {
     if (lane.kind!=='facts') lane.picked.pop();
     activeUsed = activeCost();
   }
+  const factLane = pending.find(l=>l.kind==='facts');
+  let focusLoan = 0;
+  if (factLane && !focusCards.length && focusBudget && activeStateBudget) {
+    const ceiling = activeStateBudget + Math.min(focusBudget,activeStateBudget);
+    const before = factLane.accepted.length;
+    const candidates = factLane.queue.filter(e=>e.item.primary)
+      .sort((a,b)=>Number(b.item.focused)-Number(a.item.focused));
+    for (const entry of candidates) {
+      if (activeUsed + entry.cost > ceiling) continue;
+      activeUsed += entry.cost;
+      factLane.accepted.push(entry);
+    }
+    if (factLane.accepted.length > before) {
+      activeUsed = activeCost();
+      while (activeUsed > ceiling && factLane.accepted.length > before) {
+        factLane.accepted.pop();
+        activeUsed = activeCost();
+      }
+      const added = new Set(factLane.accepted.slice(before));
+      factLane.queue = factLane.queue.filter(e=>!added.has(e));
+    }
+  }
+  const relLane = pending.find(l=>l.kind==='relationships');
+  if (relLane && !focusCards.length && focusBudget && activeStateBudget) {
+    const ceiling=activeStateBudget+Math.min(focusBudget,activeStateBudget);
+    for (const entry of relLane.queue.slice()) {
+      const pair=entry.item.pair;
+      if (!paired(pair) && !pair.every(n=>presentPeople.has(foldName(n)) || pendingCast.has(foldName(n)))) continue;
+      if (activeUsed+entry.cost>ceiling) continue;
+      chosenRels.push(entry.item);
+      const used=activeCost();
+      if (used>ceiling) { chosenRels.pop(); continue; }
+      activeUsed=used;
+      relLane.queue.splice(relLane.queue.indexOf(entry),1);
+    }
+  }
+  focusLoan = Math.max(0,activeUsed-activeStateBudget);
   for (const lane of pending) {
     if (lane.queue.length) activeRejected.push({lane:lane.kind,count:lane.queue.length,reason:'budget'});
   }
@@ -1585,8 +1771,12 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const toCold = recent.filter(c=>!hotIds.has(c.id) && !warmIds.has(c.id)).sort(protectedFirst);
 
   // --- TIER 3 & PRIORITY 0: COLD MULTI-SIGNAL WEIGHTED RECALL + FOCUS ARCHIVES ---
+  if (!view.cold || view.cutoff !== warmCutoff) {
+    view.cold = consolidateEvolvingEvents(older, { includeFocus: false, lazySummary:true });
+    view.cutoff = warmCutoff;
+  }
   const coldPool = [
-    ...consolidateEvolvingEvents(older, { includeFocus: false, lazySummary:true }),
+    ...view.cold,
     // Also allow searching archived/completed threads if queried directly
     ...activeCards.filter(c => c.category === 'commitmentChanges' && isTerminalThreadState(c.state) && cardMaxFloor(c) < warmCutoff),
     // Also allow searching legacy standalone awareness records ONLY when explicitly topic-matched and not already covered by Hot/Warm events.
@@ -1609,7 +1799,10 @@ export async function recallMemoryMemo2(cards, query, settings, {
       threads: [...new Set(refs.flatMap(p=>p.threads ?? []))]
     };
   }
-  const context = sceneBridges(expansion, coldEvents, presentPeople, loops, canonical, cleanPlayer, live.recentActors);
+  expansion.features = view.features ??= new WeakMap();
+  expansion.present = presentPeople;
+  const bridgeQuery = commonTerms.size ? {...expansion,dictEntityTerms:expansion.dictEntityTerms.filter(t=>!commonTerms.has(t))} : expansion;
+  const context = sceneBridges(bridgeQuery, coldEvents, presentPeople, loops, canonical, cleanPlayer, live.recentActors);
   expansion.epistemic = epistemicBridges(coldEvents,targets,chosenGuards,presentPeople,isContradictedLater,cardMaxFloor);
   expansion.bridges = context.bridges;
   const { focusHits, coldHits, trace: onlineTrace } = await scoreColdAndFocusCandidates({
@@ -1782,7 +1975,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     coldDirectoryLines: coldDirectory.lines,
     proseCleanEnabled: settings.proseCleanEnabled !== false,
   };
-  let yamlText = renderRecallYaml(baseRenderArgs);
+  let yamlText = render(baseRenderArgs);
 
   let chosenRawSnippets = [];
   if (settings.rawDetailSniperEnabled !== false && Array.isArray(liveChat) && liveChat.length > 12) {
@@ -1802,7 +1995,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       excludedTags: extraExcludedTags,
     });
     if (chosenRawSnippets.length) {
-      yamlText = renderRecallYaml({ ...baseRenderArgs, rawDetailSnippets: chosenRawSnippets });
+      yamlText = render({ ...baseRenderArgs, rawDetailSnippets: chosenRawSnippets });
     }
   }
 
@@ -1810,14 +2003,16 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const finalCost = () => yamlText ? estimateUnits(yamlText) : 0;
   while (chosenRawSnippets.length && finalCost() > envelope) {
     chosenRawSnippets.pop();
-    yamlText = renderRecallYaml({...baseRenderArgs,rawDetailSnippets:chosenRawSnippets});
+    yamlText = render({...baseRenderArgs,rawDetailSnippets:chosenRawSnippets});
   }
   if (finalCost() > envelope) {
     const drop = [coldDirectory.lines, chosenDiy, chosenRels, chosenThreads, chosenFacts, chosenGuards, chosenCold, chosenWarm, chosenHot, chosenFocus];
     for (const list of drop) {
       while (list.length && finalCost() > envelope) {
-        list.pop();
-        yamlText = renderRecallYaml(baseRenderArgs);
+        const index=list===chosenThreads || list===chosenFacts ? list.findLastIndex(item=>!linked(item)) : list.length-1;
+        if(index<0)break;
+        list.splice(index,1);
+        yamlText = render(baseRenderArgs);
       }
     }
     if (finalCost() > envelope) yamlText = '';
@@ -1857,7 +2052,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     query: cleanedFocusQuery,
     text: yamlText,
     timeFocusText: '',
-    cards: packedCards,
+    cards: view.cards ? clone(packedCards) : packedCards,
     usedUnits,
     candidateCount: coldPool.length + focusCards.length + hotCandidates.length + warmCandidates.length,
     degraded: onlineTrace.vector?.status === 'fallback' || onlineTrace.rerank?.status === 'fallback',
@@ -1877,6 +2072,11 @@ export async function recallMemoryMemo2(cards, query, settings, {
       windows: { hotCutoff, warmCutoff, latestSummarizedFloor },
       coverage,
       activePeople: [...activePeople],
+      presentPeople: [...presentPeople],
+      pendingCast: [...pendingCast],
+      secondaryPeople: sceneSignals.secondaryPeople.map(n=>foldName(canonical(n))),
+      commonTermCount: commonTerms.size,
+      triggeredCast: [...remote].map(canonical),
       live: { delivered, tick: live.tick, asOf: live.asOf, pending: live.pending.size, closed: live.closed.size,
         overrides: live.facts.map(f => f.field), keepsakes: live.keepsakes?.length ?? 0 },
       activeRejected,
@@ -1884,6 +2084,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       historicalFacts: chosenFacts.flatMap(row=>row.facts.filter(f=>f.historical).map(f=>({key:f.key,floor:f.floor}))),
       overflowRefs: [...chosenHot,...chosenCold].flatMap(i=>i.overflowRefs ?? []),
       retainedIds:[...retainedIds],
+      partialClues: chosenGuards.filter(g=>g.clue).map(g=>({guard:g.id,who:g.whoKey,kind:g.clue.kind,id:g.clue.id})),
       guardFloors: chosenGuards.map(g => g.floor),
       guardSources: chosenGuards.map(g => ({id:g.id, status:g.card.status, floor:g.floor, length:g.text.length, queryHit:g.queryHit, target:g.target})),
       cast: context.cast,
@@ -1911,6 +2112,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
         ownerConceptPairs: expansion.ownerConceptPairs.map(p => `${p.rawOwner}+${p.rawConcept}`),
       },
       budget: {
+        focusLoan,
         totalBudgetUnits: focusBudget + recentBudget + activeStateBudget + coldBudget + directoryBudget,
         usedUnits,
         focusUsed,

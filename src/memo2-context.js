@@ -298,6 +298,154 @@ export function eventGap(item, active, canonical, warmCutoff, maxFloor, known) {
   return picked.join('；');
 }
 
+export function pairGuardClues(guards,threads,people,events,cards,canonical,lexicon,cache={},project=r=>({content:r.content})) {
+  if (!guards.length) return;
+  const key=n=>foldName(canonical(text(n)));
+  const forms=cache.forms ??= new Map();
+  if (!forms.size) {
+    for (const e of lexicon.entries ?? []) {
+      if (e.disabled || !e.name) continue;
+      const id=foldName(e.name);
+      const conflict=new Set(list(e.ambiguous).map(foldName));
+      for (const word of [id,...list(e.aliases).map(foldName)]) {
+        if (!word || word.length<2) continue;
+        for(const token of [word,...word.split(/[\s.\u00b7\u30fb-]+/u)]){
+          if(token.length<2)continue;
+          forms.set(token,conflict.has(word)||conflict.has(token)||forms.has(token)&&forms.get(token)!==id ? null : id);
+        }
+      }
+    }
+  }
+  const resolve=n=>{
+    const word=foldName(text(n));
+    return forms.has(word)?forms.get(word):key(n);
+  };
+  const source=cache.sources ??= new Map(cards.map(c=>[c.id,c]));
+  const includes=(s,word)=>{
+    if (!word) return false;
+    for(let i=s.indexOf(word);i>=0;i=s.indexOf(word,i+word.length)) if(nameMentionAt(s,word,i))return true;
+    return false;
+  };
+  const observers=new Set(guards.filter(g=>!g.isUserConfirmed).map(g=>g.whoKey));
+  for (const t of threads) {
+    const r=t.record;
+    if (!r.history?.length) continue;
+    const audience=list(r.history.at(-1).knownBy).map(resolve).filter(n=>observers.has(n));
+    if (!audience.length) continue;
+    const readable=h=>audience.every(n=>list(h.knownBy).some(p=>resolve(p)===n)) && visible(source.get(h.ref)??h);
+    const history=r.history.filter(readable);
+    if (history.length===r.history.length) continue;
+    const initial=history[0]===r.history[0];
+    if (history.at(-1)!==r.history.at(-1)) continue;
+    const immutable_anchor=initial?r.immutable_anchor:{};
+    const mutable_progress={delta:history.at(-1)?.body};
+    const content=unique(history.map(h=>h.body)).join('\n');
+    const participants=unique(history.flatMap(h=>list(source.get(h.ref)?.participants))).map(canonical);
+    const record={...r,immutable_anchor,mutable_progress,history,content,participants};
+    const knownBy=t.knownBy.filter(n=>history.every(h=>list(h.knownBy).some(p=>resolve(p)===resolve(n))));
+    Object.assign(t,project(record),{participants,knownBy,record});
+  }
+  const priority=new Map();
+  const participants=new Map();
+  const known=new Map();
+  for (const g of guards) {
+    if (g.isUserConfirmed) continue;
+    const who=g.whoKey;
+    if (!participants.has(who)) {
+      const denied=new Set();
+      for (const c of cards) {
+        if (c.category!=='awarenessChanges'||!visible(c)||c.resolved||resolve(c.person??c.subject)!==who||
+          !['explicitly_unaware','mistaken'].includes(c.status??c.knowledgeStatus)) continue;
+        for (const id of [c.eventRef,...list(c.eventRefs)]) if (id) denied.add(id);
+      }
+      participants.set(who,threads.filter(t=>{
+        const latest=t.record.history?.at(-1);
+        const people=latest?list(latest.knownBy):list(t.record.knownBy).length?t.record.knownBy:t.participants;
+        return people.some(n=>resolve(n)===who);
+      }));
+      known.set(who,events.filter(e=>!denied.has(e.id)&&list(e.knownBy).some(n=>resolve(n)===who)).sort((a,b)=>b.last-a.last));
+    }
+    const valid=r=>r && visible(r) && !r.ambiguous && !r.revoked && !r.expired && compatible(g.card,r)
+      && (r.knownBy==null || Array.isArray(r.knownBy) && (!r.knownBy.length || r.knownBy.some(n=>resolve(n)===who)))
+      && !list(r.awareness).some(a=>resolve(a.person??a.subject)===who && ['explicitly_unaware','mistaken'].includes(a.status??a.knowledgeStatus));
+    const parent=g.event;
+    const ids=new Set([g.card.thread_id,...list(g.card.thread_ids),...list(parent?.provenance?.threads)].filter(Boolean));
+    const declared=g.target || g.card.target || parent?.gap?.target || parent?.target;
+    const parentId=parent?.id ?? g.card.eventRef;
+    const shared=r=>!!parentId && (r.eventRef===parentId || list(r.eventRefs).includes(parentId) || list(r.proof_refs).some(p=>refKey(p)===parentId));
+    const targets=new Set();
+    const target=resolve(declared);
+    if (target && target!==who) targets.add(target);
+    if (!text(declared)) {
+      const claim=foldName(g.text);
+      for (const [word,id] of forms) if (id && id!==who && includes(claim,word)) targets.add(id);
+      if (!targets.size) {
+        for (const n of [parent?.subject,parent?.object,...list(parent?.participants)]) {
+          const id=resolve(n);
+          if (id && id!==who && (n===parent?.subject || n===parent?.object || includes(foldName(parent?.title),foldName(n)))) targets.add(id);
+        }
+      }
+      if (!targets.size && parent) {
+        const body=foldName([parent.title,parent.description].filter(Boolean).join(' '));
+        const mentioned=new Set();
+        for (const [word,id] of forms) if (id && id!==who && includes(body,word)) mentioned.add(id);
+        if (mentioned.size===1) targets.add([...mentioned][0]);
+      }
+    }
+    const words=new Set(targets);
+    if (targets.size) for(const [word,id] of forms) if(targets.has(id))words.add(word);
+    const matches=s=>{
+      const value=foldName(text(s));
+      for(const word of words)if(includes(value,word))return true;
+      return false;
+    };
+    const clause=s=>{
+      const value=text(s);
+      return value.split(/(?<=[.!?;\u3002\uff01\uff1f\uff1b])|\n/u).find(matches)?.trim();
+    };
+    const use=(kind,id,proof)=>{
+      if (!id || !text(proof)) return;
+      g.clue={kind,id,proof};
+    };
+    for (const t of participants.get(who)) {
+      const r=t.record;
+      if (!valid(r) || !open(r)) continue;
+      const explicit=ids.has(identity(r)) || shared(r);
+      if(g.clue && !explicit)continue;
+      const proof=clause(t.content) || clause(t.title) || clause(r.content);
+      if (!explicit && !proof && !targets.has(resolve(r.target)) && !t.participants.some(n=>targets.has(resolve(n)))) continue;
+      use('thread',t.id,proof || t.progress || t.content || t.title);
+      if (explicit) break;
+    }
+    if (g.clue) {
+      if (!priority.has(g.clue.id)) priority.set(g.clue.id,priority.size);
+      continue;
+    }
+    for (const f of people.find(p=>key(p.subject)===who)?.facts ?? []) {
+      const r=source.get(f.source_ref);
+      if (f.historical || !valid(r) || (f.holder||r.holder) && resolve(f.holder||r.holder)!==who) continue;
+      const proof=clause(f.value);
+      if (!proof && !ids.has(f.thread_ref) && !shared(r) && ![r.target,r.from,r.giver].some(n=>targets.has(resolve(n)))) continue;
+      use('fact',f.source_ref,proof || f.value);
+      break;
+    }
+    if (g.clue || (!targets.size && !ids.size)) continue;
+    for (const e of known.get(who)) {
+      if (!valid(e) || e.id===parent?.id || e.id===g.card.eventRef ||
+          e.claim_id && e.claim_id===g.card.claim_id || scopedGap(e.infoGap,canonical(who))) continue;
+      const proof=clause(e.description) || clause(e.title) ||
+        (list(e.thread_ids).some(id=>ids.has(id)) ? text(e.title) : '');
+      if (!proof) continue;
+      use('event',e.id,proof);
+      break;
+    }
+  }
+  if (priority.size) {
+    const rank=id=>priority.get(id)??Infinity;
+    threads.sort((a,b)=>rank(a.id)-rank(b.id));
+  }
+}
+
 export function epistemicTargets(query, entries, canonical, present, casual) {
   const folded = foldName(query);
   const spellings = new Map();
@@ -597,7 +745,7 @@ export function sceneBridges(expansion, events, people, loops, canonical, player
   const names = keys(list(expansion.dictEntityTerms)).filter(coactor);
   const named = unique([...names,...[...actorDF.keys()].filter(n=>n.length>=2 && query.includes(n) && coactor(n))]);
   const current = keys([...people]);
-  const cast = unique([...named, ...current, ...keys(recent)]).filter(coactor).slice(0,6);
+  const cast = unique([...named, ...keys(recent), ...current]).filter(coactor).slice(0,6);
   const bridges = new Map();
   const terms = [...list(expansion.dictEntityTerms),...list(expansion.direct)].map(canon);
   const targeted = list(expansion.ownerConceptPairs).length || list(expansion.explicitTitleRoots).length ||

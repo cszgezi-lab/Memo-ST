@@ -3,7 +3,7 @@ import { clone, sha256, estimateUnits, stableStringify, withTimeout } from '../u
 import { recallMemory, recordDescription, selectRecallCardsAsync, prepareRecallIndex } from '../product-memory.js';
 import { sceneClockFromMessages } from '../temporal.js';
 import { mvuContext } from '../product-custom-modules.js';
-import { sceneRecallQuery, sceneClockForRequest, injectionTiming, resolveInjectionIndex } from '../product-recall-packing.js';
+import { sceneRecallQuery, sceneClockForRequest, injectionTiming, resolveInjectionIndex, externalPromptBlocks, turnPromptDelta } from '../product-recall-packing.js';
 import { injectionRequestMetadata } from '../product-injection-log.js';
 import { embeddingVectors } from '../product-vector-indexer.js';
 import { rerankDocument } from '../product-recall-policy.js';
@@ -11,6 +11,33 @@ import { rerankDocument } from '../product-recall-policy.js';
 /** recall orchestration. Dependencies are limited by service-contracts.js. */
 export function createRecallService(appScope) {
 let lastTurnRecall=null;
+let promptCache=null, promptRevision=0;
+const recallScope=()=>appScope.core.session?.archiveBranchId ? [appScope.boundScope,appScope.core.session.archiveBranchId] : appScope.boundScope;
+
+function sensePrompt(blocks,root,source,dictionary) {
+  const serial=++promptRevision;
+  const key='memo.cast.v1.'+sha256(recallScope()).slice(0,24);
+  let store, raw;
+  try {
+    store=(appScope.host.document?.defaultView ?? globalThis.window)?.localStorage;
+    raw=store?.getItem(key);
+  } catch {}
+  let prior=promptCache?.key===key ? promptCache.value : null;
+  if (raw && raw!==promptCache?.raw) {
+    try { prior=JSON.parse(raw); } catch { prior=null; }
+  }
+  const turn=source ? sha256([source.index,source.hash,source.version]).slice(0,24) : null;
+  const {next,...signals}=turnPromptDelta(blocks,prior,dictionary,turn,root);
+  return {signals,commit(){
+    if (!next || serial!==promptRevision) return;
+    const encoded=JSON.stringify(next);
+    try { if (store && store.getItem(key)!==raw) return; } catch {}
+    promptCache={key,value:next,raw:encoded};
+    if (encoded!==raw) {
+      try { store?.setItem(key,encoded); } catch {}
+    }
+  }};
+}
 
 function captureRecallSnapshot(){
     if(appScope.currentMemoryMutation())return null;
@@ -40,7 +67,7 @@ async function warmRecall() {
     const token = appScope.epoch, revision = appScope.recallRevision;
     const cards = [...appScope.state.cards, ...appScope.knowledgeCache.filter(card => !appScope.state.hidden.includes(card.id))];
     try {
-      await prepareRecallIndex(appScope.recallCache, cards, appScope.core.settings, { scopeKey: stableStringify(appScope.boundScope), revision });
+      await prepareRecallIndex(appScope.recallCache, cards, appScope.core.settings, { scopeKey: stableStringify(recallScope()), revision });
       if(appScope.workspace?.isCurrent())appScope.assertCurrent(token);
     } catch (error) {
       if (token === appScope.epoch && revision === appScope.recallRevision) throw error;
@@ -56,7 +83,7 @@ function externalState({full=false}={}) {
     const result=JSON.stringify(values);return full||result.length<=4000?result:'所选外部状态过长，请缩小字段路径';
   }
 
-async function preview(query, { online = false, context='',characterContext=context,sceneContext='',playerSpeaker='',clock=null,snapshot=null,dossierPeople=[],dossierProfiles=[],excludeCardIds=null,includeDirectory=true,signal,publish=true,throughFloor=null,systemBlocks=[] } = {}) {
+async function preview(query, { online = false, context='',characterContext=context,sceneContext='',playerSpeaker='',clock=null,snapshot=null,dossierPeople=[],dossierProfiles=[],excludeCardIds=null,includeDirectory=true,signal,publish=true,throughFloor=null,systemBlocks=[],triggeredCast=[],triggeredPairs=[] } = {}) {
     appScope.assertCurrent(); if(appScope.state.stale) throw new Error('正文已修改，先重新整理');
     if(appScope.currentMemoryMutation())throw appScope.pendingMemoryMutation();
     if (appScope.recallBusy&&!snapshot) throw new Error('记忆正在更新，请稍后检索');
@@ -92,7 +119,7 @@ async function preview(query, { online = false, context='',characterContext=cont
         const html=json.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
         return systemBlocks.some(text=>text.includes(json)||text.includes(html));
       }) ?? null : null;
-    const result = await recallMemory(cards, lookup, {...settings,storyDate:clock.date??'',sceneClock:clock}, { ...(online ? await retrievalAdapters(await selectRecallCardsAsync(cards, settings,{signal:op.signal})) : {}),signal:op.signal, indexCache: appScope.recallCache, scopeKey: stableStringify(appScope.boundScope), revision, dictionary:snapshot?.dictionary??appScope.activeDictionary(),focusQuery:query,ordinaryQuery:context?[query,context].join('\n'):query,characterQuery:[query,characterContext].filter(Boolean).join('\n'),sceneContext,dossierPeople,dossierProfiles,playerSpeaker:resolvedPlayerSpeaker,castingOverrides,customModules:appScope.state.modules,starredFloors:snapshot?.starredFloors??appScope.state.starredFloors??[],directoryOverrides:snapshot?.directoryOverrides??appScope.state.directoryOverrides??{},excludeCardIds,includeDirectory,liveChat,deliveredState,...(settings.skillEvidenceEnabled===true?{playerName}:{} ) });
+    const result = await recallMemory(cards, lookup, {...settings,storyDate:clock.date??'',sceneClock:clock}, { ...(online ? await retrievalAdapters(await selectRecallCardsAsync(cards, settings,{signal:op.signal})) : {}),signal:op.signal, indexCache: appScope.recallCache, scopeKey: stableStringify(recallScope()), revision, dictionary:snapshot?.dictionary??appScope.activeDictionary(),focusQuery:query,ordinaryQuery:context?[query,context].join('\n'):query,characterQuery:[query,characterContext].filter(Boolean).join('\n'),sceneContext,triggeredCast,triggeredPairs,dossierPeople,dossierProfiles,playerSpeaker:resolvedPlayerSpeaker,castingOverrides,customModules:appScope.state.modules,starredFloors:snapshot?.starredFloors??appScope.state.starredFloors??[],directoryOverrides:snapshot?.directoryOverrides??appScope.state.directoryOverrides??{},excludeCardIds,includeDirectory,liveChat,deliveredState,...(settings.skillEvidenceEnabled===true?{playerName}:{} ) });
     result.sceneClock=clock;
     result.trace.timings.backgroundWaitMs=backgroundWaitMs;
     if(backgroundFallback){result.degraded=true;result.trace.vector={status:'skipped',reason:'background_pending'};}
@@ -129,8 +156,10 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
     const clock=sceneClockForRequest(messages,sceneMessages,recallQuery,{fallbackDate:(snapshot?.settings??appScope.core.settings).storyDate});
     const liveCastingOverrides=appScope.state.dynamicPersona?.castingOverrides??{};
     const systemBlocks=messages.filter(m=>m.role==='system'&&typeof m.content==='string').map(m=>m.content);
+    const blocks=mainTurn ? externalPromptBlocks(messages) : [];
+    const promptRoot=mainTurn ? sha256(blocks).slice(0,24) : null;
     const turnKey=source&&mainTurn?sha256({token,revision,index:source.index,hash:source.hash,version:source.version,
-      query,context,characterContext,sceneContext,playerSpeaker,systemBlocks,castingOverrides:liveCastingOverrides,clock,dossierPeople,dossierProfiles}):null;
+      query,context,characterContext,sceneContext,playerSpeaker,promptRoot,castingOverrides:liveCastingOverrides,clock,dossierPeople,dossierProfiles}):null;
     const previous=rewriting&&turnKey&&lastTurnRecall?.key===turnKey?lastTurnRecall.result:null;
     if(!rewriting&&mainTurn)lastTurnRecall=null;
     if(!sourceQuery)preparation.mark('sourceMs');
@@ -139,9 +168,11 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
       // Retrieval already bounds both optional network stages and retains its
       // local candidates on failure. An outer timeout used to throw that work
       // away, repeat projection/indexing and overwrite the online trace.
+      const sensing=mainTurn && !previous && appScope.boundScope && appScope.core.settings.memo2Enabled===true &&
+        appScope.core.settings.memo2YamlOutput!==false ? sensePrompt(blocks,promptRoot,source,snapshot?.dictionary??appScope.activeDictionary()) : null;
       const result = previous
         ? {...previous,trace:{...previous.trace,timings:{},vector:{status:'skipped'},rerank:{status:'skipped'},deadline:null}}
-        : await preview(query, { online: !rewriting&&(appScope.core.settings.vectorEnabled||appScope.core.settings.rerankEnabled),context,characterContext,sceneContext,playerSpeaker,snapshot,clock,dossierPeople,dossierProfiles,publish:false,throughFloor:source?.index,systemBlocks });
+        : await preview(query, { online: !rewriting&&(appScope.core.settings.vectorEnabled||appScope.core.settings.rerankEnabled),context,characterContext,sceneContext,playerSpeaker,snapshot,clock,dossierPeople,dossierProfiles,publish:false,throughFloor:source?.index,systemBlocks,...sensing?.signals });
       preparation.mark('recallMs');
       appScope.assertCurrent(token); if (revision !== appScope.recallSafetyRevision || !appScope.enabled || !appScope.core.settings.injectionEnabled){audit('changed');return;}
       const role = ['system','user'].includes(appScope.core.settings.injectionRole) ? appScope.core.settings.injectionRole : 'system';
@@ -156,6 +187,10 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
         else content+=`${content?'\n':''}${externalText}`;
       }
       result.trace.budget={...result.trace.budget,externalUnits:estimateUnits(externalText)};
+      if(sensing){
+        result.trace.promptDelta={chunks:sensing.signals.deltaCount,scanned:sensing.signals.scanned};
+        sensing.commit();
+      }
       if(!content){audit('empty',{query,result});return;}
       if(!rewriting&&turnKey)lastTurnRecall={key:turnKey,result};
       const item = { role, content };

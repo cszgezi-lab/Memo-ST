@@ -1011,7 +1011,7 @@ export function createProductShellController({
       if(Object.keys(chat).length)throw new Error('全局连接仅接受 API 字段');
       globalApiSettings=api;Object.assign(state.settings,api);transport=null;
     },
-    get session() { return state.session ? { scope: clone(state.scope), stableIdReady: true } : null; },
+    get session() { return state.session ? { scope: clone(state.scope), stableIdReady: true, ...(state.session.archive?{archiveBranchId:state.session.archive.branchId}:{}) } : null; },
     bindCurrentChat,
     readRange,
     setFocus,

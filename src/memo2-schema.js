@@ -1167,6 +1167,17 @@ function facetSpec(label) {
   return FACETS.find(([, , re]) => re.test(key));
 }
 
+function projectionFacet(label) {
+  const exact = facetSpec(label);
+  if (exact) return exact;
+  const parts = label.split(/(?:\s+and\s+|[&+/,\u4e0e\u53ca\u3001])/iu).filter(Boolean);
+  if (parts.length < 2) return;
+  const known = parts.map(facetSpec).filter(Boolean);
+  if (!known.length || known.some(([key])=>key!==known[0][0])) return;
+  if (known.length === parts.length && known.every(([,name])=>name===known[0][1])) return known[0];
+  if (known[0][0] === 'K_SKILL') return ['K_SKILL',label,'compound'];
+}
+
 export function canonicalLegacyFieldLabel(label) {
   return facetSpec(label)?.[1] ?? String(label ?? '').trim();
 }
@@ -1189,7 +1200,7 @@ function ttl(key, kind) {
 }
 
 export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, asOf, liveFacts = [], excludeLive = false,
-  includeHistorical = false, itemChanges = [], retainedIds } = {}) {
+  includeHistorical = false, itemChanges = [], retainedIds, projection = false } = {}) {
   const qLower = String(query ?? '').toLowerCase();
   const rows = [factCards, liveFacts].flatMap((list, source) => (list ?? [])
     .filter(card => card && !card.customModuleId && !['retracted', 'superseded'].includes(card.lifecycleState))
@@ -1220,8 +1231,7 @@ export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, as
       value = rawLabel + ':' + value;
       rawLabel = '阶段状态';
     }
-    const label = canonicalLegacyFieldLabel(rawLabel);
-    const key = facetKey(rawLabel);
+    const [key = 'OTHER', label = rawLabel, family] = (projection ? projectionFacet(rawLabel) : facetSpec(rawLabel)) ?? [];
     const queried = [rawLabel, label].some(k => k.length >= 2 && qLower.includes(k.toLowerCase()));
     const source_ref = card.id ?? card.source_ref;
     const referenced = Boolean(source_ref && retainedIds?.has(source_ref));
@@ -1247,7 +1257,10 @@ export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, as
     const keepsake = key === 'K_ITEMS' && (card.kind === 'keepsake' || tracked);
     const kind = keepsake ? 'keepsake' : card.stationary === true || card.stable === true ? 'stable' : card.kind || '';
     const hardExpiry = card.expires_at ?? (carried && tracked ? prev.hardExpiry : Infinity);
-    const expires = Math.min(floor + ttl(key, kind), hardExpiry);
+    const durable = projection && (kind === 'durable' || card.durable === true)
+      && ['K_ID','K_SKILL','K_ITEMS','K_TIER'].includes(key);
+    const lifetime = durable ? Infinity : ttl(family === 'compound' ? 'OTHER' : key, kind);
+    const expires = Math.min(floor + lifetime, hardExpiry);
     const conflict = prev && prev.floor === floor && prev.live === live && prev.rev === card.rev
       && (prev.conflict || ((card.rev != null || tracked) && (prev.value !== value || prev.remove !== remove
         || (tracked && (prev.source_ref !== source_ref || prev.holder !== holder)))));
@@ -1268,6 +1281,7 @@ export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, as
   const result = [...winners.values()];
   for (const [slot, history] of milestones) {
     const latest = winners.get(slot);
+    if (projection && latest.key === 'K_ITEMS') continue;
     for (const prior of history.values()) {
       if (prior.source_ref === latest.source_ref || (!prior.referenced && latest.value === prior.value)) continue;
       result.push({ ...prior, historical: true, active: false });
@@ -1276,6 +1290,7 @@ export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, as
   const ranked = result
     .filter(f => !f.conflict && !f.remove && now < f.hardExpiry && (!f.historical || f.milestone || includeHistorical || f.queried))
     .filter(f => !excludeLive || !f.live)
+    .filter(f => !(projection && f.historical && f.key === 'K_ITEMS'))
     .sort((a, b) => Number(b.referenced) - Number(a.referenced) || Number(b.queried) - Number(a.queried)
       || Number(b.live) - Number(a.live) || Number(b.keepsake) - Number(a.keepsake)
       || Number(b.milestone) - Number(a.milestone) || (b.salience ?? 0) - (a.salience ?? 0)

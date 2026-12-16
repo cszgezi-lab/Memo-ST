@@ -937,21 +937,37 @@ export async function buildPersonaBudgetPlan(attributePlan, settings, { focusQue
   };
 }
 
-export async function recallMemory(cards, query, settings, { vectorAdapter = null, reranker = null, signal, indexCache = null, scopeKey, revision, dictionary=null,focusQuery=query,ordinaryQuery=focusQuery,characterQuery=query,sceneContext='',dossierPeople=[],dossierProfiles=[],playerName='',playerSpeaker='',castingOverrides={},customModules=[],starredFloors=[],directoryOverrides={},excludeCardIds=null,includeDirectory=true,liveChat=null,deliveredState=null } = {}) {
+export async function recallMemory(cards, query, settings, { vectorAdapter = null, reranker = null, signal, indexCache = null, scopeKey, revision, dictionary=null,focusQuery=query,ordinaryQuery=focusQuery,characterQuery=query,sceneContext='',dossierPeople=[],dossierProfiles=[],playerName='',playerSpeaker='',castingOverrides={},customModules=[],starredFloors=[],directoryOverrides={},excludeCardIds=null,includeDirectory=true,liveChat=null,deliveredState=null,triggeredCast=[],triggeredPairs=[] } = {}) {
   if(settings.sceneClock)settings={...settings,storyDate:settings.sceneClock.status==='known'?settings.sceneClock.date??'':''};
   // Memo 2.0 Three-Tier YAML Recall route (default enabled in product settings)
   if(settings.memo2Enabled===true && settings.memo2YamlOutput!==false){
-    const selected = await selectRecallCardsAsync(cards, settings, { signal });
-    const prepared = indexCache ? await prepareRecallIndex(indexCache, selected, settings, { scopeKey, revision, signal }) : null;
-    const index = prepared?.index ?? new LocalBM25Index(selected, { k1: settings.bm25K1, b: settings.bm25B });
+    throwIfAborted(signal);
+    let index = null;
+    if (indexCache && !vectorAdapter && !reranker) {
+      if (typeof scopeKey !== 'string' || !scopeKey || revision === undefined) throw new Error('recall cache requires scope and snapshot revision');
+      const ids = new Set();
+      for (const card of selectRecallCards(cards, settings, { projectSource:false })) {
+        if (typeof card.id !== 'string' || !card.id || ids.has(card.id)) throw new Error('recall snapshot contains missing or duplicate IDs');
+        ids.add(card.id);
+      }
+    }
+    if (vectorAdapter || reranker) {
+      index = indexCache
+        ? (await prepareRecallIndex(indexCache, cards, settings, { scopeKey, revision, signal })).index
+        : new LocalBM25Index(await selectRecallCardsAsync(cards, settings, { signal }), { k1: settings.bm25K1, b: settings.bm25B });
+    }
     return recallMemoryMemo2(cards, query, settings, {
       vectorAdapter,
       reranker,
       signal,
       index,
+      indexCache,
+      revision,
       dictionary,
       focusQuery,
       sceneContext,
+      triggeredCast,
+      triggeredPairs,
       dossierPeople,
       playerName: playerName || playerSpeaker,
       castingOverrides,

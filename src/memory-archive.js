@@ -63,7 +63,7 @@ export async function collectArchiveDocuments(store,scope,check=()=>{},vectorKey
  store=losslessStore(store);const entries=new Map(),queue=[],ops=new Set(),seen=new Set();
  const add=(namespace,key,required=false)=>{if(typeof key!=='string'||key.length>600)throw fail('档案引用无效');queue.push({namespace,key,required});};
  const op=id=>{if(typeof id!=='string'||!id||ops.has(id))return;ops.add(id);add(MEMORY,keyOf('operation',id));};
- const scan=(v,optionalVersions=false)=>{if(!v||typeof v!=='object')return;if(Array.isArray(v)){v.forEach(item=>scan(item,optionalVersions));return;}for(const[k,x]of Object.entries(v)){if(['operationId','savedOperationId','previousOperation'].includes(k))op(x);if(k==='attempts'&&Array.isArray(x))x.forEach(op);if(versionFields.has(k)&&typeof x==='string'&&x)add(WORK,workKey(scope,x),!(optionalVersions||/^persona-v2-/i.test(x)));if(k==='batchSnapshotId'&&typeof x==='string'&&x)add(WORK,workKey(scope,x),false);scan(x,optionalVersions||k==='legacyV1Profiles');}
+ const scan=(v,optionalVersions=false)=>{if(!v||typeof v!=='object')return;if(Array.isArray(v)){v.forEach(item=>scan(item,optionalVersions));return;}for(const[k,x]of Object.entries(v)){if(['operationId','savedOperationId','previousOperation'].includes(k))op(x);if(k==='attempts'&&Array.isArray(x))x.forEach(op);if(versionFields.has(k)&&typeof x==='string'&&x)add(WORK,workKey(scope,x),!(optionalVersions||/^persona-v2-/i.test(x)||k==='versionId'&&Number.isSafeInteger(v.startIndex)&&Number.isSafeInteger(v.endIndex)));if(k==='batchSnapshotId'&&typeof x==='string'&&x)add(WORK,workKey(scope,x),false);scan(x,optionalVersions||k==='legacyV1Profiles');}
   if(Number.isSafeInteger(v.startIndex)&&Number.isSafeInteger(v.endIndex))add(WORK,workKey(scope,`persona-result-${v.startIndex}-${v.endIndex}`));
   if(v.id&&Array.isArray(v.items)){for(const item of v.items)add(WORK,workKey(scope,`persona-result-${v.id}-${item.startIndex}-${item.endIndex}`));for(const p of ['persona-manual-archive-','persona-rebuild-archive-'])add(WORK,workKey(scope,p+v.id));}
  };
@@ -113,6 +113,7 @@ function validateArchive(input){
  normalizeScope(input.scope);if(input.hash!==sha256({...input,hash:undefined}))throw fail('档案内容不完整，请重新导出');
  const seen=new Set();for(const e of input.documents){if(![MEMORY,WORK].includes(e.namespace)||typeof e.key!=='string'||e.key.length>600||seen.has(addressKey(e)))throw fail('档案存储目录无效');seen.add(addressKey(e));}
  for(let i=0;i<input.sources.length;i++){const s=input.sources[i];if(s?.index!==i||typeof s.id!=='string'||!s.id||typeof s.hash!=='string'||!/^[a-f0-9]{64}$/.test(s.hash)||!['assistant','user','system'].includes(s.role)||typeof s.speaker!=='string')throw fail('档案来源索引无效');}
+ if(!input.documents.some(e=>e.namespace===MEMORY&&e.key===memoryPointer(input.scope))&&input.documents.some(e=>e.namespace===MEMORY&&['memory-manifest','immutable-memory-chunk'].includes(e.value?.kind)))throw fail('ARCHIVE_POINTER_MISSING');
  checkSourceIds(input.sources);
  return input;
 }
@@ -197,12 +198,14 @@ async function pruneArchiveDocuments(docs,scope,sourceRows,view,check){
  const activeBatchOps=new Set(activeBatches.map(savedBatchOperation).filter(Boolean));
  const chunkMatchesLive=chunk=>{
   const refs=[...(chunk?.coverage?.sourceRefs??[])];
+  const verified=new Map(refs.map(r=>[r.sourceId,r]));
   for(const v of Object.values(chunk??{}))if(Array.isArray(v))for(const r of v)if(Array.isArray(r?.sourceRefs))refs.push(...r.sourceRefs);
   for(const r of refs){
    const sid=String(r?.sourceId??'');
    if(!sid||sid.startsWith('user-note'))continue;
    const live=liveById.get(sid);
-   if(!live||live.hash!==r.hash||live.version!==r.version)return false;
+   const receipt=verified.get(sid);
+   if(!live||live.hash!==(r.hash??receipt?.hash)||live.version!==(r.version??receipt?.version))return false;
   }
   return true;
  };
@@ -263,13 +266,81 @@ export async function exportMemoryArchive({session,store,cleanMessages=x=>x,chec
  data.hash=await sha256Async({...data,hash:undefined});await check();return data;
 }
 
+function archiveBatches(rows,view,sources) {
+ const saved=savedRows(rows??[],view);
+ const byId=new Map(sources.map(s=>[s.id,s]));
+ const active=new Map();
+ for(const h of view.records.history??[]){
+  if(h.excluded)continue;
+  const op=h.operationId.split('/child-')[0];
+  if(!op.startsWith('product-summary_'))continue;
+  const indices=active.get(op)??new Set();
+  for(const r of h.coverage?.sourceRefs??[]){
+   const live=byId.get(r.sourceId);
+   if(live && live.hash===r.hash && live.version===r.version)indices.add(live.index);
+  }
+  active.set(op,indices);
+ }
+ if(rows?.length){
+  for(const b of saved)if(b.status==='saved' && !b.archiveExcluded && !b.replacedBy && !b.splitInto?.length &&
+    String(savedBatchOperation(b)).startsWith('product-summary_') && !active.has(savedBatchOperation(b)))throw fail('ARCHIVE_BATCH_MISSING');
+  return saved;
+ }
+ for(const [op,indices] of active){
+  const sorted=[...indices].sort((a,b)=>a-b),startIndex=sorted[0],endIndex=sorted.at(-1);
+  if(!sorted.length || sorted.length!==endIndex-startIndex+1)throw fail('ARCHIVE_BATCH_COVERAGE');
+  saved.push({id:keyOf('summary-batch',op),operationId:op,savedOperationId:op,startIndex,endIndex,status:'saved',attempts:[]});
+ }
+ return saved.sort((a,b)=>a.startIndex-b.startIndex);
+}
+
+function personaPlan(persona,through,docs,scope) {
+ const v2=persona?.engineVersion===2;
+ const saved=(persona?.batches??[]).filter(b=>b.status==='saved'&&(!v2||!b.kind||b.kind==='floor_batch')).sort((a,b)=>a.startIndex-b.startIndex);
+ const removed=saved.find(b=>b.endIndex>through);
+ if(!removed)return {mode:'current',through};
+ const byKey=new Map(docs.filter(d=>d.namespace===WORK).map(d=>[d.key,d.value]));
+ for(const b of saved.filter(b=>b.startIndex<=removed.startIndex).reverse()){
+  const id=v2?b.batchSnapshotId:b.versionId;
+  if(!id)continue;
+  const snap=byKey.get(workKey(scope,id));
+  if(!Array.isArray(snap?.profiles))continue;
+  if(!v2 && (snap.batchId!=null&&snap.batchId!==b.id || snap.startIndex!=null&&snap.startIndex!==b.startIndex || snap.endIndex!=null&&snap.endIndex!==b.endIndex))continue;
+  if(v2 && (snap.kind!=='persona2-batch-snapshot'||snap.batchId!==b.id||snap.startIndex!==b.startIndex||snap.endIndex!==b.endIndex))continue;
+  if(snap.profiles.some(p=>!p||!p.manual&&p.through!=null&&(!Number.isSafeInteger(p.through)||p.through>=b.startIndex)))continue;
+  if(Object.values(snap.characterProgress??{}).some(v=>v?.lastProcessedFloor>=b.startIndex))continue;
+  return {mode:b===removed?'snapshot':'earlier_snapshot',source:id,through:b===removed?through:b.startIndex-1,resumeAt:b.startIndex,requestedThrough:through};
+ }
+ const resumeAt=Math.max(1,Math.min(saved[0].startIndex,through+1));
+ return {mode:'restart',reason:'PERSONA_SNAPSHOT_UNAVAILABLE',requestedThrough:through,through:resumeAt-1,resumeAt};
+}
+
+function unreferencedOpening(archive,current,view,rows,persona) {
+ const first=archive.sources[0],now=current[0];
+ if(!first || !now || first.role!=='assistant' || now.role!==first.role || first.speaker!==now.speaker || first.hash===now.hash)return false;
+ if(!rows.some(b=>b.status==='saved' && b.startIndex>0 && b.endIndex<current.length))return false;
+ if([...rows,...(persona?.batches??[])].some(b=>b.status==='saved'&&b.startIndex===0))return false;
+ const refsZero=r=>r?.sourceFloors?.includes(0)||r?.floorRange?.[0]===0||r?.floorSpans?.some(span=>span[0]===0)||
+   r?.originalSource?.sourceId===first.id||[...(r?.sourceRefs??[]),...(r?.bridgeRefs??[])].some(ref=>ref.sourceId===first.id)||
+   (r?.keyDialogues??[]).some(q=>q?.sourceRefs?.some(ref=>ref.sourceId===first.id));
+ if((view.records.history??[]).some(h=>!h.excluded&&refsZero(h.coverage)))return false;
+ if(Object.values(view.records).some(list=>Array.isArray(list)&&list.some(refsZero)))return false;
+ for(let i=1;i<Math.min(archive.sources.length,current.length);i++)if(!sameBody(archive.sources[i],current[i]))return false;
+ return true;
+}
+
 export async function previewMemoryArchive({archive,session,check=()=>{}}){
  validateArchive(archive);const store=documentStore(archive.documents);const view=await new MemoryRepository({store,namespace:MEMORY}).readScope(archive.scope);await check();
  const current=await historySnapshot(session,check);let prefix=0;while(prefix<archive.sources.length&&sameBody(archive.sources[prefix],current[prefix]))prefix++;
- const rows=savedRows((await optionalLegacyRead(store,{namespace:WORK,key:workKey(archive.scope,'summary-batches')})).value??[],view);
+ const batchRoot=(await optionalLegacyRead(store,{namespace:WORK,key:workKey(archive.scope,'summary-batches')})).value;
+ const rows=archiveBatches(batchRoot,view,archive.sources);
  const persona=(await optionalLegacyRead(store,{namespace:WORK,key:workKey(archive.scope,'dynamic-persona')})).value;
- const through=prefix-1;let summaryThrough=through,personaThrough=through;
+ const openingChanged=prefix===0&&unreferencedOpening(archive,current,view,rows,persona);
+ const through=openingChanged?Math.min(archive.sources.length,current.length)-1:prefix-1;
+ let summaryThrough=through,personaThrough=through;
  for(const p of archive.personaChecks??[])if(!p.valid)personaThrough=Math.min(personaThrough,p.startIndex-1);
+ const personaRestore=personaPlan(persona,personaThrough,archive.documents,archive.scope);
+ personaThrough=personaRestore.through;
  const byId=new Map(archive.sources.map(s=>[s.id,s])),activeOps=new Set(rows.filter(r=>r.status==='saved').map(savedBatchOperation).filter(Boolean));
  for(const h of view.records.history??[]){if(h.excluded)continue;const baseOp=String(h.operationId??'').split('/child-')[0];if(rows.length&&baseOp.startsWith('product-summary_')&&!activeOps.has(baseOp))continue;for(const ref of h.coverage?.sourceRefs??[]){if(ref.sourceId.startsWith('user-note'))continue;const s=byId.get(ref.sourceId);if(!s||s.hash!==ref.hash||s.version!==ref.version)summaryThrough=Math.min(summaryThrough,s?s.index-1:-1);}}
  // Each stream keeps its independently completed batches. A partial persona
@@ -278,7 +349,7 @@ export async function previewMemoryArchive({archive,session,check=()=>{}}){
  const progress=(await optionalLegacyRead(store,{namespace:WORK,key:workKey(archive.scope,'auto-progress')})).value??{};
  const origin=summaryOrigin(kept,{startFloor:progress.originFloor??1,originFloor:progress.originFloor});
  const nextSummaryFloor=summaryFrontier(kept,Math.min(origin,through+1));
- const plan={matchedThrough:through,summaryThrough,personaThrough,identicalThrough:prefix-1,totalCount:current.length,summaryBatches:kept.length,personaBatches:(persona?.batches??[]).filter(r=>r.status==='saved'&&r.endIndex<=personaThrough).length,nextSummaryFloor,requests:0};
+ const plan={matchedThrough:through,summaryThrough,personaThrough,personaRestore,openingChanged,reconstructedBatches:!batchRoot?.length&&rows.length>0,identicalThrough:prefix-1,totalCount:current.length,summaryBatches:kept.length,personaBatches:(persona?.batches??[]).filter(r=>r.status==='saved'&&r.endIndex<=personaThrough).length,nextSummaryFloor,requests:0};
  return {...plan,previewHash:sha256([archive.hash,session.refKey,session.archive?.branchId??null,current.map(descriptor),plan]),_sources:current.map(descriptor)};
 }
 
@@ -296,25 +367,20 @@ export async function importMemoryArchive({archive,session,global,previewHash,ch
   const repo=new MemoryRepository({store,namespace:MEMORY}),view=await repo.readScope(archive.scope);await check();
   const indices=new Map(archive.sources.map(s=>[s.id,s.index]));const discard={};
   for(const h of view.records.history??[]){const refs=h.coverage?.sourceRefs??[];if(refs.some(r=>(indices.get(r.sourceId)??Infinity)>plan.summaryThrough&&!r.sourceId.startsWith('user-note_')))discard[h.operationId]='deleted';}
-  const batches=savedRows(await read('summary-batches')??[],view);
+  const batches=archiveBatches(await read('summary-batches'),view,archive.sources);
   for(const b of batches)if(b.endIndex>plan.summaryThrough||b.status!=='saved'){for(const id of [b.operationId,b.savedOperationId,...(b.attempts??[])])if(typeof id==='string')discard[id]='deleted';}
   await repo.updateControls(archive.scope,{operations:discard,automation:{summaryHold:{reason:'archive_import',endIndex:plan.nextSummaryFloor-1}}},{check});
   await verifiedWrite(store,wp('summary-batches'),batches.map(b=>b.endIndex<=plan.summaryThrough&&b.status==='saved'?b:{...b,status:'deleted',archiveExcluded:true}));
   const persona=await read('dynamic-persona');if(persona){
    if(persona.engineVersion===2){
     const keptBatches=(persona.batches??[]).filter(b=>b.status==='saved'&&b.endIndex<=plan.personaThrough);
-    const removedFloor=(persona.batches??[]).filter(b=>b.status==='saved'&&b.kind==='floor_batch'&&b.endIndex>plan.personaThrough).sort((a,b)=>(a.startIndex??0)-(b.startIndex??0));
-    let baseProfiles=persona.profiles??[],baseProgress=persona.characterProgress??{};
-    if(removedFloor.length&&removedFloor[0].batchSnapshotId){
-     const snap=await read(removedFloor[0].batchSnapshotId);
-     if(Array.isArray(snap?.profiles)){
-      baseProfiles=snap.profiles;
-      if(snap.characterProgress&&typeof snap.characterProgress==='object')baseProgress=snap.characterProgress;
-     }
-    }
+    const restore=plan.personaRestore;
+    const prior=restore.source?await read(restore.source):null;
+    const baseProfiles=prior?.profiles??persona.profiles??[];
+    const baseProgress=prior?.characterProgress??(restore.mode==='current'?persona.characterProgress:{})??{};
     const manual=(persona.profiles??[]).filter(p=>p.manual&&!p.deleted);
     const profiles=[
-     ...baseProfiles.filter(p=>!manual.some(m=>m.id===p.id)&&(p.manual||p.adoptedFromCanon||p.through==null||p.through<=plan.personaThrough)),
+     ...baseProfiles.filter(p=>!manual.some(m=>m.id===p.id)&&(p.manual||p.through==null&&restore.mode!=='restart'||Number.isSafeInteger(p.through)&&p.through<=plan.personaThrough)),
      ...manual,
     ].map(p=>applyPersonaCasting(p,persona.castingOverrides));
     const nextProgress={};
@@ -322,22 +388,23 @@ export async function importMemoryArchive({archive,session,global,previewHash,ch
      if(v&&Number.isInteger(v.lastProcessedFloor)&&v.lastProcessedFloor<=plan.personaThrough)nextProgress[k]=v;
     }
     let nextStartFloor=Number.isSafeInteger(persona.startFloor)?persona.startFloor:1;
-    if(removedFloor.length&&Number.isSafeInteger(removedFloor[0].startIndex))nextStartFloor=Math.min(nextStartFloor,removedFloor[0].startIndex);
+    if(restore.resumeAt!=null)nextStartFloor=restore.resumeAt;
     else if(nextStartFloor>plan.personaThrough+1)nextStartFloor=Math.max(1,plan.personaThrough+1);
     await verifiedWrite(store,wp('dynamic-persona'),{...persona,engineVersion:2,startFloor:nextStartFloor,profiles,characterProgress:nextProgress,batches:keptBatches,manualPlan:null,paused:true});
    }else{
-    const removed=(persona.batches??[]).filter(b=>b.status==='saved'&&b.endIndex>plan.personaThrough).sort((a,b)=>a.startIndex-b.startIndex);
-    let profiles=persona.profiles??[];if(removed.length){const prior=removed[0].versionId?await read(removed[0].versionId):null;if(!Array.isArray(prior?.profiles))throw fail('分叉点的人设恢复版本缺失，未启用分支');profiles=prior.profiles;}
+    const restore=plan.personaRestore;
+    const prior=restore.source?await read(restore.source):null;
+    let profiles=prior?.profiles??persona.profiles??[];
     const manual=(persona.profiles??[]).filter(p=>p.manual);
-    profiles=[...profiles.filter(p=>!manual.some(m=>m.id===p.id)&&(p.through==null||p.through<=plan.personaThrough)),...manual].map(p=>applyPersonaCasting(p,persona.castingOverrides));
-    await verifiedWrite(store,wp('dynamic-persona'),{...persona,profiles,batches:(persona.batches??[]).filter(b=>b.status==='saved'&&b.endIndex<=plan.personaThrough),manualPlan:null,batchRemoval:null,paused:true,historyCheck:null,refinement:{version:1,queue:[],last:{},status:'idle'},factualReview:{version:1,queue:[],last:{},status:'idle'}});
+    profiles=[...profiles.filter(p=>!manual.some(m=>m.id===p.id)&&(p.through==null&&restore.mode!=='restart'||Number.isSafeInteger(p.through)&&p.through<=plan.personaThrough)),...manual].map(p=>applyPersonaCasting(p,persona.castingOverrides));
+    await verifiedWrite(store,wp('dynamic-persona'),{...persona,...(restore.resumeAt!=null?{startFloor:restore.resumeAt}:{}),profiles,batches:(persona.batches??[]).filter(b=>b.status==='saved'&&b.endIndex<=plan.personaThrough),manualPlan:null,batchRemoval:null,paused:true,historyCheck:null,refinement:{version:1,queue:[],last:{},status:'idle'},factualReview:{version:1,queue:[],last:{},status:'idle'}});
    }
   }
   await verifiedWrite(store,wp('auto-progress'),{startFloor:plan.nextSummaryFloor,originFloor:Math.min((await read('auto-progress'))?.originFloor??1,plan.nextSummaryFloor)});
   await verifiedWrite(store,wp('ui'),{...(await read('ui')??{}),savedThrough:plan.nextSummaryFloor-1});
   await repo.readScope(archive.scope);await check();
   const current=await historySnapshot(session,check);if(sha256(current.map(descriptor))!==sha256(plan._sources))throw fail('导入期间聊天已变化，未启用分支；请重新比较');
-  const binding={kind:'memo-archive-binding',version:1,archiveId:archive.archiveId,branchId,scope:clone(archive.scope),hostScope:clone(hostScope),sources:archive.sources.slice(0,plan.matchedThrough+1),matchedThrough:plan.matchedThrough,createdAt:Date.now()};
+  const binding={kind:'memo-archive-binding',version:1,archiveId:archive.archiveId,branchId,scope:clone(archive.scope),hostScope:clone(hostScope),sources:archive.sources.slice(0,plan.matchedThrough+1).map((s,i)=>i===0&&plan.openingChanged?plan._sources[0]:s),matchedThrough:plan.matchedThrough,createdAt:Date.now()};
   // Final pointer is the sole activation write. Interrupted staging stays inert.
   await verifiedWrite(global,{namespace:NS,key:'branch-'+branchId},binding);await check();
   const latest=await optionalLegacyRead(global,target);await check();
