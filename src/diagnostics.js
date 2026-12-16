@@ -106,9 +106,13 @@ function errorLayers(value){
   return layers;
 }
 export function upstreamErrorCode(value){
-  const candidates=errorLayers(value).flatMap(row=>[row.code,row.type]);
+  const layers=errorLayers(value);
+  const candidates=layers.flatMap(row=>[row.code,row.type]);
   const recognized=candidates.map(code=>code==='quota_exceeded'?'insufficient_quota':code).filter(code=>typeof code==='string'&&Object.hasOwn(UPSTREAM_CODES,code));
-  return recognized.includes('insufficient_quota')?'insufficient_quota':recognized[0];
+  if(recognized.includes('insufficient_quota'))return 'insufficient_quota';
+  const msgText=layers.flatMap(row=>[row.message,typeof row.error==='string'?row.error:null]).filter(v=>typeof v==='string').map(v=>v.slice(0,4096)).join(' ');
+  if(/预扣费额度失败|余额不足|额度不足|剩余额度.{0,40}需要/i.test(msgText))return 'insufficient_quota';
+  return recognized[0];
 }
 // Interpret only the service's error fields, never generated model content.
 // Persist fixed labels rather than raw messages (which may echo keys/prompts).

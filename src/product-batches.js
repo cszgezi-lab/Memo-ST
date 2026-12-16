@@ -1,4 +1,5 @@
 import { DRAFT_CATEGORIES } from './contracts.js';
+import { hasNewerSavedCoverage } from './product-auto-summary.js';
 import { recoveryDelay } from './summary-recovery.js';
 
 export function batchErrorKind(error) {
@@ -101,6 +102,16 @@ export function consolidateSummaryBatches(rows,controls={}){
   }
   return {rows:result,retire,removed:rows.length-result.length};
 }
+export function pendingSummaryRows(rows=[]){
+  const pending=rows.filter(row=>['failed','interrupted','queued'].includes(row.status)&&
+    Number.isSafeInteger(row.startIndex)&&Number.isSafeInteger(row.endIndex)&&!row.replacedBy&&!row.splitInto?.length&&
+    !hasNewerSavedCoverage(row,rows));
+  const ready=new Set(pending.filter(row=>row.replacementReady).map(row=>row.id));
+  return pending.filter(row=>!row.replacementReady||!row.replacement||
+    row.id===row.replacement.memberIds?.[0]&&row.replacement.memberIds.every(id=>ready.has(id)))
+    .sort((a,b)=>a.startIndex-b.startIndex||a.endIndex-b.endIndex);
+}
+
 export function pageSummaryBatches(batches,{query='',status='active',page=1,pageSize=10}={}) {
   const size=[10,20,50].includes(Number(pageSize))?Number(pageSize):10;
   const term=String(query).trim(),range=/^#?(\d+)\s*[-–~至]\s*#?(\d+)$/.exec(term),floor=/^#(\d+)$/.exec(term),number=/^第?\s*(\d+)\s*批$/.exec(term);

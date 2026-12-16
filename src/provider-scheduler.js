@@ -83,8 +83,11 @@ export function createProviderScheduler({requestsPerMinute=()=>0,now=()=>Date.no
     const [item]=lane.pending.splice(selectedIndex,1);item.signal?.removeEventListener('abort',item.abort);
     if(item.signal?.aborted){item.reject(canceled());pump(lane);return;}
     lane.active.add(item);lane.lastStart=now();lane.starts.push(lane.lastStart);let released=false;
-    item.resolve({queueWaitMs:Math.max(0,now()-item.queuedAt),finish(error){
-      if(released)return {};released=true;lane.active.delete(item);
+    const finish=error=>{
+      if(released)return {};
+      released=true;
+      item.signal?.removeEventListener('abort',item.abort);
+      lane.active.delete(item);
       let retryDelayMs=0;
       if(transientFault(error)){
         lane.failures=Math.min(lane.failures+1,3);
@@ -93,10 +96,26 @@ export function createProviderScheduler({requestsPerMinute=()=>0,now=()=>Date.no
       }else if(!error)lane.failures=0;
       pump(lane);
       return retryDelayMs?{retryDelayMs}:{};
-    }});
+    };
+    item.abort=()=>finish(canceled());
+    item.signal?.addEventListener('abort',item.abort,{once:true});
+    item.resolve({queueWaitMs:Math.max(0,now()-item.queuedAt),finish});
     pump(lane);
   }
+  function cancelAll(){
+    for(const lane of lanes.values()){
+      lane.stop?.();
+      lane.stop=null;
+      for(const item of lane.pending.splice(0)){
+        item.signal?.removeEventListener('abort',item.abort);
+        item.reject(canceled());
+      }
+      for(const item of [...lane.active])item.abort();
+    }
+    sweep();
+  }
   return {
+    cancelAll,
     setForeground(value){foreground=Boolean(value);for(const lane of lanes.values())pump(lane);},
     acquire(key,{signal,onWait,rpmLimit=0,minIntervalMs=0,priority=0,bypassForeground=false}={}){
       if(disposed||signal?.aborted)return Promise.reject(canceled());
@@ -110,6 +129,6 @@ export function createProviderScheduler({requestsPerMinute=()=>0,now=()=>Date.no
         signal?.addEventListener('abort',item.abort,{once:true});lane.pending.push(item);lane.pending.sort((a,b)=>b.priority-a.priority);pump(lane);
       });
     },
-    dispose(){disposed=true;for(const lane of lanes.values()){lane.stop?.();for(const item of lane.pending.splice(0)){item.signal?.removeEventListener('abort',item.abort);item.reject(canceled());}}lanes.clear();},
+    dispose(){disposed=true;cancelAll();lanes.clear();},
   };
 }

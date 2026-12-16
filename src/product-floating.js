@@ -73,7 +73,13 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
     body.append(notificationContext,notice,notificationTask,logButton,stopButton);dock.append(body);
   } else dock.append(notice,logButton,stopButton);
   const dockTask=documentRef.createElement('div');dockTask.className='memo-dock-current-task';dockTask.setAttribute('data-dock-current-task','');dockTask.setAttribute('role','status');dockTask.hidden=true;
-  const dockTaskText=documentRef.createElement('span'),dockTaskProgress=documentRef.createElement('progress');dockTaskProgress.setAttribute('aria-label','当前任务已保存批次进度');dockTask.append(dockTaskText,dockTaskProgress);if(theatre)dock.prepend(dockTask);
+  const dockTaskText=documentRef.createElement('span'),dockTaskProgress=documentRef.createElement('progress');dockTaskProgress.setAttribute('aria-label','当前任务已保存批次进度');
+  const dockDismiss=documentRef.createElement('button');
+  dockDismiss.type='button';
+  dockDismiss.textContent='隐藏';
+  dockDismiss.setAttribute('data-dock-task-dismiss','');
+  dockDismiss.setAttribute('aria-label','隐藏任务进度，任务继续运行');
+  dockTask.append(dockTaskText,dockTaskProgress,dockDismiss);if(theatre)dock.prepend(dockTask);
   let phoneControls,backButton,homeButton,phoneClose;
   if (phone) {
     phoneControls=documentRef.createElement('nav');phoneControls.className='memo-phone-controls memo-phone-homebar';phoneControls.setAttribute('aria-label','手机导航');
@@ -116,7 +122,38 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
   const cleanup = [];
   let taskStatus=hostTaskStatus(),taskStopping=false,taskDismissed=false,taskSignature=JSON.stringify(taskStatus),busy=false;
   function listen(target, type, fn, options) { target?.addEventListener?.(type, fn, options); cleanup.push(() => target?.removeEventListener?.(type, fn, options)); }
-  listen(stopButton,'click',onStop);
+  let idleGap=false,dismissedRun=null,stopTimer=null,stopOwner=null;
+  function dismissTask(){
+    taskDismissed=true;
+    idleGap=false;
+    dismissedRun=taskStatus.runId;
+    paintTask();
+  }
+  async function stopTask(){
+    if(taskStopping||(!taskStatus.canStop&&!busy))return;
+    const owner=stopOwner={};
+    taskStopping=true;
+    paintTask();
+    try{
+      await Promise.race([
+        Promise.resolve().then(onStop),
+        new Promise(resolve=>{stopTimer=setTimeout(resolve,1200);})
+      ]);
+    }catch(error){
+      if(!disposed){notice.textContent=error?.message||'停止任务未完成';notice.dataset.level='error';}
+    }finally{
+      if(stopOwner===owner){
+        clearTimeout(stopTimer);
+        stopOwner=null;
+        taskStopping=false;
+        if(!disposed){
+          if(taskStatus.visible)dismissTask();
+          else paintTask();
+        }
+      }
+    }
+  }
+  listen(stopButton,'click',stopTask);
   listen(logButton,'click',onLogs);
   if(theatre){listen(settingsButton,'click',onSettings);listen(searchButton,'click',onSearch);}
   listen(taskOpen,'click',()=>{show();onTaskDetails();});
@@ -125,8 +162,15 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
     listen(homeButton,'click',()=>{if(!homeButton.disabled)return onHome();});
     listen(phoneClose,'click',()=>hide());listen(notificationTask,'click',onTaskDetails);
   }
-  listen(taskStop,'click',async()=>{if(taskStopping||!taskStatus.canStop)return;taskStopping=true;paintTask();try{await onStop();}finally{taskStopping=false;if(!disposed)paintTask();}});
-  listen(taskDismiss,'click',()=>{taskDismissed=true;paintTask();});
+  listen(taskStop,'click',stopTask);
+  listen(taskDismiss,'click',dismissTask);
+  listen(dockDismiss,'click',dismissTask);
+  listen(documentRef,'keydown',event=>{
+    if(event.key!=='Escape'||event.defaultPrevented||taskBar.hidden)return;
+    event.preventDefault();
+    event.stopPropagation();
+    dismissTask();
+  },true);
   // A touch opens on pointerup and hides its target. Some WebViews then retarget
   // the compatibility click to the newly exposed window control under the finger.
   // Consume only that gesture's click; a new pointerdown or keyboard click is free.
@@ -134,6 +178,7 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
   listen(documentRef, 'pointerdown', () => { openingGesture = null; }, true);
   listen(documentRef, 'click', event => {
     const g = openingGesture; openingGesture = null;
+    if (taskBar.contains?.(event.target)||dockTask.contains?.(event.target)||event.target===stopButton)return;
     if (g && event.detail !== 0 && Date.now() - g.at < 700 && Math.hypot(event.clientX - g.x, event.clientY - g.y) < 20) {
       event.preventDefault(); event.stopImmediatePropagation();
     }
@@ -174,7 +219,9 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
     setPx(taskBar,'top',frame.y+Math.min(48,Math.max(0,frame.height-size.height)));
   }
   function paintTask(){
-    if(theatre){dockTask.hidden=!taskStatus.visible;dockTaskText.textContent=[taskStatus.title,taskStatus.detail].filter(Boolean).join(' · ');dockTaskProgress.hidden=!taskStatus.canStop;if(taskStatus.progress){dockTaskProgress.max=taskStatus.progress.max;dockTaskProgress.value=taskStatus.progress.value;}else dockTaskProgress.removeAttribute('value');stopButton.hidden=!taskStatus.canStop&&!busy;}
+    taskDismiss.disabled=dockDismiss.disabled=false;
+    stopButton.disabled=taskStopping;
+    if(theatre){dockTask.hidden=!taskStatus.visible||taskDismissed;dockTaskText.textContent=[taskStatus.title,taskStatus.detail].filter(Boolean).join(' · ');dockTaskProgress.hidden=!taskStatus.canStop;if(taskStatus.progress){dockTaskProgress.max=taskStatus.progress.max;dockTaskProgress.value=taskStatus.progress.value;}else dockTaskProgress.removeAttribute('value');stopButton.hidden=!taskStatus.canStop&&!busy;}
 
     taskBar.hidden=!windowEl.hidden||!taskStatus.visible||taskDismissed;
     for(const [node,value]of [[taskTitle,taskStatus.title],[taskDetail,taskStatus.detail],[taskHint,taskStatus.hint]]){if(node.textContent!==value)node.textContent=value;node.hidden=!value;}
@@ -191,7 +238,7 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
     // CSS limits the summary to two lines; the full message remains here and in
     // the disclosure body. Errors are never replaced with a generic busy label.
     notificationSummary.textContent=[attention,level==='error'||level==='warning'?message:current||message].filter(Boolean).join(' · ');
-    notificationContext.textContent=[taskStatus.title,taskStatus.detail,taskStatus.hint].filter(Boolean).join('\n');notificationContext.hidden=!taskStatus.visible;
+    notificationContext.textContent=[taskStatus.title,taskStatus.detail,taskStatus.hint].filter(Boolean).join('\n');notificationContext.hidden=!taskStatus.visible||taskDismissed;
     dock.dataset.level=level;dock.dataset.busy=String(taskStatus.canStop||busy);dock.setAttribute('aria-label',level==='error'?'任务未完成，展开通知查看详情':'展开通知查看详情');
     stopButton.hidden=!busy&&!taskStatus.canStop;notificationTask.hidden=!busy&&!taskStatus.visible;
   }
@@ -275,7 +322,7 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
   draggable(launcher, launcher, 'bubble', show); draggable(grip, windowEl, 'window');
   listen(closeButton, 'click', hide); listen(shortcutButton, 'click', show);
   listen(toggle, 'change', () => { preferences.showLauncher = toggle.checked; launcher.hidden = !windowEl.hidden || !toggle.checked; save(); layout(); });
-  listen(windowEl, 'keydown', event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); hide(); } });
+  listen(windowEl, 'keydown', event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); if(theatre&&!dockTask.hidden)dismissTask(); hide(); } });
   listen(win, 'resize', schedule); listen(win, 'orientationchange', schedule);
   listen(win.visualViewport, 'resize', schedule); listen(win.visualViewport, 'scroll', schedule);
   listen(content,'focusin',schedule);
@@ -305,8 +352,26 @@ export function mountFloatingProduct({ panel, documentRef, host, version, displa
   launcher.hidden = !preferences.showLauncher; layout();
   return { layer, launcher, window: windowEl, content, shortcut, show, hide,
     setPhonePage({title='拾忆',home=false,canBack=false}={}){if(!phone)return;const label=String(title??'').trim()||'拾忆';grip.textContent=label;grip.setAttribute('aria-label',`移动拾忆窗口 · ${label}`);windowEl.setAttribute('aria-label',`拾忆手机 · ${label}`);windowEl.setAttribute('data-phone-at-home',String(Boolean(home)));backButton.disabled=!canBack;homeButton.disabled=Boolean(home);homeButton.setAttribute('aria-current',home?'page':'false');},
-    setTaskMonitor(monitor){const next=hostTaskStatus(monitor),signature=JSON.stringify(next);if(!next.visible)taskDismissed=false;if(signature===taskSignature)return;taskSignature=signature;taskStatus=next;paintTask();},
+    setTaskMonitor(monitor){
+      const next=hostTaskStatus(monitor),signature=JSON.stringify(next);
+      if(signature===taskSignature)return;
+      if(!next.visible)idleGap=true;
+      else if(next.canStop&&idleGap){
+        if(next.runId==null||next.runId!==dismissedRun){
+          taskDismissed=false;
+          if(taskStopping){
+            clearTimeout(stopTimer);
+            stopOwner=null;
+            taskStopping=false;
+          }
+        }
+        idleGap=false;
+      }
+      taskSignature=signature;
+      taskStatus=next;
+      paintTask();
+    },
     setNotice(text,level='info'){notice.textContent=text;notice.dataset.level=level;launcher.dataset.notice=level;launcher.title=`打开拾忆 · ${text}`;paintPhoneNotice();},
-    setBusy(value){busy=Boolean(value);stopButton.hidden=!busy;paintPhoneNotice();},
-    destroy() { disposed = true; if (raf !== null) win.cancelAnimationFrame(raf); observer?.disconnect(); for (const off of cleanup) off(); Promise.resolve().then(() => unsubscribe?.()).catch(() => {}); layer.remove(); shortcut.remove(); } };
+    setBusy(value){busy=Boolean(value);stopButton.hidden=!busy&&!taskStatus.canStop;paintPhoneNotice();},
+    destroy() { disposed = true; clearTimeout(stopTimer); stopOwner=null; if (raf !== null) win.cancelAnimationFrame(raf); observer?.disconnect(); for (const off of cleanup) off(); Promise.resolve().then(() => unsubscribe?.()).catch(() => {}); layer.remove(); shortcut.remove(); } };
 }

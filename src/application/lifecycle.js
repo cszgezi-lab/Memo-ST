@@ -202,7 +202,9 @@ async function runChatFollower(){
         }
       }
     })();
-    try{await appScope.following;}finally{
+    const following=appScope.following;
+    try{await following;}finally{
+      if(appScope.following!==following)return;
       appScope.following=null;
       if(appScope.followPending&&!appScope.disposed)wakeChatFollower();
       else {for(const resolve of appScope.followWaiters.splice(0))resolve();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();}
@@ -354,7 +356,7 @@ async function open({enable = true, expectedRef, passive=false,rebind=false} = {
     checkOpen();appScope.vectorExcluded=Array.isArray(excludedVectors)?excludedVectors.filter(id=>typeof id==='string'):[];
     checkOpen();appScope.assertCurrent();Object.assign(appScope.state,{savedThrough:-1,hidden,preview:null,actual:null,stale:false});
     appScope.state.autoStartFloor=Number.isSafeInteger(autoProgress.startFloor)&&autoProgress.startFloor>=0?autoProgress.startFloor:1;appScope.state.autoOriginFloor=Number.isSafeInteger(autoProgress.originFloor)&&autoProgress.originFloor>=0?autoProgress.originFloor:undefined;appScope.state.autoLastIndex=null;
-    await appScope.migrateWorkspace();
+    await appScope.migrateWorkspace();checkOpen();
     const normalizedBatchRows=await appScope.normalizeBatchRanges(openingBatchRows);
     checkOpen();
     if (!appScope.tracking) watch(appScope.bindings);
@@ -447,37 +449,73 @@ async function open({enable = true, expectedRef, passive=false,rebind=false} = {
     appScope.setMessage(`已加载当前聊天：${appScope.state.cards.length} 条记忆、${appScope.state.batches.filter(b=>b.status!=='deleted').length} 个总结批次`);
     if(passive){appScope.state.feedback={id:++appScope.feedbackSequence,kind:'chat',level:'info',text:appScope.state.message};appScope.notify();}
     return passive?undefined:appScope.publicState();
-    } catch(error){appScope.workspace=null;appScope.boundScope=null;appScope.boundRefKey=null;appScope.state.cards=[];appScope.state.records={};appScope.state.batches=[];appScope.state.deletedRecords=[];appScope.state.progress='';appScope.modules.clear();appScope.state.status='unavailable';appScope.recallChanged({clear:true});await stopListeners();await clearPrompt();appScope.setMessage(`聊天读取未完成：${failureText(error)}`);throw error;
-    } finally { appScope.opening = false; appScope.operations.delete(opener);if(appScope.active===opener)appScope.active=null;appScope.notify();wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake(); }
+    } catch(error){checkOpen();appScope.workspace=null;appScope.boundScope=null;appScope.boundRefKey=null;appScope.state.cards=[];appScope.state.records={};appScope.state.batches=[];appScope.state.deletedRecords=[];appScope.state.progress='';appScope.modules.clear();appScope.state.status='unavailable';appScope.recallChanged({clear:true});await stopListeners();checkOpen();await clearPrompt();checkOpen();appScope.setMessage(`聊天读取未完成：${failureText(error)}`);throw error;
+    } finally { appScope.operations.delete(opener);if(appScope.active===opener){appScope.active=null;appScope.opening=false;}appScope.notify();wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake(); }
   }
 
-async function stop(){appScope.personaCommandVersion++;
-    // Block every wake before cancellation yields; persist the user's stop
-    // through reopen without touching any successful memory or persona config.
+async function stop(){
+    appScope.personaCommandVersion++;
     appScope.automaticPaused=true;
-    const stoppedActive=appScope.active,stoppedOperations=[...appScope.operations],stoppedSummary=appScope.activeSummaryOperation;
-    appScope.vectorStopped=true;clearTimeout(appScope.vectorTimer);appScope.vectorTimer=null;appScope.vectorJob?.cancel();appScope.abortAll();for(const op of appScope.apiOperations)op.abort();
-    const canceled=appScope.core.cancelSummary().catch(error=>{if(error?.code!=='CANCELED')void appScope.reportError(error,{task:'summary',stage:'ui'});});
-    // A persona transaction can reject or stall while the workspace is
-    // switching. Other tasks have already been canceled above; waiting for
-    // persona pause is bounded and cannot hold their cancellation hostage.
-    // A signal-blind await can keep an operation from ever settling after
-    // abort. Force-release the exclusive slots shortly after without holding
-    // 停止 open; a late wake-up hits the bumped cancelVersion at its checkpoint.
-    clearTimeout(appScope.stopForceTimer);
-    if(stoppedActive&&appScope.active===stoppedActive)appScope.stopForceTimer=setTimeout(()=>{
-      appScope.stopForceTimer=null;
-      if(appScope.active!==stoppedActive)return;
-      for(const op of stoppedOperations){op.abort();appScope.operations.delete(op);}appScope.active=null;appScope.opening=false;
-      if(appScope.activeSummaryOperation===stoppedSummary){appScope.activeSummaryOperation=null;appScope.activeSummaryBatchId=null;}
-      appScope.runtimeLog.record({task:'operation',phase:'canceled',level:'warning',details:{stage:'ui'}});
-      appScope.notify();wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();appScope.wakeVectors();
-      appScope.setMessage('已强制停止未响应的任务；已有保存结果保留');
-    },500);
-    appScope.stopForceTimer?.unref?.();
-    if(appScope.boundScope&&(appScope.core.readViewState?.()??appScope.core.state).status!=='invalidated'&&stableStringify((appScope.core.readViewState?.()??appScope.core.state).scope)===stableStringify(appScope.boundScope))appScope.workspace=createWorkspace(appScope.core.workspace());
-    appScope.setMessage('正在停止；已有保存结果保留');
-    await Promise.all([canceled,appScope.saveSettings({autoSummaryEnabled:false}),Promise.race([appScope.dynamicPersona.pause().catch(error=>void appScope.reportError(error,{task:'persona',stage:'ui'})),new Promise(resolve=>setTimeout(resolve,2000))])]);}
+    appScope.vectorStopped=true;
+    clearTimeout(appScope.vectorTimer);
+    appScope.vectorTimer=null;
+    const jobs=[];
+    const launch=(task,fn)=>{
+      const failed=error=>{if(error?.code!=='CANCELED')void appScope.reportError(error,{task,stage:'ui'});};
+      try{jobs.push(Promise.resolve(fn()).catch(failed));}catch(error){failed(error);}
+    };
+    launch('operation',()=>appScope.providerScheduler.cancelAll?.());
+    appScope.queuedRequests.clear();
+    appScope.state.requestQueueNotice='';
+    launch('summary',()=>appScope.interruptSummaryQueue());
+    appScope.abortAll();
+    const version=appScope.cancelVersion;
+    for(const op of appScope.apiOperations)op.abort();
+    appScope.apiOperations.clear();
+    appScope.operations.clear();
+    appScope.active=null;
+    appScope.opening=false;
+    appScope.activeSummaryOperation=null;
+    appScope.activeSummaryBatchId=null;
+    appScope.state.batches=appScope.state.batches.map(row=>row.status==='running'?{...row,status:'interrupted'}:row);
+    appScope.state.progress='';
+    appScope.personaLaunch=null;
+    appScope.followVersion++;
+    appScope.following=null;
+    appScope.followPending=false;
+    clearTimeout(appScope.followTimer);
+    appScope.followTimer=null;
+    for(const resolve of appScope.followWaiters.splice(0))resolve();
+    launch('vectors',()=>appScope.vectorJob?.cancel());
+    appScope.vectorJob=null;
+    if(appScope.automaticQualityQueue)appScope.automaticQualityQueue.length=0;
+    appScope.qualityJob=null;
+    appScope.qualityOperation?.abort();
+    appScope.qualityOperation=null;
+    appScope.retrospectiveOperation?.abort();
+    appScope.retrospectiveOperation=null;
+    launch('summary',()=>appScope.core.cancelSummary());
+    launch('persona',()=>appScope.dynamicPersona.pause());
+    if(appScope.state.dynamicPersona?.busy)appScope.state.dynamicPersona={...appScope.state.dynamicPersona,busy:false,status:'paused'};
+    if(appScope.state.status==='loading'&&!appScope.workspace)appScope.state.status='unavailable';
+    if(appScope.boundScope)launch('storage',()=>{
+      const core=appScope.core.readViewState?.()??appScope.core.state;
+      if(core?.status!=='invalidated'&&core?.scope&&stableStringify(core.scope)===stableStringify(appScope.boundScope))
+        appScope.workspace=createWorkspace(appScope.core.workspace());
+    });
+    appScope.notify();
+    launch('settings',()=>appScope.saveSettings({autoSummaryEnabled:false}));
+    let timer;
+    const timedOut=await Promise.race([
+      Promise.allSettled(jobs).then(()=>false),
+      new Promise(resolve=>{timer=setTimeout(()=>resolve(true),500);})
+    ]);
+    clearTimeout(timer);
+    if(!appScope.disposed&&version===appScope.cancelVersion&&!appScope.active&&!appScope.personaLaunch){
+      appScope.setMessage(timedOut?'已停止等待，已保存的结果会保留。':'任务已停止，已保存的结果会保留。');
+    }
+    return {status:'stopped',timedOut};
+  }
 
 async function disable(){appScope.enabled=false;appScope.automaticPaused=true;appScope.recallChanged({clear:true});await stop();await stopListeners();await clearPrompt();appScope.setMessage('已暂停插件任务和记忆注入，仍会跟随聊天加载记忆');}
   return Object.freeze({ clearPrompt, wakeChatFollower, startChatTracking, followCurrentChat, rememberModuleSources, sourceEventRelevant, settledHistoryTail, localPersonaHistoryState, open, stop, disable });

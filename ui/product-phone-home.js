@@ -1,5 +1,6 @@
 import { autoSummaryPlan, summaryProgress, hasNewerSavedCoverage } from '../src/product-auto-summary.js';
-import { currentPersonaProfiles } from '../src/dynamic-persona.js';
+import { pendingSummaryRows } from '../src/product-batches.js';
+import { currentPersonaProfiles, personaBatchKey } from '../src/dynamic-persona.js';
 import { recordTitle, sourceFloors } from '../src/product-narrative.js';
 
 export const UI_PRODUCT_LABEL = 'Memo';
@@ -80,6 +81,16 @@ function automaticMemoryText(settings, monitor) {
   if (['retry_exhausted', 'history_unavailable', 'api_unconfigured', 'focus_required'].includes(reason)) return '自动总结等待处理';
   return '自动总结已开启';
 }
+export function resumeButton(kind, location = 'panel') {
+  const title = kind === 'memory' ? '继续整理记忆' : '继续更新人物';
+  return '<button type="button" data-resume-sequential="' + kind + '" data-resume-location="' + location + '" hidden>' + title + '</button>';
+}
+
+export function pendingPersonaKeys(persona = {}) {
+  return itemsOf(persona.batches).filter(row => ['failed','queued','interrupted','pending'].includes(row.status))
+    .sort((a,b) => a.startIndex - b.startIndex).map(row => personaBatchKey(row, false));
+}
+
 function channelHTML(kind, title) {
   return '<article class="memo-home-channel" data-home-workflow="' + kind + '" data-hybrid-workflow="' + kind + '">' +
     '<div class="memo-home-channel-heading"><h3>'+title+'</h3><button type="button" class="memo-home-sync" data-home-sync="'+kind+'">同步</button><button type="button" data-home-enable="'+kind+'" aria-pressed="false" class="memo-home-enable">启动</button></div><button type="button" class="memo-home-state" data-home-state="'+kind+'" title="查看批次详情">尚未读取</button>' +
@@ -88,7 +99,7 @@ function channelHTML(kind, title) {
     '<div class="memo-home-channel-phase"><span data-home-progress-label="' + kind + '">本次生成进度</span><span data-home-phase="' + kind + '">尚未开始</span></div>' +
     '<p class="memo-home-coverage" data-home-coverage="' + kind + '">尚无正式结果</p>' +
     '<p class="memo-home-channel-note" data-home-note="' + kind + '"></p>' +
-    '<div class="memo-home-channel-actions"><button type="button" data-home-batches="' + kind + '">批次管理</button><button type="button" data-home-automatic="' + kind + '">自动更新</button><button type="button" data-home-manual="' + kind + '">手动更新</button><button type="button" data-home-stop="' + kind + '" title="强制停止当前任务，保留已保存结果">强制停止</button></div><small class="memo-home-auto-note" data-home-auto="' + kind + '"></small>' +
+    '<div class="memo-home-channel-actions">' + resumeButton(kind, 'home') + '<button type="button" data-home-batches="' + kind + '">批次管理</button><button type="button" data-home-automatic="' + kind + '">自动更新</button><button type="button" data-home-manual="' + kind + '">手动更新</button><button type="button" data-home-stop="' + kind + '" title="强制停止当前任务，保留已保存结果">强制停止</button></div><small class="memo-home-auto-note" data-home-auto="' + kind + '"></small>' +
     '</article>';
 }
 
@@ -124,6 +135,13 @@ export function paintPhoneHome(panel, s = {}) {
   const personaTask = monitor.current?.kind === 'persona' ? monitor.current : null;
   const memoryBusy = Boolean(memoryTask || s.autoRunning);
   const personaBusy = Boolean(persona.busy || personaTask);
+  const memoryPending = s.summaryQueuePaused || pendingSummaryRows(allMemoryRows).length > 0;
+  const personaPending = itemsOf(persona.manualPlan?.items).some(it => isFailure(it) || isPending(it)) || pendingPersonaKeys(persona).length > 0;
+  for (const button of panel.querySelectorAll('[data-resume-sequential]')) {
+    const memoryButton = button.dataset.resumeSequential === 'memory';
+    button.hidden = memoryButton ? !memoryPending : !personaPending;
+    button.disabled = memoryButton ? !s.summaryQueuePaused && (memoryBusy || Boolean(s.summaryResuming)) : personaBusy;
+  }
   const memoryRow = memoryRows.find(row => row.status === 'running') ?? memoryRows.find(row => isFailure(row) || isPending(row));
   let memoryRange = range(memoryTask) || range(memoryRow);
   // Use the application's source-validated plan when available. This is a

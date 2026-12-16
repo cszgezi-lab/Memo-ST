@@ -29,7 +29,7 @@ import {
   roleTierForWeight,
 } from './persona2-yaml.js';
 import { memo2ResponseContent, bufferMemo2Response } from './summary-armor.js';
-import { batchErrorKind, planSummaryRanges, retrySequentialRequest } from './product-batches.js';
+import { planSummaryRanges, retrySequentialRequest } from './product-batches.js';
 import { auditAndCleanPersonaYaml } from './persona2-craft-gate.js';
 import {
   DYNAMIC_PERSONA_PROMPT,
@@ -262,6 +262,11 @@ export function createDynamicPersona({
   let paused = false;
   let ready = false;
   let serial = Promise.resolve();
+  let generation = 0;
+  let manualOwner = null;
+  function checkGeneration(token) {
+    if (token !== generation) throw canceled();
+  }
   let lastIndex = null;
   let view = { status: 'unbound', message: '动态人设尚未启用', worldbook: null, lastInjection: null };
   // Hot-path caches (all keyed by object identity, so any save invalidates them)
@@ -275,7 +280,11 @@ export function createDynamicPersona({
   };
 
   function transact(fn) {
-    const work = serial.catch(() => {}).then(fn);
+    const token = generation;
+    const work = serial.catch(() => {}).then(() => {
+      checkGeneration(token);
+      return fn();
+    });
     serial = work;
     return work;
   }
@@ -344,7 +353,7 @@ export function createDynamicPersona({
       legacyV1Count: Array.isArray(legacyV1Profiles) ? legacyV1Profiles.length : 0,
       profiles: publishedProfiles(),
       ...view,
-      busy: Boolean(job),
+      busy: Boolean(job || manualOwner),
       lastIndex,
       plan: planSummary(),
     };
@@ -384,10 +393,35 @@ export function createDynamicPersona({
 
   async function save(next, bound = currentWorkspace) {
     check(bound);
-    await bound.write('dynamic-persona', next);
+    const token = generation;
+    await bound.write('dynamic-persona', next, { check: () => checkGeneration(token) });
+    checkGeneration(token);
     check(bound);
     data = next;
     emit();
+  }
+
+  function planComplete(plan) {
+    return plan?.items?.length > 0 && plan.items.every(it => ['saved','skipped'].includes(it.status));
+  }
+
+  function finishManualState(next) {
+    const plan = next.manualPlan;
+    if (!planComplete(plan)) return next;
+    const advance = plan.handoff && Number.isInteger(plan.endIndex);
+    return { ...next, manualPlan: null,
+      ...(advance ? { startFloor: Math.max(next.startFloor, plan.endIndex + 1), startFloorInitialized: true } : {}) };
+  }
+
+  function interruptedPlan(plan) {
+    return { ...plan, status: 'paused', selectedIds: null,
+      items: plan.items.map(it => {
+        if (it.status !== 'running') return it;
+        const saved = it.id && it.batchSnapshotId && data.batches.find(row =>
+          row.id === it.id && row.batchSnapshotId === it.batchSnapshotId && row.status === 'saved' &&
+          row.startIndex === it.startIndex && row.endIndex === it.endIndex);
+        return saved ? { ...it, ...saved, error: null } : { ...it, status: 'interrupted' };
+      }) };
   }
 
   function stop({ preserveManual = false } = {}) {
@@ -396,9 +430,13 @@ export function createDynamicPersona({
     timer = null;
     clearTimeout(followTimer);
     followTimer = null;
+    generation++;
+    serial = Promise.resolve();
+    manualOwner = null;
     job?.abort();
+    job = null;
     if (!preserveManual && data.manualPlan?.status === 'running') {
-      data = { ...data, manualPlan: { ...data.manualPlan, status: 'paused' } };
+      data = { ...data, manualPlan: interruptedPlan(data.manualPlan) };
     }
     view = { ...view, status: 'paused', message: '动态人设任务已暂停，主总结不受影响' };
     emit();
@@ -555,10 +593,14 @@ export function createDynamicPersona({
       lastScanEnd = -1;
     }
     currentWorkspace = bound;
+    const token = generation;
     const saved = await bound.read('dynamic-persona', null);
+    checkGeneration(token);
     check(bound);
     if (saved && saved.version !== 1) throw new Error('人物档案版本无法读取，未覆盖');
     data = migrateLegacyV1Data(saved);
+    if (data.manualPlan?.status === 'running') data.manualPlan = interruptedPlan(data.manualPlan);
+    data = finishManualState(data);
     paused = Boolean(data.paused);
     ready = true;
 
@@ -575,14 +617,17 @@ export function createDynamicPersona({
     }
 
     try {
-      lastIndex = await historyTail();
+      const tail = await historyTail();
+      checkGeneration(token);
       check(bound);
+      lastIndex = tail;
       // PLAN B3: Smart auto startFloor on already-progressed long chats so enabling never triggers 100+ historical API calls
       if (!data.startFloorInitialized && Number.isInteger(lastIndex) && lastIndex > 60) {
         const smartStart = Math.max(1, lastIndex - 40);
         await transact(() => save({ ...data, startFloor: smartStart, startFloorInitialized: true }, bound));
       }
       await inspectWorldbook({ silent: true }).catch(() => {});
+      checkGeneration(token);
       view = {
         ...view,
         status: paused ? 'paused' : 'ready',
@@ -591,6 +636,7 @@ export function createDynamicPersona({
       emit();
       wake();
     } catch (error) {
+      checkGeneration(token);
       check(bound);
       view = { ...view, failureDetails: errorDiagnostics(error) };
       emit();
@@ -1036,7 +1082,7 @@ export function createDynamicPersona({
       };
       return recordStandaloneBatch ? await log('persona', executeSculpt) : await executeSculpt(null);
     } catch (error) {
-      if (bound === currentWorkspace && bound?.isCurrent()) {
+      if (job === controller && bound === currentWorkspace && bound?.isCurrent()) {
         view = {
           ...view,
           status: controller.signal.aborted ? 'paused' : 'failed',
@@ -1130,6 +1176,16 @@ export function createDynamicPersona({
     const guard = () => {
       check(bound);
       if (controller.signal.aborted) throw canceled();
+    };
+    const commitBatch = (row, filtered) => {
+      guard();
+      const plan = data.manualPlan;
+      const manualPlan = !onProgress || !plan ? plan : { ...plan,
+        items: plan.items.map(it => (it.id ? it.id === batchId : it.startIndex === startIndex && it.endIndex === endIndex)
+          ? { ...it, status: 'saved', error: null, batchSnapshotId: row.batchSnapshotId, characters: row.characters, characterResults: row.characterResults }
+          : it) };
+      const next = { ...data, manualPlan, batches: [...filtered, row].sort((a,b) => a.startIndex - b.startIndex) };
+      return save(onProgress ? finishManualState(next) : next, bound);
     };
     const startIndex = Math.max(0, Number(batchSpec.startIndex) || 0);
     const endIndex = Math.max(startIndex, Number(batchSpec.endIndex) || startIndex);
@@ -1256,17 +1312,19 @@ export function createDynamicPersona({
           check(bound);
           const replaced = data.batches.filter(b => b.id === batchId || (b.kind === 'floor_batch' && b.startIndex === startIndex && b.endIndex === endIndex));
           const filtered = data.batches.filter(b => b.id !== batchId && !(b.kind === 'floor_batch' && b.startIndex === startIndex && b.endIndex === endIndex));
-          await save({ ...data, batches: [...filtered, emptyRow].sort((a, b) => a.startIndex - b.startIndex) }, bound);
+          await commitBatch(emptyRow, filtered);
           for (const old of replaced) {
             if (old.batchSnapshotId && old.batchSnapshotId !== batchSnapshotId) await dropSnapshot(bound, old.batchSnapshotId);
           }
         });
+        guard();
         view = { ...view, status: 'saved', message: `${startIndex}–${endIndex} 楼无活跃常驻角色出场（0 API，已记录）` };
         emit();
         return emptyRow;
       }
 
       const recordBatchFailure = async (failedNames, error) => {
+        guard();
         const errText = failureText(error);
         for (const fn of failedNames) {
           const fk = foldName(fn);
@@ -1668,6 +1726,7 @@ export function createDynamicPersona({
 
           await onProgress?.({ batchSnapshotId, characters: targetNames, characterResults: [...resultByKey.values()] });
           if (retry.length) {
+            if (onProgress) throw personaValidationError('missing_profiles');
             enqueueSplitPacks(retry);
             processedOffset = Math.max(0, processedOffset - retry.length);
           }
@@ -1675,7 +1734,7 @@ export function createDynamicPersona({
           if (error?.code === 'CANCELED') throw error;
           // Auto-split multi-character pack if SSE stream cut off mid-flight (`stream_incomplete`),
           // timed out, or returned unparseable multi-char YAML (never splits auth/quota/content blocks).
-          if (!delegatedSolo && packNames.length > 1 && isSplittablePackError(error)) {
+          if (!onProgress && !delegatedSolo && packNames.length > 1 && isSplittablePackError(error)) {
             const remaining = packNames.filter(n => !['saved', 'unchanged', 'skipped'].includes(resultByKey.get(foldName(n))?.status));
             if (remaining.length) {
               enqueueSplitPacks(remaining);
@@ -1715,11 +1774,12 @@ export function createDynamicPersona({
         check(bound);
         const replaced = data.batches.filter(b => b.id === batchId || (b.kind === 'floor_batch' && b.startIndex === startIndex && b.endIndex === endIndex));
         const filtered = data.batches.filter(b => b.id !== batchId && !(b.kind === 'floor_batch' && b.startIndex === startIndex && b.endIndex === endIndex));
-        await save({ ...data, batches: [...filtered, savedRow].sort((a, b) => a.startIndex - b.startIndex) }, bound);
+        await commitBatch(savedRow, filtered);
         for (const old of replaced) {
           if (old.batchSnapshotId && old.batchSnapshotId !== batchSnapshotId) await dropSnapshot(bound, old.batchSnapshotId);
         }
       });
+      guard();
       diagnostic({
         task: 'persona',
         phase: 'complete',
@@ -1753,7 +1813,7 @@ export function createDynamicPersona({
    */
   async function process({ force = false, manual = false } = {}) {
     await ensureSources();
-    if (job) return { message: '动态人设任务正在运行', level: 'info' };
+    if (job || manualOwner) return { message: '动态人设任务正在运行', level: 'info' };
     const gated = !force && !manual;
     if (gated && (data.manualPlan || paused || !settings().dynamicPersonaEnabled || !canRun())) return;
     check();
@@ -1830,7 +1890,7 @@ export function createDynamicPersona({
     const items = planSummaryRanges({ startIndex, endIndex, lastIndex, batchSize }).map(range => ({
       id: makeId('p2-plan-item'), kind: 'floor_batch', ...range,
       characters: explicitChars, explicitCharacters: explicitChars.length > 0,
-      status: 'pending', characterResults: [],
+      status: 'queued', characterResults: [],
     }));
     return {
       startIndex,
@@ -1845,9 +1905,11 @@ export function createDynamicPersona({
 
   async function createManual(options = {}) {
     check();
-    if (job) throw new Error('请先暂停正在运行的人设任务');
+    if (job || manualOwner) throw new Error('请先暂停正在运行的人设任务');
     if (data.manualPlan?.items?.some(it => !['saved','skipped'].includes(it.status))) throw new Error('请先继续或取消当前人物队列');
+    const token = generation;
     const preview = await previewManual(options);
+    checkGeneration(token);
     if (!preview.items.length) throw new Error('没有可规划的楼层批次');
     const manualPlan = {
       id: makeId('p2-manual'),
@@ -1865,30 +1927,50 @@ export function createDynamicPersona({
     return manualPlan;
   }
 
-  async function resumeManual() {
+  async function resumeManual({ selectedIds = null } = {}) {
     check();
     const bound = currentWorkspace;
     if (!data.manualPlan || !['paused', 'failed', 'running'].includes(data.manualPlan.status)) {
       return drain();
     }
-    if (job) throw new Error('人物队列运行中');
+    if (job || manualOwner) throw new Error('人物队列运行中');
+    const owner = manualOwner = {};
+    const verify = () => {
+      if (manualOwner !== owner) throw canceled();
+      check(bound);
+    };
+    const step = async fn => {
+      verify();
+      await transact(() => { verify(); return fn(); });
+      verify();
+    };
+    try {
+      return await runManual(bound, selectedIds, step, verify);
+    } finally {
+      if (manualOwner === owner) {
+        manualOwner = null;
+        emit();
+      }
+    }
+  }
+
+  async function runManual(bound, selectedIds, step, verify) {
     const planId = data.manualPlan.id;
-    const selection = data.manualPlan.selectedIds?.length ? new Set(data.manualPlan.selectedIds) : null;
-    const failed = new Set();
+    const selection = selectedIds?.length ? new Set(selectedIds) : null;
     const savedPause = data.manualPlan.pausedBefore ?? data.paused;
     paused = Boolean(savedPause);
-    await transact(() => save({ ...data, paused, manualPlan: { ...data.manualPlan, pausedBefore: savedPause, status: 'running' } }, bound));
+    await step(() => save({ ...data, paused, manualPlan: { ...data.manualPlan, selectedIds: null, pausedBefore: savedPause, status: 'running' } }, bound));
     let completedCount = 0;
 
     while (data.manualPlan?.id === planId && data.manualPlan?.status === 'running') {
       // Strictly ascending floor order so Batch k always inherits Batch k-1's evolved YAML!
       const nextItem = [...(data.manualPlan.items ?? [])]
         .sort((a, b) => (a.startIndex ?? 0) - (b.startIndex ?? 0))
-        .find(it => (!selection || selection.has(it.id)) && !failed.has(it.id) && ['pending','failed','running','interrupted'].includes(it.status));
+        .find(it => (!selection || selection.has(it.id)) && ['queued','pending','failed','running','interrupted'].includes(it.status));
       if (!nextItem) break;
       const matchItem = it => (nextItem.id ? it.id === nextItem.id : (it.name === nextItem.name && it.startIndex === nextItem.startIndex && it.endIndex === nextItem.endIndex));
 
-      await transact(() => save({
+      await step(() => save({
         ...data, manualPlan: data.manualPlan ? { ...data.manualPlan,
           items: data.manualPlan.items.map(it => matchItem(it) ? { ...it, status: 'running' } : it),
         } : null,
@@ -1896,11 +1978,11 @@ export function createDynamicPersona({
       if (data.manualPlan?.status !== 'running') break;
       try {
         if (nextItem.kind === 'floor_batch' || !nextItem.name) {
-          const savedRow = await runFloorBatch(nextItem, {
+          await runFloorBatch(nextItem, {
             bound,
             skipCompletedInBatch: true,
             onProgress: async patch => {
-              await transact(() => save({
+              await step(() => save({
                 ...data,
                 manualPlan: data.manualPlan ? {
                   ...data.manualPlan,
@@ -1909,22 +1991,14 @@ export function createDynamicPersona({
               }, bound));
             },
           });
+          verify();
           completedCount++;
-          await transact(() => save({
-            ...data,
-            manualPlan: data.manualPlan ? {
-              ...data.manualPlan,
-              items: data.manualPlan.items.map(it => (matchItem(it)
-                ? { ...it, status: 'saved', error: null, batchSnapshotId: savedRow.batchSnapshotId, characters: savedRow.characters, characterResults: savedRow.characterResults }
-                : it)),
-            } : null,
-          }, bound));
         } else {
           // Legacy v2.2.0–2.2.2 single-character item compatibility
           const result = await sculptCharacter(nextItem.name, { startIndex: nextItem.startIndex, endIndex: nextItem.endIndex, force: true });
           const skipped = result?.status === 'skipped';
           completedCount++;
-          await transact(() => save({
+          await step(() => save({
             ...data,
             manualPlan: data.manualPlan ? {
               ...data.manualPlan,
@@ -1935,8 +2009,9 @@ export function createDynamicPersona({
           }, bound));
         }
       } catch (error) {
+        verify();
         if (error?.code === 'CANCELED' || error?.name === 'AbortError' || data.manualPlan?.status === 'paused') {
-          await transact(() => save({
+          await step(() => save({
             ...data,
             manualPlan: data.manualPlan ? { ...data.manualPlan, status: 'paused',
               items: data.manualPlan.items.map(it => matchItem(it) ? { ...it, status: 'interrupted' } : it),
@@ -1945,39 +2020,29 @@ export function createDynamicPersona({
           throw error;
         }
         const partial = error?._personaBatchPartial ?? {};
-        const stopNow = batchErrorKind(error) === 'stop' || !nextItem.id;
-        failed.add(nextItem.id);
-        await transact(() => save({
+        await step(() => save({
           ...data,
           manualPlan: data.manualPlan ? {
             ...data.manualPlan,
-            status: stopNow ? 'failed' : 'running',
+            status: 'failed',
             items: data.manualPlan.items.map(it => (matchItem(it)
               ? { ...it, ...partial, status: 'failed', error: failureText(error) }
               : it)),
           } : null,
         }, bound));
-        if (stopNow) throw error;
+        throw error;
       }
     }
 
-    if (!data.manualPlan || data.manualPlan.status === 'paused') return { status: 'paused', count: completedCount };
-    const allDone = data.manualPlan.items.every(it => ['saved', 'skipped'].includes(it.status));
-    if (!allDone) {
-      const status = failed.size ? 'failed' : 'paused';
-      await transact(() => save({ ...data, manualPlan: { ...data.manualPlan, selectedIds: null, status } }, bound));
-      return { status, count: completedCount, failed: failed.size,
-        message: `完成 ${completedCount} 批，${failed.size} 批待重试`, level: failed.size ? 'warning' : 'info' };
+    if (data.manualPlan?.status === 'paused') return { status: 'paused', count: completedCount };
+    if (data.manualPlan && !planComplete(data.manualPlan)) {
+      const failed = data.manualPlan.items.filter(it => it.status === 'failed').length;
+      const status = failed ? 'failed' : 'paused';
+      await step(() => save({ ...data, manualPlan: { ...data.manualPlan, selectedIds: null, status } }, bound));
+      return { status, count: completedCount, failed,
+        message: `完成 ${completedCount} 批，${failed} 批待重试`, level: failed ? 'warning' : 'info' };
     }
-    if (allDone && data.manualPlan) {
-      const finishedEnd = data.manualPlan.endIndex;
-      const doHandoff = data.manualPlan.handoff;
-      await transact(() => save({
-        ...data,
-        ...(doHandoff && Number.isInteger(finishedEnd) ? { startFloor: Math.max(data.startFloor, finishedEnd + 1), startFloorInitialized: true } : {}),
-        manualPlan: null,
-      }, bound));
-    }
+    if (data.manualPlan) await step(() => save(finishManualState(data), bound));
     return { status: 'completed', count: completedCount, message: `已完成 ${completedCount} 个动态人设批次（前批结果已顺序传递至后批）` };
   }
 
@@ -1991,7 +2056,7 @@ export function createDynamicPersona({
 
   async function manageBatches(keys = [], action = 'delete') {
     check();
-    if (job) throw new Error('请先停止正在运行的人设任务，再管理批次');
+    if (job || manualOwner) throw new Error('请先停止正在运行的人设任务，再管理批次');
     const bound = currentWorkspace;
     const keySet = new Set((Array.isArray(keys) ? keys : [keys]).map(String).filter(Boolean));
     if (!keySet.size) throw new Error('请先选择要操作的批次');
@@ -2011,7 +2076,7 @@ export function createDynamicPersona({
           nextPlan.items = nextPlan.items.filter(it => !keySet.has(batchKeyOf(it, true)));
           deletedCount += before - nextPlan.items.length;
           if (!nextPlan.items.length) nextPlan = null;
-          else if (!nextPlan.items.some(it => ['pending', 'failed', 'running'].includes(it.status))) nextPlan = null;
+          else if (!nextPlan.items.some(it => ['interrupted', 'queued', 'pending', 'failed', 'running'].includes(it.status))) nextPlan = null;
         }
 
         const removedSaved = data.batches.filter(b => keySet.has(batchKeyOf(b, false)));
@@ -2086,7 +2151,7 @@ export function createDynamicPersona({
         const retry = action === 'retry';
         const row = {
           ...source, id: source.id ?? makeId('p2-plan-item'), kind: source.kind ?? 'floor_batch',
-          status: 'pending', error: null,
+          status: 'queued', error: null,
           characters: retry || source.explicitCharacters ? source.characters : [],
           characterResults: retry ? source.characterResults ?? [] : [],
           batchSnapshotId: retry ? source.batchSnapshotId : null,
@@ -2103,7 +2168,7 @@ export function createDynamicPersona({
         ...previous, status: 'paused', selectedIds, items,
       };
       await transact(() => save({ ...data, manualPlan }, bound));
-      return resumeManual();
+      return resumeManual({ selectedIds });
     }
 
     throw new Error(`不支持的批次操作：${action}`);
@@ -2112,7 +2177,7 @@ export function createDynamicPersona({
   async function pauseManual() {
     const bound = currentWorkspace;
     stop();
-    if (!disposed && bound?.isCurrent()) {
+    if (ready && !disposed && bound?.isCurrent()) {
       await transact(() => save({
         ...data,
         paused: true,
@@ -2123,11 +2188,11 @@ export function createDynamicPersona({
 
   async function discardManual() {
     check();
-    if (job) stop();
+    if (job || manualOwner) stop();
     const bound = currentWorkspace;
     await transact(async () => {
       check(bound);
-      const staleSnaps = (data.manualPlan?.items ?? []).map(it => it.batchSnapshotId).filter(Boolean);
+      const staleSnaps = (data.manualPlan?.items ?? []).map(it => it.batchSnapshotId).filter(id => id && !data.batches.some(row => row.batchSnapshotId === id));
       await save({ ...data, manualPlan: null }, bound);
       for (const snapId of staleSnaps) await dropSnapshot(bound, snapId);
     });
@@ -2137,7 +2202,7 @@ export function createDynamicPersona({
   async function pause() {
     const bound = currentWorkspace;
     stop({ preserveManual: disposed });
-    if (!disposed && bound?.isCurrent()) {
+    if (ready && !disposed && bound?.isCurrent()) {
       await transact(() => save({ ...data, paused: true }, bound));
     }
   }
@@ -2456,7 +2521,7 @@ export function createDynamicPersona({
     const bound = currentWorkspace;
     const validate = () => {
       check(bound);
-      if (job) throw Object.assign(new Error('人物任务正在运行'), { code: 'OPERATION_FAILED', details: { reason: 'person_delete_busy' } });
+      if (job || manualOwner) throw Object.assign(new Error('人物任务正在运行'), { code: 'OPERATION_FAILED', details: { reason: 'person_delete_busy' } });
       const visible = publicData().profiles;
       for (const row of requests) {
         const profile = visible.find(p => p.id === row?.id && !p.deleted);

@@ -1,6 +1,6 @@
 import { HostAdapter } from '../host-adapter.js';
 import { sha256, makeId, stableStringify } from '../utils.js';
-import { numberedSummaryBatches, planSummaryRanges, batchRecords, MEMORY_CATEGORIES, batchOperationIds, sameBatchRange, savedBatchOperation, summaryOverwritePlan, batchErrorKind, retrySequentialRequest } from '../product-batches.js';
+import { pendingSummaryRows, numberedSummaryBatches, planSummaryRanges, batchRecords, MEMORY_CATEGORIES, batchOperationIds, sameBatchRange, savedBatchOperation, summaryOverwritePlan, batchErrorKind, retrySequentialRequest } from '../product-batches.js';
 import { failureText } from '../product-feedback.js';
 import { createWorkspace } from '../product-workspace.js';
 import { summaryCoverage, missingSummaryRanges, retireIncompleteSyncTails } from '../product-auto-summary.js';
@@ -49,6 +49,26 @@ function releaseQueue() {
   releasePause = null;
   appScope.state.summaryQueuePaused = false;
 }
+function checkpointInterrupted(){
+  const id=appScope.activeSummaryBatchId;
+  if(!id||!appScope.workspace?.isCurrent())return;
+  const generation=queueGeneration,active=appScope.activeSummaryOperation;
+  const mark=row=>row.id===id&&row.status==='running'?{...row,status:'interrupted'}:row;
+  appScope.state.batches=appScope.state.batches.map(mark);
+  return appScope.workspace.update('summary-batches',rows=>
+    generation!==queueGeneration||(active!==appScope.activeSummaryOperation&&appScope.activeSummaryBatchId===id)?rows:rows.map(mark),[]);
+}
+
+function interruptSummaryQueue(){
+  queueGeneration++;
+  discardWaiting();
+  releaseQueue();
+  selectedQueue=false;
+  drainingBatchActions=false;
+  appScope.state.summaryResuming=false;
+  manualPreview=null;
+  return checkpointInterrupted();
+}
 async function batchBoundary(check, generation, signal) {
   check();
   if (pausedAt && pausedAt.epoch !== appScope.epoch) releaseQueue();
@@ -70,11 +90,21 @@ async function queueControl(action) {
     try {
       if (action === 'cancel') {
         queueGeneration++;
+        selectedQueue=false;
+        drainingBatchActions=false;
+        appScope.state.summaryResuming=false;
         for (const entry of [...batchActions]) entry.op.abort();
         const active = appScope.activeSummaryOperation;
         if (active) {
           active.abort();
-          await appScope.core.cancelSummary?.();
+          const checkpoint=checkpointInterrupted();
+          appScope.activeSummaryOperation=null;
+          appScope.activeSummaryBatchId=null;
+          active.finish();
+          const cancellation=Promise.allSettled([checkpoint,appScope.core.cancelSummary?.()]);
+          let timer;
+          try{await Promise.race([cancellation,new Promise(resolve=>{timer=setTimeout(resolve,500);})]);}
+          finally{clearTimeout(timer);}
         }
       }
     } finally {
@@ -182,9 +212,9 @@ function queueManualSummary(options){
 function wakeBatchActions(){
     if(pausedAt&&pausedAt.epoch!==appScope.epoch)releaseQueue();
     if(savingControl||pausedAt||selectedQueue||drainingBatchActions||!batchActions.length||appScope.active||appScope.opening)return;
-    drainingBatchActions=true;
+    const owner=drainingBatchActions={};
     void (async()=>{
-      while(!pausedAt&&batchActions.length&&!appScope.active&&!appScope.opening){
+      while(owner===drainingBatchActions&&!pausedAt&&batchActions.length&&!appScope.active&&!appScope.opening){
         const entry=batchActions[0];
         try{
           entry.op.check();
@@ -201,17 +231,18 @@ function wakeBatchActions(){
             throw new Error('排队批次或总结设置已变化，请重新选择');
           await manageBatchesTask(entry.ids,entry.action,{...entry.options,dispatchQueued:true},entry.op.check);
         }catch(error){
+          if(owner!==drainingBatchActions)return;
           if(!entry.op.signal.aborted&&error.code!=='CHAT_CHANGED'){
             appScope.summaryFeedback('warning',`排队操作未完成：${failureText(error)}`,'manual');
           }
-          if(batchErrorKind(error)==='stop') {
+          if(entry.action==='summary'||batchErrorKind(error)==='stop') {
             for (const pending of [...batchActions]) finishBatchAction(pending);
             break;
           }
         }
         finishBatchAction(entry);
       }
-    })().finally(()=>{drainingBatchActions=false;wakeBatchActions();});
+    })().finally(()=>{if(owner===drainingBatchActions){drainingBatchActions=false;wakeBatchActions();}});
   }
 
 async function publishSummaryReplacement(replacement,op){
@@ -241,9 +272,9 @@ async function publishSummaryReplacement(replacement,op){
     const retire=[...replacement.oldOperations,...members.flatMap(b=>b.attempts??[]),...rows.filter(b=>canceledIds.includes(b.id)).flatMap(batchOperationIds)];
     const oldBatchIds=replacement.oldIds;
     const hold=replacement.discardedTail||replacement.explicitCutoff?{id:replacement.id,endIndex:replacement.requested.endIndex,discardedTail:replacement.discardedTail}:null;
-    await appScope.core.updateMemoryControls({operations:{...Object.fromEntries(retire.map(id=>[id,'deleted'])),...Object.fromEntries(members.map(b=>[b.operationId,'active']))},...(hold?{automation:{summaryHold:hold}}:{})});op.check();
+    await appScope.core.updateMemoryControls({operations:{...Object.fromEntries(retire.map(id=>[id,'deleted'])),...Object.fromEntries(members.map(b=>[b.operationId,'active']))},...(hold?{automation:{summaryHold:hold}}:{})},{check:op.check,signal:op.signal});op.check();
     if(hold){appScope.state.summaryHold=hold;appScope.state.savedThrough=replacement.requested.endIndex;}
-    await appScope.workspace.update('summary-batches',list=>list.map(b=>memberIds.includes(b.id)?{...b,status:'saved',savedOperationId:b.operationId,error:null}:oldBatchIds.includes(b.id)||canceledIds.includes(b.id)?{...b,status:'deleted',replacedBy:replacement.id}:b),[]).catch(()=>{});
+    await appScope.workspace.update('summary-batches',list=>list.map(b=>memberIds.includes(b.id)?{...b,status:'saved',savedOperationId:b.operationId,error:null}:oldBatchIds.includes(b.id)||canceledIds.includes(b.id)?{...b,status:'deleted',replacedBy:replacement.id}:b),[],{check:op.check}).catch(()=>{});op.check();
     return true;
   }
 
@@ -293,7 +324,9 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
       if(ranges.length)op.submission=sha256([{startIndex:ranges[0].startIndex,endIndex:ranges.at(-1).endIndex},focus,batchSize]);
       if(!ranges.length){appScope.summaryFeedback('success','当前可处理楼层没有缺口；没有调用总结模型。',trigger);return {status:'complete',batches:0};}
       let groupId=makeId('summary-group');
-      const list=await appScope.workspace.read('summary-batches',[]);
+      const list=await appScope.workspace.read('summary-batches',[]);op.check();
+      if(!replaceBatchId&&list.some(b=>b.sequential&&['failed','interrupted','queued','running'].includes(b.status)&&ranges.some(r=>b.startIndex<=r.endIndex&&b.endIndex>=r.startIndex)))
+        throw new Error('这个范围还有未完成的批次，请先继续或撤下这些批次。');
       let previous=replaceBatchId?list.find(b=>b.id===replaceBatchId):null;
       if(replaceBatchId&&!previous)throw new Error('总结批次不存在');
       if(previous&&ranges.length!==1)throw new Error('重生保留原批次范围');
@@ -303,13 +336,15 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
         overwrite=summaryOverwritePlan(ranges,list,batchSize,lastIndex,{truncateTail:trigger==='manual'});
         if(previewHash&&previewHash!==appScope.overwriteHash(overwrite))throw new Error('总结覆盖范围已变化，请重新确认预览');
         if(list.some(b=>b.replacement&&b.status!=='deleted'&&b.status!=='saved'&&b.startIndex<=overwrite.endIndex&&b.endIndex>=overwrite.startIndex))throw new Error('所选范围已有未完成覆盖候选。请展开本页“总结批次”，勾选后“重试所选”；要重建则“删除所选”候选，旧正式记忆保留。');
+        if(trigger==='manual'&&overwrite.affected.length)overwrite.grouped=true;
         ranges=overwrite.ranges;
       }
-      if((resume||rebuildCandidate)&&previous?.groupId)groupId=previous.groupId;
-      const plan=(resume||rebuildCandidate)&&previous?.plan?previous.plan:{startIndex:ranges[0].startIndex,endIndex:ranges.at(-1).endIndex,batchSize};
+      if((resume||rebuildCandidate||previous?.sequential)&&previous?.groupId)groupId=previous.groupId;
+      const sequential=Boolean(previous?.sequential||!previous&&trigger==='manual');
+      const plan=(resume||rebuildCandidate||previous?.sequential)&&previous?.plan?previous.plan:{startIndex:ranges[0].startIndex,endIndex:ranges.at(-1).endIndex,batchSize};
       let planned=ranges.map((range,i)=>{
-        const prior=previous??(overwrite?.grouped?null:list.find(b=>sameBatchRange(b,range)));
-        return {...prior,id:prior?.id??makeId('summary-batch'),number:prior?.number??Math.max(0,...list.map(b=>b.number??0))+i+1,groupId,plan,...range,focus,trigger,status:'queued',freshStart:resume&&prior?.status!=='saved'&&prior?.status!=='deleted'?prior?.freshStart??!prior?.operationId:true,operationId:prior?.operationId??null,createdAt:prior?.createdAt??Date.now(),attempts:prior?.attempts??[]};
+        const prior=previous??(overwrite?.grouped?null:list.find(b=>!b.replacement&&!b.splitInto?.length&&!b.replacedBy&&sameBatchRange(b,range)));
+        return {...prior,id:prior?.id??makeId('summary-batch'),number:prior?.number??Math.max(0,...list.map(b=>b.number??0))+i+1,groupId,plan,...range,focus,trigger,sequential,status:'queued',freshStart:resume&&prior?.status!=='saved'&&prior?.status!=='deleted'?prior?.freshStart??!prior?.operationId:true,operationId:prior?.operationId??null,createdAt:prior?.createdAt??Date.now(),attempts:prior?.attempts??[]};
       });
       const replacement=((resume||rebuildCandidate)?previous?.replacement:null)??(overwrite?.grouped?{id:groupId,memberIds:planned.map(p=>p.id),oldIds:overwrite.affected.map(b=>b.id),oldOperations:[...new Set(overwrite.affected.flatMap(batchOperationIds))],affected:overwrite.affected.map(({id,startIndex,endIndex})=>({id,startIndex,endIndex})),recipeHash:appScope.summaryRecipeHash(),requested:overwrite.requested,discardedTail:overwrite.discardedTail}:null);
       if(replacement&&!resume&&!rebuildCandidate){
@@ -321,11 +356,20 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
       if(replacement)planned=planned.map(p=>({...p,replacement,replacementReady:resume?Boolean(p.replacementReady):false}));
       if(overwrite)planned=planned.map(p=>({...p,excludeOperations:overwrite.excludeOperations}));
       appScope.summaryMonitor(op,{totalBatches:planned.length});
-      // Atomic replacement groups require the full candidate manifest. Ordinary
-      // sync/manual work persists only the batch it is about to execute.
-      if(replacement){
-        const planById=new Map(planned.map(p=>[p.id,p]));
-        await appScope.workspace.write('summary-batches',[...list.map(b=>planById.get(b.id)??b),...planned.filter(p=>!list.some(b=>b.id===p.id))]);op.check();
+      if(!previous&&(replacement||sequential)){
+        const plannedById=new Map(planned.map(row=>[row.id,row]));
+        let manifest;
+        await op.workspace.update('summary-batches',rows=>{
+          op.check();
+          const existing=new Set(rows.map(row=>row.id));
+          if(rows.some(row=>plannedById.has(row.id)&&row.status==='saved'))throw new Error('总结进度已变化，请重新预览。');
+          manifest=[...rows.map(row=>plannedById.get(row.id)??row),...planned.filter(row=>!existing.has(row.id))];
+          return manifest;
+        },[],{check:op.check});
+        op.check();
+        const visible=new Map(appScope.state.batches.map(b=>[b.id,b]));
+        appScope.state.batches=manifest.map(row=>plannedById.has(row.id)?row:visible.get(row.id)??row);
+        appScope.notify();
       }
       if(planned.length>1)appScope.runtimeLog.record({run:diagnosticRun,task:'summary',phase:'queue_plan',details:{trigger,startIndex:plan.startIndex,endIndex:plan.endIndex,batchSize:plan.batchSize,plannedBatches:planned.length}});
       for(let i=0;i<planned.length;i++){
@@ -335,17 +379,18 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
         const oldOperation=item.status==='deleted'?null:savedBatchOperation(item);
         currentBatch={...item,status:'running',freshStart:!continuing,error:null,operationId,autoIndex:Boolean(appScope.core.settings.vectorEnabled),previousOperation:oldOperation??null,attempts:batchOperationIds(item).filter(id=>id!==operationId),updatedAt:Date.now()};
         appScope.activeSummaryBatchId=item.id;
-        await appScope.workspace.update('summary-batches',rows=>rows.some(b=>b.id===item.id)?rows.map(b=>b.id===item.id?currentBatch:b):[...rows,currentBatch],[]);op.check();
+        await appScope.workspace.update('summary-batches',rows=>rows.some(b=>b.id===item.id)?rows.map(b=>b.id===item.id?currentBatch:b):[...rows,currentBatch],[],{check:op.check});op.check();
         // Staged generations survive crashes but are never available for recall.
-        if(!continuing)await appScope.core.updateMemoryControls({operations:{[operationId]:'pending'}});op.check();
+        if(!continuing)await appScope.core.updateMemoryControls({operations:{[operationId]:'pending'}},{check:op.check,signal:op.signal});op.check();
         const range=await appScope.core.readRange({startIndex:item.startIndex,endIndex:item.endIndex});
         op.check();if(range.status!=='ready')throw Object.assign(new Error((appScope.core.readViewState?.()??appScope.core.state).errorMessage??'范围读取失败'),{code:range.errorCode??'HISTORY_UNAVAILABLE',details:range.errorDetails});
-        await appScope.readBatches(await appScope.core.readMemoryView());
+        const currentView=await appScope.core.readMemoryView();op.check();
+        await appScope.readBatches(currentView,{check:op.check});op.check();
         const displayNumber=numberedSummaryBatches(appScope.state.batches).find(b=>b.id===item.id)?.displayNumber??i+1;
         appScope.state.progress=`第 ${i+1}/${planned.length} 批 · 已读取 #${item.startIndex}–${item.endIndex}，共 ${range.count} 楼`;
         appScope.summaryFeedback('running',`正在总结 ${appScope.state.progress}`,trigger);
         currentBatch={...currentBatch,freshStart:false};
-        await appScope.workspace.update('summary-batches',rows=>rows.map(b=>b.id===item.id?currentBatch:b),[]);op.check();
+        await appScope.workspace.update('summary-batches',rows=>rows.map(b=>b.id===item.id?currentBatch:b),[],{check:op.check});op.check();
         let lastRequestModelMs=null;
         const result=await retrySequentialRequest(async attempt=>{
           await batchBoundary(op.check,generation,op.signal);
@@ -399,19 +444,19 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
           currentBatch={...currentBatch,status:'queued',replacementReady:true,sourceRevision:range.sourceRevision,requests:result.requests,updatedAt:Date.now()};
           // This checkpoint is required: no old operation is retired before
           // every replacement member has a durable, source-verified result.
-          await appScope.workspace.update('summary-batches',rows=>rows.map(b=>b.id===item.id?currentBatch:b),[]);op.check();
+          await appScope.workspace.update('summary-batches',rows=>rows.map(b=>b.id===item.id?currentBatch:b),[],{check:op.check});op.check();
           stagedOnly=!await publishSummaryReplacement(currentBatch.replacement,op);
         }else{
-          const applied=await appScope.core.updateMemoryControls({operations:{...Object.fromEntries(currentBatch.attempts.map(id=>[id,'deleted'])),[operationId]:'active'}},{returnView:'deferred'});op.check();
+          const applied=await appScope.core.updateMemoryControls({operations:{...Object.fromEntries(currentBatch.attempts.map(id=>[id,'deleted'])),[operationId]:'active'}},{check:op.check,signal:op.signal,returnView:'deferred'});op.check();
           publishedView=applied?.memoryView;
           currentBatch={...currentBatch,status:'saved',savedOperationId:operationId,partialSummary:result.partialSummary??null,requests:result.requests,updatedAt:Date.now()};
-          await appScope.workspace.update('summary-batches',rows=>rows.map(b=>b.id===item.id?currentBatch:b),[]).catch(error=>{bookkeepingWarning=true;appScope.runtimeLog.record({run:diagnosticRun,task:'summary',phase:'checkpoint_warning',level:'warning',details:{...errorDiagnostics(error),storageArtifact:'checkpoint'}});});
+          await appScope.workspace.update('summary-batches',rows=>rows.map(b=>b.id===item.id?currentBatch:b),[],{check:op.check}).catch(error=>{bookkeepingWarning=true;appScope.runtimeLog.record({run:diagnosticRun,task:'summary',phase:'checkpoint_warning',level:'warning',details:{...errorDiagnostics(error),storageArtifact:'checkpoint'}});});
         }
-        saved++;appScope.summaryMonitor(op,{phase:'saving',completedBatches:saved});if(!stagedOnly)appScope.state.savedThrough=Math.max(appScope.state.savedThrough,item.endIndex);appScope.state.stale=false;
-        await appScope.workspace.write('ui',{savedThrough:appScope.state.savedThrough}).catch(error=>{bookkeepingWarning=true;void appScope.reportError(error,{task:'storage',stage:'storage'});});await appScope.refresh({summaryCommit:true,view:publishedView});currentBatch=null;
+        op.check();saved++;appScope.summaryMonitor(op,{phase:'saving',completedBatches:saved});if(!stagedOnly)appScope.state.savedThrough=Math.max(appScope.state.savedThrough,item.endIndex);appScope.state.stale=false;
+        await appScope.workspace.write('ui',{savedThrough:appScope.state.savedThrough},{check:op.check}).catch(error=>{bookkeepingWarning=true;void appScope.reportError(error,{task:'storage',stage:'storage'});});op.check();await appScope.refresh({summaryCommit:true,view:publishedView,check:op.check});op.check();currentBatch=null;
         // Use the refreshed committed batches, not the pre-request running row.
-        try{await appScope.syncAutoStartFloor(diagnosticRun);}catch(error){void appScope.reportError(error,{task:'summary',stage:'background'});}
-        publishMs+=Date.now()-publishingAt;
+        try{await appScope.syncAutoStartFloor(diagnosticRun,{check:op.check});}catch(error){void appScope.reportError(error,{task:'summary',stage:'background'});}
+        op.check();publishMs+=Date.now()-publishingAt;
         if(result.partialSummary){partialSummary=result.partialSummary;break;}
         if(!result.currentOnly&&appScope.core.settings.autoQualityEnabled&&!usedVerification&&!appScope.core.settings.summaryReviewEnabled){
           const batch=appScope.state.batches.find(b=>b.operationId===operationId),ids=MEMORY_CATEGORIES.flatMap(k=>batch?.records?.[k]??[]).map(r=>r.id);
@@ -431,7 +476,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
       if(op.token===appScope.epoch)appScope.summaryFeedback(bookkeepingWarning||deferredRecords||skippedRecords||skippedLinks?'warning':'success',`总结成功并已保存：#${ranges[0].startIndex}–${ranges.at(-1).endIndex}，共 ${saved} 批。${skippedRecords?`已跳过 ${skippedRecords} 条无效明细，未写入正式记忆；详情见运行日志。`:''}${skippedLinks?`已忽略 ${skippedLinks} 处无效事件关联，摘要正文已保留。`:''}${deferredRecords?`${deferredRecords} 条记忆待核对，暂不注入；可在记忆 → 内容校对中单独修正。`:''}${bookkeepingWarning?'批次进度资料待恢复，记忆正文已确认保存，无需重新生成。':''}`,trigger);
       return {status:'saved',batches:saved,level:bookkeepingWarning||deferredRecords||skippedRecords||skippedLinks?'warning':'success',timings:{prepareMs:(firstRequestAt??Date.now())-taskStarted,modelMs,publishMs}};
     }catch(error){
-      if(batchErrorKind(error)==='stop')discardWaiting();
+      if(appScope.activeSummaryOperation===op&&(trigger==='manual'||batchErrorKind(error)==='stop'))discardWaiting();
       // Report the API failure before potentially slow native bookkeeping.
       // The final log also carries the durable logical-batch count, not just
       // a model/validation success or a commit-start marker.
@@ -439,15 +484,16 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
         ...(currentBatch?{startIndex:currentBatch.startIndex,endIndex:currentBatch.endIndex}:{})};
       if(op.token===appScope.epoch&&appScope.activeSummaryOperation===op)appScope.summaryFeedback(op.signal.aborted?'info':'error',`${op.signal.aborted?'总结已停止':'总结未完成'}；已保存 ${saved} 批。${failureText(error)}`,trigger);
       if(currentBatch&&appScope.workspace?.isCurrent()&&op.token===appScope.epoch&&appScope.activeSummaryOperation===op){
-        const failed={...currentBatch,status:op.signal.aborted?'interrupted':'failed',error:failureText(error)};
+        const failed={...currentBatch,status:currentBatch.replacementReady?'queued':op.signal.aborted?'interrupted':'failed',error:failureText(error)};
         appScope.state.batches=appScope.state.batches.map(b=>b.id===failed.id&&b.operationId===failed.operationId?{...b,status:failed.status,error:failed.error}:b);
         appScope.summaryFeedback(op.signal.aborted?'info':'error',failed.error,trigger);
         await appScope.workspace.update('summary-batches',rows=>rows.map(b=>b.id===failed.id&&b.operationId===failed.operationId&&b.status==='running'?failed:b),[]).catch(()=>{});
         // Persist the forward cursor, but do not dispatch another batch here.
+        if(appScope.activeSummaryOperation!==op)throw error;
         if(!op.signal.aborted)await appScope.syncAutoStartFloor(diagnosticRun,{check:op.check});
         // A rejected provider request has no newly activated memory. Avoid a
         // full archive/source scan solely to display its failed batch status.
-        if(!['request','read_body','parse_envelope','parse_content'].includes(error.details?.stage))await appScope.refresh().catch(()=>{});
+        if(!op.signal.aborted&&!['request','read_body','parse_envelope','parse_content'].includes(error.details?.stage))await appScope.refresh({check:op.check}).catch(()=>{});
       }
       appScope.runtimeLog.record({run:diagnosticRun,task:'summary',phase:'queue_remaining',details:{savedBatches:saved,pendingBatches:remainingPlanned}});
       if(op.token===appScope.epoch&&appScope.activeSummaryOperation===op)appScope.summaryFeedback(op.signal.aborted?'info':'error',`${op.signal.aborted?'总结已停止':'总结未完成'}；已保存 ${saved} 批${remainingPlanned?`，另有 ${remainingPlanned} 批尚未开始` :''}。${failureText(error)}`,trigger);
@@ -494,9 +540,26 @@ async function retryBatch(id,{check:parentCheck,explicit=true,dispatchQueued=fal
   }
 
 async function retryIncompleteBatches(){
-    await prepareSummaryChat();await appScope.refresh();const ids=appScope.state.batches.filter(b=>['failed','interrupted','queued'].includes(b.status)).map(b=>b.id);
-    if(!ids.length){const message='没有未完成的总结批次；如需补建向量，请点击“补建全部未完成索引”，不会重新总结。';appScope.summaryFeedback('info',message,'manual');return {status:'idle',processed:0,failed:0,message,level:'info'};}
-    return manageBatches(ids,'retry');
+    if(pausedAt){
+      const waiting=appScope.activeSummaryOperation||selectedQueue||batchActions.length;
+      const result=await queueControl('resume');
+      if(waiting)return result;
+    }
+    if(appScope.state.summaryResuming||appScope.active||selectedQueue)return {status:'running',requests:0};
+    const generation=queueGeneration,version=appScope.cancelVersion;
+    appScope.state.summaryResuming=true;
+    appScope.notify();
+    try{
+      await prepareSummaryChat();
+      if(generation!==queueGeneration||version!==appScope.cancelVersion)throw Object.assign(new Error('CANCELED'),{code:'CANCELED'});
+      const check=appScope.continuationCheck();
+      await appScope.refresh({check});check();
+      const ids=pendingSummaryRows(appScope.state.batches).map(b=>b.id);
+      if(!ids.length){const message='没有未完成的总结批次；如需补建向量，请点击“补建全部未完成索引”，不会重新总结。';appScope.summaryFeedback('info',message,'manual');return {status:'idle',processed:0,failed:0,message,level:'info'};}
+      return await manageBatches(ids,'retry');
+    }finally{
+      if(generation===queueGeneration){appScope.state.summaryResuming=false;appScope.notify();}
+    }
   }
 
 async function splitSummaryBatch(id,{batchSize}={}){
@@ -526,7 +589,7 @@ async function splitSummaryBatch(id,{batchSize}={}){
         for(const child of children){child.replacement=replacement;child.groupId=replacement.id;child.excludeOperations=[...new Set([...(row.excludeOperations??[]),...(replacement.oldOperations??[])])];}
       }
       const deletedOperations=Object.fromEntries(batchOperationIds(row).filter(operation=>operation!==oldOperation).map(operation=>[operation,'deleted']));
-      if(Object.keys(deletedOperations).length)await appScope.core.updateMemoryControls({operations:deletedOperations});op.check();
+      if(Object.keys(deletedOperations).length)await appScope.core.updateMemoryControls({operations:deletedOperations},{check:op.check,signal:op.signal});op.check();
       const next=rows.map(b=>b.id===id?{...b,status:'deleted',splitInto:children.map(c=>c.id),updatedAt:Date.now()}:replacement&&b.replacement?.id===replacement.id?{...b,replacement}:b);
       await op.workspace.write('summary-batches',[...next,...children]);op.check();await appScope.refresh();
       appScope.summaryFeedback('info',`已把 ${row.startIndex}–${row.endIndex} 楼拆为 ${children.length} 批；其它批次和已完成结果保留，选择后可单独重试。`,'manual');
@@ -615,34 +678,36 @@ async function manageBatchesTask(ids,action,options,check){
     if(action==='regenerate'||action==='retry'){
       if(targets.some(b=>!Number.isInteger(b.startIndex)||!Number.isInteger(b.endIndex)))throw new Error('所选旧批次没有楼层范围，请取消选择');
       if(selectedQueue)return queueBatchAction(ids,action,options);
-      selectedQueue=true;
-      const splitIds=new Set();
+      const owner=selectedQueue={};
       const generation=queueGeneration,queue=targets.slice().sort((a,b)=>a.startIndex-b.startIndex||a.endIndex-b.endIndex);
-      let failed=0,processed=0;
+      const resuming=appScope.state.summaryResuming;
+      appScope.state.summaryResuming=true;
+      appScope.notify();
+      let processed=0;
       try {
         while(queue.length){
           await batchBoundary(check,generation);
           const row=queue.shift();
           appScope.assertCurrent(token);
           if(version!==appScope.cancelVersion)throw Object.assign(new Error('CANCELED'),{code:'CANCELED'});
-          try {
-            const run=action==='retry'||splitIds.has(row.id)?retryBatch:regenerateBatch;
-            const result=await run(row.id,{check,dispatchQueued:true});
-            if(result?.status==='running')throw Object.assign(new Error('CANCELED'),{code:'CANCELED'});
-            processed++;
-          } catch(error) {
-            check();
-            const kind=batchErrorKind(error);
-            if(kind==='stop'||generation!==queueGeneration)throw error;
-            failed++;
-            if(targets.length===1&&!splitIds.has(row.id))throw error;
-          }
+          const run=action==='retry'?retryBatch:regenerateBatch;
+          const result=await run(row.id,{check,dispatchQueued:true});
+          if(result?.status==='running')throw Object.assign(new Error('CANCELED'),{code:'CANCELED'});
+          processed++;
+          if(result?.partialSummary)return result;
         }
         await appScope.refresh({check});check();
-        const text=`已按楼层顺序处理 ${processed} 批，${failed} 批待重试`;
-        appScope.setMessage(text);appScope.state.feedback={id:++appScope.feedbackSequence,level:failed?'warning':'success',text};appScope.notify();
-        return {status:failed?'failed':'saved',processed,failed,batches:processed};
-      }finally{selectedQueue=false;wakeBatchActions();}
+        const text=`已按楼层顺序处理 ${processed} 批`;
+        appScope.setMessage(text);appScope.state.feedback={id:++appScope.feedbackSequence,level:'success',text};appScope.notify();
+        return {status:'saved',processed,failed:0,batches:processed};
+      }finally{
+        if(owner===selectedQueue){
+          selectedQueue=false;
+          appScope.state.summaryResuming=Boolean(resuming);
+          appScope.notify();
+          wakeBatchActions();
+        }
+      }
     }
     if(!['delete','restore'].includes(action))throw new Error('未知批量操作');
     const operations={};
@@ -948,5 +1013,5 @@ async function runFocusSummary({ startIndex, endIndex, topic = '', pinned = fals
       op.finish();
     }
   }
-  return Object.freeze({ prepareSummaryChat, previewSummary, summarize, regenerateBatch, retryBatch, retryIncompleteBatches, splitSummaryBatch, previewApplySummaryPrefix, applySummaryPrefix, manageBatches, deleteBatch, restoreBatch, wakeBatchActions, runFocusSummary });
+  return Object.freeze({ interruptSummaryQueue, prepareSummaryChat, previewSummary, summarize, regenerateBatch, retryBatch, retryIncompleteBatches, splitSummaryBatch, previewApplySummaryPrefix, applySummaryPrefix, manageBatches, deleteBatch, restoreBatch, wakeBatchActions, runFocusSummary });
 }

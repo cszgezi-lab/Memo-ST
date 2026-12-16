@@ -33,7 +33,7 @@ import {qualityPanelHTML,mountQualityView} from './product-quality-view.js';
 import {peopleHTML,mountPeopleView} from './product-people-view.js';
 import {extractionHTML,mountExtractionView} from './product-extraction-view.js';
 import {taskMonitorHTML,mountTaskMonitor} from './product-task-monitor.js';
-import {phoneHomeHTML,paintPhoneHome,UI_PRODUCT_LABEL,homeBatchTarget} from './product-phone-home.js';
+import {resumeButton,pendingPersonaKeys,phoneHomeHTML,paintPhoneHome,UI_PRODUCT_LABEL,homeBatchTarget} from './product-phone-home.js';
 import {paintPlannedBatchPreview} from './product-batch-list.js';
 import {memo2TimelineHTML,mountMemo2Timeline,eventDirectoryHTML,mountEventDirectory,longThreadsHTML,mountLongThreads} from './product-memo2-timeline.js';
 import {mountFloorStarButtons} from './product-floor-stars.js';
@@ -103,7 +103,7 @@ export function mountMemoryRetrospective({panel,app,run}){
     </div>
     ${kind==='persona'?'<p class="memo-summary-settings memo-help" data-persona-task-status role="status" aria-live="polite"></p>':''}
     ${kind==='memory'?`<details class="memo-summary-settings" data-summary-memory-batches><summary>总结批次 <small data-summary-batch-count></small></summary><div data-planned-batches="memory"></div>${batchManagementHTML()}</details>`:''}
-    ${kind==='persona'?`<details class="memo-summary-settings" data-summary-persona-batches><summary>人设批次 <small data-persona-batch-count></small></summary><div data-planned-batches="persona"></div><div class="memo-batch-selection" data-persona-batch-selection><div class="memo-batch-selection-top"><button type="button" data-persona-select-toggle aria-pressed="false" aria-expanded="false">多选批次</button><button type="button" data-persona-clear-queue hidden>清空待执行队列</button><div class="memo-batch-selection-header" data-persona-selection-header hidden><strong data-persona-selected-count role="status" aria-live="polite"></strong><button type="button" data-persona-select-page>全选本页</button><button type="button" data-persona-clear-selection>清空</button></div></div><div class="memo-batch-selection-toolbar" data-persona-selection-toolbar role="group" aria-label="所选人设批次操作" hidden><div class="memo-batch-selection-actions"><button type="button" class="memo-primary" data-persona-bulk="regenerate">按顺序重生</button><button type="button" data-persona-bulk="retry">重试所选</button><button type="button" data-persona-bulk="delete">删除所选</button></div></div></div><p class="memo-help" data-persona-batch-hint>每批按楼层顺序推进，前批演进的动态人设自动传递给后批；点开批次可看各角色明细，或直接重试、重生、删除。</p><div data-persona-batch-rows></div><div class="memo-batch-pagination" data-persona-batch-pagination><button type="button" data-persona-batch-prev>上一页</button><span data-persona-batch-page></span><button type="button" data-persona-batch-next>下一页</button></div></details>`:''}
+    ${kind==='persona'?`<details class="memo-summary-settings" data-summary-persona-batches><summary>人设批次 <small data-persona-batch-count></small></summary>${resumeButton('persona')}<div data-planned-batches="persona"></div><div class="memo-batch-selection" data-persona-batch-selection><div class="memo-batch-selection-top"><button type="button" data-persona-select-toggle aria-pressed="false" aria-expanded="false">多选批次</button><button type="button" data-persona-clear-queue hidden>清空待执行队列</button><div class="memo-batch-selection-header" data-persona-selection-header hidden><strong data-persona-selected-count role="status" aria-live="polite"></strong><button type="button" data-persona-select-page>全选本页</button><button type="button" data-persona-clear-selection>清空</button></div></div><div class="memo-batch-selection-toolbar" data-persona-selection-toolbar role="group" aria-label="所选人设批次操作" hidden><div class="memo-batch-selection-actions"><button type="button" class="memo-primary" data-persona-bulk="regenerate">按顺序重生</button><button type="button" data-persona-bulk="retry">重试所选</button><button type="button" data-persona-bulk="delete">删除所选</button></div></div></div><p class="memo-help" data-persona-batch-hint>每批按楼层顺序推进，前批演进的动态人设自动传递给后批；点开批次可看各角色明细，或直接重试、重生、删除。</p><div data-persona-batch-rows></div><div class="memo-batch-pagination" data-persona-batch-pagination><button type="button" data-persona-batch-prev>上一页</button><span data-persona-batch-page></span><button type="button" data-persona-batch-next>下一页</button></div></details>`:''}
     <p class="memo-help" data-summary-legend></p>
   </section>`;}).join('');
 }
@@ -230,6 +230,7 @@ export function initProductShell({documentRef=globalThis.document,host=globalThi
   const detail=$(kind==='memory'?'[data-summary-memory-batches]':'[data-summary-persona-batches]'),grid=documentRef.createElement('div');grid.className='memo-unified-batch-grid';grid.dataset.unifiedBatches=kind;detail.querySelector('summary').after(grid);
   const rows=$(kind==='memory'?'[data-batches]':'[data-persona-batch-rows]');if(kind==='memory')rows.dataset.unifiedAll='true';grid.append(rows,$('[data-planned-batches="'+kind+'"]'));
   grid.before($(kind==='memory'?'[data-batch-selection]':'[data-persona-batch-selection]'));
+  detail.querySelector('summary').after(detail.querySelector('[data-resume-sequential]'));
   const pager=documentRef.createElement('div');pager.className='memo-unified-pagination';pager.dataset.unifiedPager=kind;pager.innerHTML='<label>每页 <select aria-label="每页批次数"><option>10</option><option>20</option><option selected>50</option></select></label><button type="button" data-unified-prev aria-label="上一页">‹</button><span data-unified-page role="status"></span><button type="button" data-unified-next aria-label="下一页">›</button>';grid.after(pager);
   pager.querySelector('select').addEventListener('change',e=>{unifiedPages[kind]={page:1,size:Number(e.target.value)};paintSummaryModules(readViewState(app));});
   for(const [key,delta]of [['prev',-1],['next',1]])pager.querySelector('[data-unified-'+key+']').addEventListener('click',()=>{unifiedPages[kind].page+=delta;paintSummaryModules(readViewState(app));});
@@ -650,7 +651,19 @@ function summaryModuleText({covered,missing,skipped,pending,next,batches=[],star
   const frames=frameScheduler(documentRef.defaultView??host,()=>{if(visible())paint(readViewState(app));});
   const painting={request(){if(visible())frames.request();},flush(){if(visible())frames.flush();},dispose(){frames.dispose();}};
   const scopedApp=(...pages)=>Object.create(app,{subscribeMemoryPatch:{value:fn=>app.subscribeMemoryPatch?.(patch=>{if(visible()&&pages.includes(currentPage))fn(patch);})}});
-  app??=createProductApplication({host,controller,...controllerOptions,onInvalidate:()=>painting.request()});
+  function syncTasks(){
+    if(!destroyed&&floating&&app){
+      const s=readViewState(app);
+      floating.setBusy(s.busy||modelRequests.size>0);
+      floating.setTaskMonitor(s.taskMonitor);
+    }
+    painting.request();
+  }
+  function stopTasks(){
+    for(const kind of [...modelRequests.keys()])resetModels(kind);
+    return app.stop();
+  }
+  app??=createProductApplication({host,controller,...controllerOptions,onInvalidate:syncTasks});
   taskMonitorView=mountTaskMonitor({panel,app,run});
   memoryRetrospectiveView=mountMemoryRetrospective({panel,app,run});
   dynamicPersonaView=mountDynamicPersona({panel,app,run,host:uiHost});
@@ -677,7 +690,7 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
    if(label){feedback(`${label}中…`,'running');if(control)control.textContent=`${label}中…`;}
    try{const result=await fn();painting.request();if(name.startsWith('test-')&&result?.message)feedback(`${API_INFO[name.slice(5)]?.title??'模型'}：${result.message}`,result.level??'info',true);else if(name==='vectors'&&result?.message)feedback(result.message,result.pending?'warning':'success',true);else if(result?.message&&result?.level&&!isSummary)feedback(result.message,result.level,true);else if(name==='dynamic-persona')feedback(result?.message??'操作已处理；状态与进度见本页动态人设卡。','info');else if(name==='extraction')feedback('正文提取操作完成；预览和保存状态见当前页面。','success');else if(label&&!isSummary&&!isModels)feedback(`${label}完成`,'success',true);}
    catch(e){void app.reportError?.(e,{stage:'ui',...(Object.hasOwn(DIAGNOSTIC_ACTIONS,action)?{action}:{})});const text=`${label??'操作'}未完成：${failureText(e)}`;if($('[data-status]'))$('[data-status]').textContent=text;if(!isSummary||before===lastFeedbackId)feedback(text,['CANCELED','CHAT_CHANGED','SOURCE_INVALIDATED'].includes(e?.code)?'info':'error',!['CANCELED','CHAT_CHANGED','SOURCE_INVALIDATED'].includes(e?.code));}
-   finally{if(control){control.removeAttribute?.('aria-busy');control.disabled=false;if(label&&oldLabel!==undefined)control.textContent=oldLabel;}painting.request();floating?.setBusy(Boolean(readViewState(app).busy)||modelRequests.size>0);}
+   finally{if(control){control.removeAttribute?.('aria-busy');control.disabled=false;if(label&&oldLabel!==undefined)control.textContent=oldLabel;}syncTasks();}
  }
  function selectedSummary(withFocus=true){return summarySelection({mode:$('[data-range-mode]').value,count:$('[data-count]').value,startIndex:$('[data-start]').value,endIndex:$('[data-end]').value,batchSize:$('[data-batch-size]').value,focus:withFocus?$('[data-focus]').value:''});}
  function syncSummaryRange(){
@@ -874,7 +887,18 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
  for(const control of $$('[data-home-manual]'))control.addEventListener('click',()=>openHomeTasks(control.dataset.homeManual,{manual:true}));
  for(const control of $$('[data-home-sync]'))control.addEventListener('click',()=>{const persona=control.dataset.homeSync==='persona';void run(()=>persona?app.queueDynamicPersona({catchUp:true}):app.catchUpAutomatic(),{name:persona?'dynamic-persona':'sequential-summary',button:control});});
  for(const control of $$('[data-home-enable]'))control.addEventListener('click',()=>{const kind=control.dataset.homeEnable,key=kind==='memory'?'autoSummaryEnabled':'dynamicPersonaEnabled',value=!readViewState(app).settings[key];void run(async()=>{await (kind==='memory'?app.setAutomatic(value):app.setDynamicPersona(value));fill({apiOnly:true});},{name:kind==='memory'?'auto-start':'dynamic-persona',button:control});});
- for(const control of $$('[data-home-stop]'))control.addEventListener('click',()=>void run(()=>app.stop(),{name:'stop',button:control}));
+ for(const control of $$('[data-resume-sequential]'))control.addEventListener('click',()=>{
+   if(control.disabled)return;
+   const kind=control.dataset.resumeSequential;
+   for(const peer of $$('[data-resume-sequential="'+kind+'"]'))peer.disabled=true;
+   void run(()=>{
+     if(kind==='memory')return app.retryIncompleteBatches();
+     const persona=readViewState(app).dynamicPersona;
+     if(persona?.manualPlan)return app.continueDynamicPersonaManual();
+     return app.manageDynamicPersonaBatches(pendingPersonaKeys(persona),'retry');
+   });
+ });
+ for(const control of $$('[data-home-stop]'))control.addEventListener('click',()=>void run(stopTasks,{name:'stop',button:control}));
  function restoreNearUpdates(){for(const entry of nearUpdateNodes.values()){if(entry.node.parentElement===entry.slot){entry.parent.insertBefore(entry.node,entry.next?.parentElement===entry.parent?entry.next:null);entry.node.open=false;}entry.slot.hidden=true;}}
  for(const control of $$('[data-home-automatic]'))control.addEventListener('click',()=>{
    const kind=control.dataset.homeAutomatic,body=panel.closest('.memo-workbench-content')??$('.memo-body'),top=body?.scrollTop;let entry=nearUpdateNodes.get(kind);
@@ -1002,7 +1026,7 @@ $('[data-memory-page]')?.addEventListener('change',()=>{memoryCurrentPage=Math.m
  tagSettings?.addEventListener('toggle',paintOpenedTags);
  paintOpenedTags();
  knowledgeView=mountKnowledgeView({panel,app,run,host:uiHost});
- floating=mountFloatingProduct({panel,documentRef,host,version:PRODUCT_VERSION,displayName:UI_PRODUCT_LABEL,presentation:'theatre',onSettings:()=>setPage('modules'),onSearch:()=>{setPage('memory');$('[data-timeline-search]')?.focus();},onHome:()=>setPage('home'),onBack:phoneBack,onTaskDetails:()=>setPage('tasks'),onOpen:()=>{fill();painting.flush();void app.followCurrentChat?.({returnState:false}).catch(e=>feedback(`聊天记忆读取未完成：${failureText(e)}`,'warning'));},onClose:()=>frames.cancel(),onStop:()=>run(()=>app.stop()),onLogs:()=>{openLogs();}});floating.setNotice(noticeText,noticeLevel);setPage('home');
+ floating=mountFloatingProduct({panel,documentRef,host,version:PRODUCT_VERSION,displayName:UI_PRODUCT_LABEL,presentation:'theatre',onSettings:()=>setPage('modules'),onSearch:()=>{setPage('memory');$('[data-timeline-search]')?.focus();},onHome:()=>setPage('home'),onBack:phoneBack,onTaskDetails:()=>setPage('tasks'),onOpen:()=>{fill();painting.flush();void app.followCurrentChat?.({returnState:false}).catch(e=>feedback(`聊天记忆读取未完成：${failureText(e)}`,'warning'));},onClose:()=>{frames.cancel();syncTasks();},onStop:()=>run(stopTasks),onLogs:()=>{openLogs();}});floating.setNotice(noticeText,noticeLevel);setPage('home');
  Promise.resolve(app.loadApiSettings?.()).then(()=>{if(!destroyed){if(visible()){fill({apiOnly:true});painting.request();}return app.startChatTracking?.();}}).catch(e=>{if(!destroyed)feedback(`读取全局配置失败：${failureText(e)}`,'error');});
  return {panel,application:app,controller:controller??app.core,setPage,floating,openMemoryRecord,
    async destroy(){if(destroyed)return;destroyed=true;for(const view of [quick,timelineView,directoryView,longThreadsView,dynamicPersonaView])view?.dispose?.();floorStars?.dispose?.();memoryArchive.dispose();peopleView?.dispose?.();confirmation.dispose();tagSettings?.removeEventListener('toggle',paintOpenedTags);memoryDictionary?.removeEventListener('toggle',paintMemoryDictionary);homeTaskCenter.removeEventListener('toggle',paintHomeTasks);for(const menu of workflowMenus)menu.removeEventListener('toggle',paintHomeTasks);updateSettings.removeEventListener('toggle',paintUpdateSettings);painting.dispose();clearTimeout(timer);resetAllModels();floating.destroy();await app.dispose?.();}};

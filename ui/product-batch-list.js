@@ -1,3 +1,4 @@
+import { resumeButton } from './product-phone-home.js';
 import { readViewState } from '../src/product-view-scheduling.js';
 import { esc,field } from '../src/product-settings-ui.js';
 import { CATEGORY_LABELS,recordDescription,readable,renderMemoryCard,memoryCards } from '../src/product-memory.js';
@@ -36,6 +37,7 @@ export function paintPlannedBatchPreview(node,state,kind='memory'){
 }
 
 export function batchManagementHTML(){return `<section data-batch-workflow>
+${resumeButton('memory')}
 <div class="memo-actions"><button type="button" data-summary-queue="pause">暂停</button><button type="button" data-summary-queue="resume" hidden>继续</button><button type="button" data-summary-queue="cancel">取消队列</button></div>
 <p data-batch-plan class="memo-help" role="status"></p>
 <details class="memo-compact-management"><summary>总结批次</summary><button type="button" data-retry-incomplete>重试全部未完成批次</button>

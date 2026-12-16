@@ -1,7 +1,7 @@
 // Main-memory progress can explicitly advance across skipped history; persona
 // keeps the legacy cumulative contract unless its caller opts in.
 export function summaryFrontier(batches=[],startFloor=1){
- return batches.filter(b=>!b.replacedBy&&!b.splitInto?.length&&b.retiredReason!=='sync_incomplete_tail'&&(!b.replacement||b.status==='saved')&&['saved','failed','skipped'].includes(b.status)&&Number.isSafeInteger(b.startIndex)&&Number.isSafeInteger(b.endIndex)&&b.endIndex>=b.startIndex).reduce((next,b)=>Math.max(next,b.endIndex+1),startFloor);
+ return batches.filter(b=>!(b.sequential&&b.status==='failed')&&!b.replacedBy&&!b.splitInto?.length&&b.retiredReason!=='sync_incomplete_tail'&&(!b.replacement||b.status==='saved')&&['saved','failed','skipped'].includes(b.status)&&Number.isSafeInteger(b.startIndex)&&Number.isSafeInteger(b.endIndex)&&b.endIndex>=b.startIndex).reduce((next,b)=>Math.max(next,b.endIndex+1),startFloor);
 }
 // startFloor was historically a moving cursor. Retain a separately persisted
 // user origin; infer legacy origins from retained batch ranges, including withdrawals.
@@ -78,7 +78,7 @@ export function retireIncompleteSyncTails(rows,coverage,batchSize){
     const startIndex=range.startIndex+Math.floor((range.endIndex-range.startIndex+1)/batchSize)*batchSize;
     return startIndex<=range.endIndex?[{startIndex,endIndex:range.endIndex}]:[];
   });
-  return rows.map(row=>row.status==='queued'&&row.freshStart&&!row.operationId&&!row.previousOperation&&!row.savedOperationId&&!row.replacement&&!row.attempts?.length&&
+  return rows.map(row=>!row.sequential&&row.status==='queued'&&row.freshStart&&!row.operationId&&!row.previousOperation&&!row.savedOperationId&&!row.replacement&&!row.attempts?.length&&
     tails.some(t=>row.startIndex>=t.startIndex&&row.endIndex<=t.endIndex)
     ?{...row,status:'deleted',retiredReason:'sync_incomplete_tail'}:row);
 }

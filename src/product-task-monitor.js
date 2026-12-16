@@ -28,7 +28,8 @@ export function taskMonitorText(monitor={}){
 // Closed, small projection for the host chat surface, independent of panel visibility.
 export function hostTaskStatus(monitor={}){
  const text=taskMonitorText(monitor),blocked=['history_unavailable','retry_exhausted'].includes(monitor.automatic?.reason),busy=text.canStop;
- return {visible:busy||blocked,title:busy?(monitor.current?text.current:'任务正在等待接口'):'自动总结已暂停',detail:text.requests[0]??(blocked?text.automatic:''),
+ const runId=monitor.runId??monitor.current?.runId??monitor.current?.operationId??monitor.current?.batchId;
+ return {...(['string','number'].includes(typeof runId)?{runId}:{}),visible:busy||blocked,title:busy?(monitor.current?text.current:'任务正在等待接口'):'自动总结已暂停',detail:text.requests[0]??(blocked?text.automatic:''),
   hint:monitor.current?.kind==='summary'?'聊天与召回可继续；切换聊天或删改本批原文前，请先停止或等保存完成。':busy?'后台任务进行中；需要切换或删改相关内容时，可先停止任务。':blocked?'打开拾忆查看未完成批次，再重试或继续。':'',
   canStop:busy,progress:text.progress};
 }

@@ -43,6 +43,7 @@ function taskMonitor(plan=appScope.automaticPlan()){
     const batch=appScope.activeSummaryBatchId?appScope.state.batches.find(row=>row.id===appScope.activeSummaryBatchId):null;
     let current=null;
     if(appScope.activeSummaryOperation){const monitor=appScope.activeSummaryOperation.monitor??{};current={kind:'summary',trigger:monitor.trigger??batch?.trigger??'manual',phase:monitor.phase??(batch?'running':'preparing'),...(batch?{batchId:batch.id,startIndex:batch.startIndex,endIndex:batch.endIndex}:Object.fromEntries(['startIndex','endIndex'].filter(k=>Number.isSafeInteger(monitor[k])).map(k=>[k,monitor[k]]))),...Object.fromEntries(['completedBatches','totalBatches','requestNumber'].filter(k=>Number.isSafeInteger(monitor[k])&&monitor[k]>=0).map(k=>[k,monitor[k]]))};}
+    else if(appScope.state.summaryResuming)current={kind:'summary',trigger:'manual',phase:'preparing'};
     else if(appScope.autoRunOwner||appScope.autoTaskOwner)current={kind:'summary',trigger:'auto',phase:'preparing',startIndex:plan.nextStart,endIndex:plan.nextEnd};
     else if(appScope.opening)current={kind:'chat',trigger:null,phase:'preparing'};
     else if(appScope.active)current={kind:'operation',trigger:null,phase:'running'};
@@ -51,7 +52,9 @@ function taskMonitor(plan=appScope.automaticPlan()){
     else if(appScope.qualityOperation)current={kind:'quality',trigger:'auto',phase:'running'};
     else if(appScope.apiOperations.size)current={kind:'api',trigger:null,phase:'running'};
     const providerRequests=[...appScope.queuedRequests.entries()].map(([requestId,details])=>({requestId,...Object.fromEntries(['modelRole','purpose','reason','queuePosition','queueWaitMs','retryDelayMs'].filter(key=>details[key]!==undefined).map(key=>[key,details[key]]))}));
-    return {current,providerRequests,automatic};
+    const owner=appScope.activeSummaryOperation??appScope.autoRunOwner??appScope.autoTaskOwner??appScope.active??appScope.personaLaunch??appScope.vectorJob??appScope.qualityOperation??appScope.apiOperations.values().next().value;
+    const runId=owner?appScope.viewIdentity(owner):providerRequests[0]?.requestId;
+    return {current,providerRequests,automatic,...(runId!=null?{runId}:{})};
   }
 
 function summaryMonitor(op,patch){

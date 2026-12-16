@@ -25,10 +25,10 @@ function queueAutomaticQuality(ids){
     // Let the summary action finish and release its exclusive operation first.
     // Automatic校对 is a background follow-up, never part of the summary's
     // critical path and never allowed to make a saved batch look failed.
-    appScope.qualityJob=new Promise(resolve=>setTimeout(resolve,0)).then(async()=>{
-      while(appScope.automaticQualityQueue.length&&!appScope.disposed){
-        while(appScope.active&&!appScope.disposed)await new Promise(resolve=>setTimeout(resolve,25));
-        if(appScope.disposed)break;
+    const owner=appScope.qualityJob=new Promise(resolve=>setTimeout(resolve,0)).then(async()=>{
+      while(appScope.qualityJob===owner&&appScope.automaticQualityQueue.length&&!appScope.disposed){
+        while(appScope.qualityJob===owner&&appScope.active&&!appScope.disposed)await new Promise(resolve=>setTimeout(resolve,25));
+        if(appScope.qualityJob!==owner||appScope.disposed)break;
         const pending=appScope.automaticQualityQueue.splice(0),op=appScope.begin(false);
         appScope.qualityOperation=op;
         try{
@@ -40,9 +40,9 @@ function queueAutomaticQuality(ids){
             void appScope.reportError(error,{task:'quality',stage:'background'});
             if(op.token===appScope.epoch)appScope.setMessage(`总结已保存；后台内容校对未完成：${failureText(error)}，可稍后单独重试。`);
           }
-        }finally{if(op.preempted&&op.token===appScope.epoch&&!appScope.disposed)appScope.automaticQualityQueue=[...new Set([...pending,...appScope.automaticQualityQueue])];if(appScope.qualityOperation===op)appScope.qualityOperation=null;op.finish();}
+        }finally{if(appScope.qualityJob===owner&&op.preempted&&op.token===appScope.epoch&&!appScope.disposed)appScope.automaticQualityQueue=[...new Set([...pending,...appScope.automaticQualityQueue])];if(appScope.qualityOperation===op)appScope.qualityOperation=null;op.finish();}
       }
-    }).finally(()=>{appScope.qualityJob=null;if(appScope.automaticQualityQueue.length&&!appScope.disposed)queueAutomaticQuality([]);});
+    }).finally(()=>{if(appScope.qualityJob!==owner)return;appScope.qualityJob=null;if(appScope.automaticQualityQueue.length&&!appScope.disposed)queueAutomaticQuality([]);});
   }
 
 function publishRetrospectiveView(){

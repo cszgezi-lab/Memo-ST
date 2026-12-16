@@ -4,9 +4,23 @@
 export function createPersonaService(appScope) {
 function assertNoRetrospective(){if(appScope.retrospectiveOperation)throw new Error('请先停止复盘，再处理人物批次');}
 
+function ownLaunch(work){
+    const launch=work.finally(()=>{
+      if(appScope.personaLaunch!==launch)return;
+      appScope.personaLaunch=null;
+      appScope.dynamicPersona.wake();
+      appScope.notify();
+    });
+    appScope.personaLaunch=launch;
+    appScope.notify();
+    return launch;
+  }
+
 function reservePersonaCommand(task){
     assertNoRetrospective();if(appScope.personaLaunch)throw new Error('人设任务正在准备，请稍后再试');
-    appScope.personaLaunch=Promise.resolve().then(task).finally(()=>{appScope.personaLaunch=null;appScope.dynamicPersona.wake();appScope.notify();});return appScope.personaLaunch;
+    const command=appScope.personaCommandVersion;
+    const guard=()=>{if(command!==appScope.personaCommandVersion)throw Object.assign(new Error('CANCELED'),{code:'CANCELED'});};
+    return ownLaunch(Promise.resolve().then(()=>{guard();return task(guard);}));
   }
 
 function queueDynamicPersona({catchUp=false}={}){
@@ -24,8 +38,7 @@ function queueDynamicPersona({catchUp=false}={}){
       // watermark is reached (no forced calls for characters without new scenes).
       return unfinished?appScope.dynamicPersona.resumeManual():appScope.dynamicPersona.drain({maxBatches:catchUp?6:2});
     });
-    appScope.personaLaunch=work.finally(()=>{appScope.personaLaunch=null;appScope.dynamicPersona.wake();appScope.notify();});
-    return appScope.personaLaunch;
+    return ownLaunch(work);
   }
 
 function retryDynamicPersonaManualBatch(options = {}){

@@ -159,7 +159,6 @@ export function createProductApplication({ host = globalThis, adapter = null, co
     get sourcePrefixVerified(){return sourcePrefixVerified;}, set sourcePrefixVerified(value){sourcePrefixVerified=value;},
     get state(){return state;},
     get stopErrorBoundary(){return stopErrorBoundary;},
-    get stopForceTimer(){return stopForceTimer;}, set stopForceTimer(value){stopForceTimer=value;},
     get stopRequestScheduler(){return stopRequestScheduler;},
     get stopTransportDiagnostics(){return stopTransportDiagnostics;},
     get summaryRecipeHash(){return summaryRecipeHash;},
@@ -224,7 +223,7 @@ export function createProductApplication({ host = globalThis, adapter = null, co
   // stale rows recover instead of blocking retry and automatic summary.
   let activeSummaryBatchId = null;
   let activeSummaryOperation = null;
-  let cancelVersion = 0, knowledgeCache = [], opening = false, feedbackSequence = 0, stopForceTimer = null;
+  let cancelVersion = 0, knowledgeCache = [], opening = false, feedbackSequence = 0;
   let recallRevision = 0;
   let recallSafetyRevision = 0, committedRecall = null;
   let autoTimer=null,autoPending=false,autoTask=null,autoTaskOwner=null,autoRunOwner=null,autoHistoryAttempts=0,autoRetryAt=0,autoHistorySource=null,autoHistoryMessageId=null;
