@@ -72,7 +72,8 @@ export async function awaitRecallReady(app,pending=()=>false,limit=1500) {
     const ctx=app.host?.SillyTavern?.getContext?.()??app.host?.getContext?.();
     return ctx?.getCurrentChatId?.()??ctx?.chatId;
   };
-  const id=current(),scope=app.boundScope,epoch=app.epoch,until=Date.now()+limit;
+  const effectiveLimit = (recallOpenings.has(app.state) || app.opening) ? Math.max(limit, 8000) : limit;
+  const id=current(),scope=app.boundScope,epoch=app.epoch,until=Date.now()+effectiveLimit;
   while (busy()) {
     const ms=until-Date.now();
     if (app.disposed || ms<=0 || app.state.status==='unavailable' && !recallOpenings.has(app.state)) return false;
@@ -81,11 +82,15 @@ export async function awaitRecallReady(app,pending=()=>false,limit=1500) {
   return !app.disposed && (id ? current()===id : app.epoch===epoch) && (!scope || stableStringify(scope)===stableStringify(app.boundScope??null));
 }
 
-export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtraction='',rewriting=false}={}) {
+export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtraction='',rewriting=false,rewriteDraftAt=null}={}) {
   if (rewriting) {
-    const feedback=messages.findLastIndex(m=>m?.role==='user');
-    const draft=messages.slice(0,feedback).findLastIndex(m=>m?.role==='assistant');
-    if (draft>=0 && feedback>draft) messages=messages.slice(0,draft);
+    if (Number.isInteger(rewriteDraftAt) && rewriteDraftAt >= 0 && rewriteDraftAt < messages.length) {
+      messages = messages.slice(0, rewriteDraftAt);
+    } else {
+      const feedback=messages.findLastIndex(m=>m?.role==='user');
+      const draft=messages.slice(0,feedback).findLastIndex(m=>m?.role==='assistant');
+      if (draft>=0 && feedback>draft) messages=messages.slice(0,draft);
+    }
   }
   const text=m=>typeof m?.content==='string'?m.content:Array.isArray(m?.content)?m.content.filter(p=>p?.type==='text').map(p=>p.text??'').join('\n'):'';
   // The host already sends previous assistant turns to the model. Reusing that

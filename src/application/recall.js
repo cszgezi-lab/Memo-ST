@@ -144,7 +144,26 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
     if(!appScope.enabled||!appScope.core.settings.injectionEnabled){appScope.injectedPayloads.add(payload);audit('disabled');return;}
     if(!ready||appScope.state.stale||!appScope.workspace?.isCurrent()){appScope.injectedPayloads.add(payload);audit(appScope.state.stale?'stale':'unavailable');return;}
     if(appScope.currentMemoryMutation()){appScope.injectedPayloads.add(payload);audit('changed');return;}
-    if(appScope.state.sourceStatus?.pending)await appScope.refresh({boundOnly:true});
+    const liveContext=mvuContext(appScope.host);
+    const staged=!sourceQuery && rewriteContext(liveContext,payload);
+    rewriting=rewriting || Boolean(staged);
+    const payloadType=payload?.type??payload?.generationType;
+    const liveTail=Array.isArray(liveContext?.chat)?liveContext.chat.at(-1):null;
+    const tailPlaceholder=Boolean(liveTail&&liveTail.is_user===false&&(!String(liveTail.mes??'').trim()||String(liveTail.mes??'').trim()==='...'));
+    const skipPendingRefresh=Boolean(rewriting||liveContext?.streamingProcessor?.isFinished===false||tailPlaceholder||['swipe','regenerate'].includes(payloadType));
+    if(appScope.state.sourceStatus?.pending&&!skipPendingRefresh){
+      try{await appScope.refresh({boundOnly:true});}
+      catch(error){
+        if(['HISTORY_UNAVAILABLE','CHAT_IDENTITY_NOT_READY'].includes(error?.code)){
+          void appScope.runtimeLog.record({task:'recall',phase:'reading',level:'warning',details:{stage:'prepare',reason:error.code,deferredSourceVerify:true}});
+        }else{
+          void appScope.reportError(error,{task:'recall',stage:'prepare'});
+          appScope.injectedPayloads.add(payload);
+          audit(initialToken===appScope.epoch?'failed':'changed');
+          return;
+        }
+      }
+    }
     appScope.injectedPayloads.add(payload);
     await appScope.syncModulesQuietly();
     preparation.mark('syncMs');
@@ -154,17 +173,26 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
     if(!appScope.committedRecall&&!appScope.recallBusy)appScope.committedRecall=captureRecallSnapshot();
     const snapshot=appScope.committedRecall?{...appScope.committedRecall,dictionary:appScope.activeDictionary()}:null;
     const messages = payload.messages;
-    const staged=!sourceQuery && rewriteContext(mvuContext(appScope.host),payload);
-    rewriting=rewriting || Boolean(staged);
     let sceneMessages=sourceSceneMessages??[];
-    if(!sourceQuery&&!sourceSceneMessages)try{sceneMessages=await appScope.core.sceneMessages?.(staged||undefined)??[];}catch{/* Only the current user turn and manual fallback remain safe. */}
+    if(!sourceQuery&&!sourceSceneMessages){
+      const fallbackLiveScene=Array.isArray(liveContext?.chat)&&liveContext.chat.length
+        ? {chat:liveContext.chat,endExclusive:(tailPlaceholder||(payloadType==='swipe'&&liveTail?.is_user===false))?liveContext.chat.length-1:liveContext.chat.length}
+        : undefined;
+      const liveScene=staged||((liveContext?.streamingProcessor?.isFinished===false||tailPlaceholder||['swipe','regenerate'].includes(payloadType))?fallbackLiveScene:undefined);
+      try{sceneMessages=await appScope.core.sceneMessages?.(liveScene)??[];}
+      catch{
+        if(!liveScene&&fallbackLiveScene){
+          try{sceneMessages=await appScope.core.sceneMessages?.(fallbackLiveScene)??[];}catch{}
+        }
+      }
+    }
     if(staged){
       sceneMessages=sceneMessages.filter(m=>m.index<staged.endExclusive);
       if(!sceneMessages.some(m=>m.role==='user'&&m.text?.trim())){
         sceneMessages=staged.chat.slice(0,staged.endExclusive).map((m,index)=>({index,role:m.is_system?'system':m.is_user?'user':'assistant',speaker:m.name,text:m.mes}));
       }
     }
-    const recallQuery=sourceQuery??sceneRecallQuery(messages,sceneMessages,{rewriting,narrativeExtraction:(snapshot?.settings??appScope.core.settings).narrativeExtraction});
+    const recallQuery=sourceQuery??sceneRecallQuery(messages,sceneMessages,{rewriting,rewriteDraftAt:staged?.draftAt,narrativeExtraction:(snapshot?.settings??appScope.core.settings).narrativeExtraction});
     const {intent:query,context,characterContext,sceneContext='',playerSpeaker=''}=recallQuery;querySource=recallQuery.source;
     request=injectionRequestMetadata(payload,sceneMessages,recallQuery);
     const source=sceneMessages.find(message=>message.index===request.triggerFloor);

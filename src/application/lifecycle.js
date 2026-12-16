@@ -121,7 +121,7 @@ export function createFloorWatcher(app, reload) {
 }
 
 export function createLifecycleService(appScope) {
-  let watcher, detachWatcher;
+  let watcher, detachWatcher, foregroundGenType = null;
   function watch(list) {
     detachWatcher?.();
     const current = watcher = createFloorWatcher(appScope, reason => {
@@ -162,7 +162,11 @@ async function personaPromptManager() {
 function bindGenerationLifecycle(){
     if(appScope.generationListeners.length)return;
     for(const name of ['GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED']){
-      try{appScope.generationListeners.push(appScope.hostAdapter.subscribe(name,(_type,_options,dryRun)=>{if(dryRun!==true)markForeground(name==='GENERATION_STARTED');}));}catch{/* Injection has its own guard on older hosts. */}
+      try{appScope.generationListeners.push(appScope.hostAdapter.subscribe(name,(type,_options,dryRun)=>{
+        if(dryRun===true)return;
+        foregroundGenType=name==='GENERATION_STARTED'?(typeof type==='string'&&type?type:null):null;
+        markForeground(name==='GENERATION_STARTED');
+      }));}catch{/* Injection has its own guard on older hosts. */}
     }
     try{appScope.generationListeners.push(appScope.hostAdapter.subscribe('CHAT_COMPLETION_PROMPT_READY',async payload=>{
       if(!await awaitRecallReady(appScope,()=>appScope.opening))return;
@@ -172,9 +176,13 @@ function bindGenerationLifecycle(){
     try{appScope.generationListeners.push(appScope.hostAdapter.subscribe('CHAT_COMPLETION_SETTINGS_READY', async payload => {
       await watcher?.flush();
       if((appScope.state.stale || !appScope.workspace?.isCurrent()) && !appScope.opening && !appScope.active && !appScope.disposed){
-        try{await open({enable:appScope.enabled,passive:true});}catch(error){if(error?.code!=='CANCELED')void appScope.reportError(error,{task:'recall',stage:'reopen_before_inject'});}
+        try{await open({enable:appScope.enabled,passive:true,skipHistoryTail:true});}catch(error){if(error?.code!=='CANCELED')void appScope.reportError(error,{task:'recall',stage:'reopen_before_inject'});}
       }
-      if(!await awaitRecallReady(appScope,()=>appScope.opening))return;
+      if(!await awaitRecallReady(appScope,()=>appScope.opening)){
+        void appScope.runtimeLog.record({task:'recall',phase:'skipped',level:'warning',details:{stage:'prepare',reason:appScope.state.stale?'stale':appScope.opening?'open_timeout':'not_ready'}});
+        if(appScope.core.settings.injectionLogEnabled)appScope.injectionLog?.append({status:appScope.state.stale?'stale':'unavailable'});
+        return;
+      }
       if(auxiliaryInjectionReason(payload)){
         if(appScope.injectedPayloads.has(payload))return;
         await appScope.personaWorldbook.finalize(payload,[]);
@@ -190,19 +198,39 @@ function bindGenerationLifecycle(){
         await appScope.inject(payload,{preparation});return;
       }
       const requestEpoch=appScope.epoch;
-      if(appScope.state.sourceStatus?.pending)await appScope.refresh({boundOnly:true});
       const context=appScope.host.SillyTavern?.getContext?.()??appScope.host.getContext?.();
       const rewrite=rewriteContext(context,payload);
       const streaming=context?.streamingProcessor?.isFinished===false&&Array.isArray(context.chat);
-      const liveScene=rewrite??(streaming?{chat:context.chat,endExclusive:context.chat.length}:undefined);
+      const payloadType=payload?.type??payload?.generationType??foregroundGenType;
+      const liveTail=Array.isArray(context?.chat)?context.chat.at(-1):null;
+      const tailPlaceholder=Boolean(liveTail&&liveTail.is_user===false&&(!String(liveTail.mes??'').trim()||String(liveTail.mes??'').trim()==='...'));
+      const skipPendingRefresh=Boolean(rewrite||streaming||tailPlaceholder||['swipe','regenerate'].includes(payloadType));
+      if(appScope.state.sourceStatus?.pending&&!skipPendingRefresh){
+        try{await appScope.refresh({boundOnly:true});}
+        catch(error){
+          if(['HISTORY_UNAVAILABLE','CHAT_IDENTITY_NOT_READY'].includes(error?.code)){
+            void appScope.runtimeLog.record({task:'recall',phase:'reading',level:'warning',details:{stage:'prepare',reason:error.code,deferredSourceVerify:true}});
+          }else{throw error;}
+        }
+      }
+      const fallbackLiveScene=Array.isArray(context?.chat)&&context.chat.length
+        ? {chat:context.chat,endExclusive:(tailPlaceholder||(payloadType==='swipe'&&liveTail?.is_user===false))?context.chat.length-1:context.chat.length}
+        : undefined;
+      const liveScene=rewrite??((streaming||tailPlaceholder||['swipe','regenerate'].includes(payloadType))?fallbackLiveScene:undefined);
       let sourceMessages=[];
       try{sourceMessages=await appScope.core.sceneMessages(liveScene)??[];}
-      catch{}
+      catch{
+        if(!liveScene&&fallbackLiveScene){
+          try{sourceMessages=await appScope.core.sceneMessages(fallbackLiveScene)??[];}catch{}
+        }
+      }
       if(rewrite && !sourceMessages.some(m=>m.role==='user'&&m.text?.trim())){
         sourceMessages=rewrite.chat.slice(0,rewrite.endExclusive).map((m,index)=>({index,role:m.is_system?'system':m.is_user?'user':'assistant',speaker:m.name,text:m.mes}));
       }
-      const recallQuery=sceneRecallQuery(payload.messages,sourceMessages,{rewriting:Boolean(rewrite),narrativeExtraction:appScope.core.settings.narrativeExtraction});
+      const recallQuery=sceneRecallQuery(payload.messages,sourceMessages,{rewriting:Boolean(rewrite),rewriteDraftAt:rewrite?.draftAt,narrativeExtraction:appScope.core.settings.narrativeExtraction});
       if(rewrite&&recallQuery.source!=='chat_source'){
+        void appScope.runtimeLog.record({task:'recall',phase:'skipped',level:'warning',details:{stage:'prepare',reason:'rewrite_unanchored',querySource:recallQuery.source}});
+        if(appScope.core.settings.injectionLogEnabled)appScope.injectionLog?.append({status:'unavailable',querySource:recallQuery.source});
         await appScope.personaWorldbook.finalize(payload,[]);
         return;
       }
@@ -211,8 +239,16 @@ function bindGenerationLifecycle(){
       let personaInjection;
       if(!appScope.injectedPayloads.has(payload))try{personaInjection=await appScope.dynamicPersona.inject(payload,{enabled: appScope.enabled,sceneQuery,playerSpeaker:recallQuery.playerSpeaker,anchorIndex:recallQuery.realUserIndex});}catch(error){void appScope.reportError(error,{task:'persona',stage:'prepare'});}
       preparation.mark('personaMs');
-      if(requestEpoch!==appScope.epoch){await appScope.personaWorldbook.finalize(payload,[]);return;}
+      if(requestEpoch!==appScope.epoch){
+        if(appScope.core.settings.injectionLogEnabled)appScope.injectionLog?.append({status:'changed'});
+        await appScope.personaWorldbook.finalize(payload,[]);return;
+      }
       await appScope.inject(payload,{dossierPeople:personaInjection?.people??[],dossierProfiles:personaInjection?.profiles??[],personaInjection,preparation,recallQuery,sceneMessages:sourceMessages,rewriting:Boolean(rewrite)});
+      }catch(error){
+        void appScope.reportError(error,{task:'recall',stage:'prepare'});
+        if(!appScope.injectedPayloads.has(payload)&&appScope.core.settings.injectionLogEnabled){
+          appScope.injectionLog?.append({status:'failed',preparation:preparation.finish()});
+        }
       }finally{preparation.finish();appScope.injecting--;appScope.providerScheduler.setForeground?.(appScope.foregroundBusy());if(!appScope.foregroundBusy()){wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();}}
     }));}catch(error){void appScope.reportError(error,{task:'background',stage:'recall_subscription'});}
   }
@@ -393,7 +429,7 @@ function invalidate(reason) {
     clearPrompt(); appScope.state.status = appScope.tracking?'loading':'stale'; appScope.setMessage(appScope.tracking?'正在加载当前聊天的记忆和总结批次…':reason === 'CHAT_CHANGED' ? '聊天已切换；开始总结时会自动读取当前聊天' : '正文已修改，旧记忆已暂停注入；重新整理相关范围后恢复');
   }
 
-async function open({enable = true, expectedRef, passive=false,rebind=false} = {}) {
+async function open({enable = true, expectedRef, passive=false,rebind=false,skipHistoryTail=false} = {}) {
     if (appScope.active || appScope.opening) throw new Error('请先停止当前任务');
     appScope.opening = true;appScope.vectorStopped=false;
     const finishRecallOpen=beginRecallOpen(appScope.state);
@@ -453,7 +489,7 @@ async function open({enable = true, expectedRef, passive=false,rebind=false} = {
     }
     try{await appScope.syncAutoStartFloor();}catch(error){void appScope.reportError(error,{task:'summary',stage:'auto_start_floor'});}checkOpen();
     let last=appScope.state.autoLastIndex;
-    if(!Number.isSafeInteger(last) && appScope.moduleSourceBaseline && appScope.moduleSourceChatId){
+    if(!skipHistoryTail && !appScope.foregroundBusy() && !Number.isSafeInteger(last) && appScope.moduleSourceBaseline && appScope.moduleSourceChatId){
       try{last=await appScope.core.historyTail();}catch{last=null;}
       checkOpen();
       if(Number.isSafeInteger(last))appScope.state.autoLastIndex=last;
