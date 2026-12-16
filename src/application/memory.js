@@ -61,7 +61,7 @@ async function refresh({savedOnly=false,recheckSources=false,boundOnly=false,sum
     const validity = savedOnly ? {validKeys:[],invalidKeys:[],unknownKeys:[],totalCount:null,readStats:{savedOnly:true}} : await appScope.core.sourceValidity(view.records ?? {},{includeMessages:true,reuseVerified:!recheckSources});
     check();
     const liveChat=mvuContext(appScope.host)?.chat;
-    appScope.sourcePrefixVerified=!savedOnly&&(validity.totalCount===null&&!appScope.sourceEventRelevant('SOURCE_REFRESH')||Array.isArray(liveChat)&&liveChat.length===validity.totalCount&&!validity.invalidKeys.length&&!validity.unknownKeys.length&&(validity.messages??[]).every(m=>{
+    appScope.sourcePrefixVerified=!savedOnly&&(validity.totalCount===null&&!appScope.sourceEventRelevant('SOURCE_REFRESH')||Array.isArray(liveChat)&&liveChat.length>=validity.totalCount&&!validity.invalidKeys.length&&!validity.unknownKeys.length&&(validity.messages??[]).every(m=>{
       return appScope.core.matchesLiveSource(m,liveChat[m.index]);
     }));
     if(validity.invalidKeys?.length||validity.unknownKeys?.length){

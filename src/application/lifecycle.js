@@ -21,17 +21,21 @@ function protectedSourceEnd(app) {
   return end;
 }
 
-export function sourcePrefixIntact(app) {
+function prefixStampsIntact(app) {
   const baseline=app.moduleSourceBaseline,end=protectedSourceEnd(app);
   const ctx=mvuContext(app.host),chat=ctx?.chat,id=ctx?.getCurrentChatId?.()??ctx?.chatId;
   if (!id || id!==app.moduleSourceChatId || !Array.isArray(chat) || !Array.isArray(baseline) ||
-      !Number.isSafeInteger(end) || end>=Math.min(chat.length,baseline.length) ||
-      app.state.sourceStatus?.invalid || app.state.sourceStatus?.unknown) return false;
+      !Number.isSafeInteger(end) || end>=Math.min(chat.length,baseline.length)) return false;
   for (let i=0;i<=end;i++) {
     const row=baseline[i],stamp=chat[i] && app.moduleStamp(chat[i]);
     if (!row || !stamp || !Object.keys(row).every(k=>row[k]===stamp[k])) return false;
   }
   return true;
+}
+
+export function sourcePrefixIntact(app) {
+  if (app.state.sourceStatus?.invalid || app.state.sourceStatus?.unknown) return false;
+  return prefixStampsIntact(app);
 }
 
 export function createFloorWatcher(app, reload) {
@@ -70,7 +74,8 @@ export function createFloorWatcher(app, reload) {
       return;
     }
     const protectedEnd=protectedSourceEnd(app);
-    if (first<=protectedEnd || (first<=end || mutation) && (app.opening || !app.sourcePrefixVerified || !sourcePrefixIntact(app))) return reload('MESSAGE_EDITED');
+    const tailOnly=first>protectedEnd && !app.opening && prefixStampsIntact(app);
+    if (first<=protectedEnd || ((first<=end || mutation) && !tailOnly)) return reload('MESSAGE_EDITED');
     if (!live()) return;
     old.length = first;
     for (let i = first; i < count; i++) old.push(at(i));
@@ -166,6 +171,9 @@ function bindGenerationLifecycle(){
     }));}catch{}
     try{appScope.generationListeners.push(appScope.hostAdapter.subscribe('CHAT_COMPLETION_SETTINGS_READY', async payload => {
       await watcher?.flush();
+      if((appScope.state.stale || !appScope.workspace?.isCurrent()) && !appScope.opening && !appScope.active && !appScope.disposed){
+        try{await open({enable:appScope.enabled,passive:true});}catch(error){if(error?.code!=='CANCELED')void appScope.reportError(error,{task:'recall',stage:'reopen_before_inject'});}
+      }
       if(!await awaitRecallReady(appScope,()=>appScope.opening))return;
       if(auxiliaryInjectionReason(payload)){
         if(appScope.injectedPayloads.has(payload))return;
