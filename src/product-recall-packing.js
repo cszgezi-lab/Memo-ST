@@ -243,7 +243,7 @@ function narrativeChunks(blocks) {
   return chunks;
 }
 
-function promptActors(chunks,lexicon) {
+function promptActors(chunks,lexicon,present=[]) {
   const owners = new Map();
   for (const entry of lexicon?.entries ?? []) {
     if (!isScenePerson(entry)) continue;
@@ -278,27 +278,50 @@ function promptActors(chunks,lexicon) {
     groups.push(new Set(names));
     for (const actor of names) scores.set(actor,(scores.get(actor)??0)+1/Math.sqrt(chunk.length));
   }
-  const triggeredCast=[...scores].sort((a,b)=>b[1]-a[1]).slice(0,MAX_PROMPT_ACTORS).map(([name])=>name);
+  const excluded=new Set([...present].filter(Boolean).map(n=>foldName(owners.get(foldName(n))??n)));
+  const triggeredCast=[...scores].filter(([name])=>!excluded.has(foldName(name))).sort((a,b)=>b[1]-a[1]).slice(0,MAX_PROMPT_ACTORS).map(([name])=>name);
   const triggeredPairs=triggeredCast.flatMap((a,i)=>triggeredCast.slice(i+1)
     .filter(b=>groups.some(g=>g.has(a)&&g.has(b))).map(b=>[a,b]));
   return {triggeredCast,triggeredPairs};
 }
 
-export function turnPromptDelta(blocks,prior,lexicon,turn,root=promptHash(blocks)) {
+const PROMPT_TTL = 4;
+
+export function turnPromptDelta(blocks,prior,lexicon,turn,root=promptHash(blocks),present=[]) {
   const empty={triggeredCast:[],triggeredPairs:[],deltaCount:0,scanned:0};
   const isSet=a=>Array.isArray(a) && a.every(v=>typeof v==='string' && /^[a-f0-9]{24}$/.test(v));
   const valid=isSet(prior?.hashes);
-  const repeat=valid && turn && prior.turn===turn && isSet(prior.previous);
-  if (valid && !repeat && prior.root===root) return empty;
+  const repeat=!!(valid && turn && prior.turn===turn);
+  const last=valid && Number.isSafeInteger(prior.step) && prior.step>=0 ? prior.step : 0;
+  const step=last+Number(valid&&!repeat);
+  const active=prior?.activeChunks??{};
+  if (valid && prior.root===root && !Object.keys(active).length) return {...empty,step};
   const chunks=narrativeChunks(blocks);
   const hashes=[...chunks.keys()].sort();
-  const previous=repeat ? prior.previous : valid ? prior.hashes : null;
+  const previous=repeat && isSet(prior.previous) ? prior.previous : valid ? prior.hashes : null;
   const baseline=new Set(previous);
-  const delta=previous ? [...chunks].filter(([key])=>!baseline.has(key)).map(([,text])=>text) : [];
-  const next={root,hashes};
-  if (turn && previous && (delta.length || hashes.length!==previous.length)) Object.assign(next,{turn,previous});
-  if (!delta.length) return {...empty,next};
-  return {...promptActors(delta,lexicon),next,deltaCount:delta.length,scanned:delta.length};
+  const ages=repeat && prior.previous ? prior.beforeActive??{} : active;
+  const activeChunks={},live=[];
+  let deltaCount=0;
+  if (previous && step>0) for (const [key,chunk] of chunks) {
+    const added=!baseline.has(key);
+    const end=added ? step+PROMPT_TTL : ages[key];
+    if (!Number.isSafeInteger(end) || end<=step || end>step+PROMPT_TTL) continue;
+    if (added) deltaCount++;
+    activeChunks[key]=end;
+    live.push(chunk);
+  }
+  const next={root,hashes,step,activeChunks};
+  if (turn) {
+    next.turn=turn;
+    if (previous && (deltaCount || hashes.length!==previous.length)) {
+      next.previous=previous;
+      next.beforeActive=Object.fromEntries(previous.filter(k=>Number.isSafeInteger(ages[k])&&ages[k]>step&&ages[k]<=step+PROMPT_TTL).map(k=>[k,ages[k]]));
+    }
+  }
+  if (!live.length) return {...empty,next,step};
+  const actors=promptActors(live,lexicon,typeof present==='function'?present():present);
+  return {...actors,next,step,deltaCount,scanned:live.length};
 }
 
 /**

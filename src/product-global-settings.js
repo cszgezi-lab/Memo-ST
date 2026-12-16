@@ -6,20 +6,34 @@ import {memoStorageLock} from './memo-storage-lock.js';
 
 export const GLOBAL_SETTINGS_ADDRESS = Object.freeze({namespace:'shiyi-product-global',key:'settings-v1'});
 export const DEFAULTS_MIGRATION_ID = '0.21.87-ready-defaults';
-export const RECALL_DEFAULTS_MIGRATION_ID = '1.0.77-balanced-recall';
+const PREVIOUS_RECALL_MIGRATION = '1.0.77-balanced-recall';
+export const RECALL_DEFAULTS_MIGRATION_ID = '2.5.29-proportional-recall';
 export const DEFAULTS_ARCHIVE_ADDRESS = Object.freeze({namespace:'shiyi-product-global',key:'settings-before-defaults-0.21.87'});
 const LEGACY_RECALL_DEFAULTS = Object.freeze({
   retrievalLimit: [40, 16],
   retrievalCandidateLimit: [24],
-  retrievalBudgetUnits: [10000, 5500],
+  retrievalBudgetUnits: [10000, 5500, 7500],
   rerankMaxCandidates: [20],
   tagCandidateLimit: [4],
 });
-function upgradeUntouchedRecallDefaults(settings) {
+const previousTiers = {recentBudgetUnits:6000,activeStateBudgetUnits:3000,coldRecallBudgetUnits:3500,focusBudgetUnits:2500,directoryBudgetUnits:1200,coldRecallLimit:8};
+function recallSettings(settings) {
+  const next={};
+  for (const [key,value] of Object.entries(previousTiers)) {
+    if (Object.hasOwn(settings,key)) next[key]=settings[key]===value ? null : settings[key];
+  }
+  if (Object.hasOwn(settings,'retrievalBudgetUnits')) {
+    const units=settings.retrievalBudgetUnits;
+    next.retrievalBudgetUnits=LEGACY_RECALL_DEFAULTS.retrievalBudgetUnits.includes(units)?persistedProductSettings().retrievalBudgetUnits:units;
+  }
+  return next;
+}
+function upgradeUntouchedRecallDefaults(settings,prior) {
   const defaults = persistedProductSettings();
-  const next = { ...settings };
+  const next = { ...settings, ...recallSettings(settings) };
   let changed = false;
   for (const [key, oldDefaults] of Object.entries(LEGACY_RECALL_DEFAULTS)) {
+    if (prior===PREVIOUS_RECALL_MIGRATION) continue;
     if (oldDefaults.includes(next[key]) && defaults[key] !== next[key]) {
       next[key] = defaults[key];
       changed = true;
@@ -55,7 +69,7 @@ export function createGlobalSettings({getStore,onApply=()=>{}}) {
     // pending. Its completion marker and subsequent edits take precedence.
     const latest=await read(GLOBAL_SETTINGS_ADDRESS);
     if(latest.found&&latest.value?.version===1&&latest.value.defaultsMigration===DEFAULTS_MIGRATION_ID)return validateStoredSettings(latest.value.settings);
-    const next={...persistedProductSettings(),...connections(valid)};
+    const next={...persistedProductSettings(),...connections(valid),...recallSettings(valid)};
     await verifiedWrite(store,GLOBAL_SETTINGS_ADDRESS,{version:1,defaultsMigration:DEFAULTS_MIGRATION_ID,recallDefaultsMigration:RECALL_DEFAULTS_MIGRATION_ID,settings:next});
     return next;
   }
@@ -65,7 +79,7 @@ export function createGlobalSettings({getStore,onApply=()=>{}}) {
     const source=latest.found&&latest.value?.version===1?latest.value:previous;
     const valid=validateStoredSettings(source.settings);
     if(source.recallDefaultsMigration===RECALL_DEFAULTS_MIGRATION_ID)return valid;
-    const {next}=upgradeUntouchedRecallDefaults(valid);
+    const {next}=upgradeUntouchedRecallDefaults(valid,source.recallDefaultsMigration);
     await verifiedWrite(store,GLOBAL_SETTINGS_ADDRESS,{version:1,defaultsMigration:DEFAULTS_MIGRATION_ID,recallDefaultsMigration:RECALL_DEFAULTS_MIGRATION_ID,settings:next});
     return next;
   }
@@ -100,7 +114,7 @@ export function createGlobalSettings({getStore,onApply=()=>{}}) {
       }
       valid=validateProductEdit(patch,saved);
       if(adopt)await archiveBeforeMigration({version:1,settings:valid},{namespace:'legacy-chat',key:'settings'});
-      const next=adopt?{...persistedProductSettings(),...connections(valid),...saved}:{...saved,...valid};
+      const next=adopt?{...persistedProductSettings(),...connections(valid),...recallSettings(valid),...saved}:{...saved,...valid};
       const document={version:1,defaultsMigration:DEFAULTS_MIGRATION_ID,recallDefaultsMigration:RECALL_DEFAULTS_MIGRATION_ID,settings:next};
       try{await verifiedWrite(store,GLOBAL_SETTINGS_ADDRESS,document);
       const check=await read(GLOBAL_SETTINGS_ADDRESS);

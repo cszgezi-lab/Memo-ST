@@ -9,7 +9,7 @@
  *  - Zero floor/batch numbers in emitted YAML
  */
 
-import { pairGuardClues, scopedGap, readLiveState, retainEvidence, relationshipWindow, claimContent, epistemicTargets, epistemicBridges, annotateProvenance, verifiedLiveThread, directTerms, eventGap, guardText, liveProjection, sceneBridges } from './memo2-context.js';
+import { reunionAnchors, pairGuardClues, scopedGap, readLiveState, retainEvidence, relationshipWindow, claimContent, epistemicTargets, epistemicBridges, annotateProvenance, verifiedLiveThread, directTerms, eventGap, guardText, liveProjection, sceneBridges } from './memo2-context.js';
 import { tokenizeChinese, retrieveMemories } from './retrieval.js';
 import { estimateUnits, clone } from './utils.js';
 import { buildDictionary, dictionaryQuery, isScenePerson } from './product-dictionary.js';
@@ -428,6 +428,7 @@ export function buildActiveThreads(cards, activePeopleSet, queryTerms, canonical
       content: threadParts.content,
       ambiguous: record.ambiguous,
       knownBy: extractKnownBy(record),
+      targeted: !!current || topicHits>0 || nonPlayerHits>0,
       score: actorScore + topicHits * 4 + recencyBonus + (current ? 4 : 0),
       floor,
       record,
@@ -832,6 +833,7 @@ async function scoreColdAndFocusCandidates({
     const bridge = expansion.bridges?.get(card.id);
     const coactor = actorList.some(n=>n!==expansion.player && expansion.present?.has(n));
     const targeted = !expansion.commonTerms?.size && (queryHasExplicitTopic || expansion.words.size || expansion.explicitTitleRoots.length);
+    const queryHit=hasSubstantiveSignal;
     const belief = expansion.epistemic?.get(card.id);
     if (belief) {
       score = Math.max(score,minThreshold);
@@ -860,6 +862,13 @@ async function scoreColdAndFocusCandidates({
     }
     if (!isFocus && !hasSubstantiveSignal) continue;
     const corroborated = coactor || bridge || (titleOrCueTermHits && expansion.direct.some(t=>fullText.includes(t)));
+    if (!isFocus && card.category==='events' && expansion.words.size && !coactor && !facets.size &&
+        !Number.isFinite(vec) && !Number.isFinite(rr)) {
+      const direct=expansion.direct.some(word=>(card.beats??[card]).some(b=>
+        (b.searchCues??[]).some(cue=>foldName(cue)===word)));
+      const linkedCue=card.provenance?.linked && card.provenance?.asymmetric && anchoredTerm && corroborated;
+      if (!direct && !linkedCue && !expansion.explicitTitleRoots.some(word=>titleText.includes(word))) continue;
+    }
     const incidental = expansion.words.size && !facets.size && !anchoredTerm && !(corroborated && (card.salience || card.provenance?.explicit));
     if (!isFocus && incidental && (rareTermHits < 2 || !titleOrCueTermHits) && !Number.isFinite(vec) && !Number.isFinite(rr)) continue;
     if (!expansion.commonTerms?.size && hasSubstantiveSignal && score >= minThreshold) score += grams.filter(t => bodyText.includes(t)).length * 0.125;
@@ -870,6 +879,7 @@ async function scoreColdAndFocusCandidates({
       card,
       score,
       grounded: !!titleOrCueTermHits,
+      queryHit,
       localScore: score,
       vectorScore: vec ?? null,
       rerankScore: rr ?? null,
@@ -893,13 +903,20 @@ async function scoreColdAndFocusCandidates({
   const protectedHit = hit => hit.card.salience >= 4 || hit.card.provenance?.linked || hit.facets.includes('epistemic_target');
   const filler = hit => !protectedHit(hit) && hit.card.salience<=2;
   coldPoolScored.sort((a,b)=>Number(filler(a))-Number(filler(b)));
-  const maxColdItems = Math.max(4, Math.min(12, settings.coldRecallLimit ?? 8));
+  const maxColdItems = settings.coldRecallLimit;
   const coldHits = [];
   const pickedIds = new Set();
   const personCounts = new Map();
 
+  const facetBuckets=new Map();
+  const facetRounds=3;
+  const multiFacetEvidence=coldPoolScored.some(hit=>hit.facets.length>1);
   const canPick = item => {
-    if (pickedIds.has(item.card.id)) return false;
+    if (coldHits.length>=maxColdItems || pickedIds.has(item.card.id)) return false;
+    const [facet]=item.facets;
+    if (queryHasExplicitTopic && multiFacetEvidence && item.facets.length===1 &&
+      facet.startsWith('entity:') && personNameSet.has(facet.slice(7)) &&
+      coldHits.filter(hit=>hit.facets.includes(facet)).length>=facetRounds) return false;
     const primaryActor = foldName((item.card.participants ?? [])[0] ?? '');
     if (!historyIntent && !item.facets.includes('cast_link') && !(item.grounded && item.facets.length) && primaryActor && isHighFreqPerson(primaryActor)) {
       const used = personCounts.get(primaryActor) ?? 0;
@@ -916,14 +933,13 @@ async function scoreColdAndFocusCandidates({
 
   // Discover distinct facets present in candidates
   const priority = coldPoolScored.find(x => x.facets.includes('cast_link'));
-  if (priority) commitPick(priority);
+  if (priority && canPick(priority)) commitPick(priority);
   const belief = coldPoolScored.find(x => x.facets.includes('epistemic_target'));
   if (belief && canPick(belief)) commitPick(belief);
   if (coldPoolScored.some(filler)) for (const row of coldPoolScored) {
     if (coldHits.length>=maxColdItems) break;
     if (protectedHit(row) && canPick(row)) commitPick(row);
   }
-  const facetBuckets = new Map();
   for (const item of coldPoolScored) {
     for (const f of item.facets ?? []) {
       if (!facetBuckets.has(f)) facetBuckets.set(f, []);
@@ -932,7 +948,7 @@ async function scoreColdAndFocusCandidates({
   }
   if (facetBuckets.size >= 2) {
     const keys = [...facetBuckets.keys()];
-    for (let round = 0; round < 3 && coldHits.length < maxColdItems; round++) {
+    for (let round = 0; round < facetRounds && coldHits.length < maxColdItems; round++) {
       for (const k of keys) {
         if (coldHits.length >= maxColdItems) break;
         const cand = facetBuckets.get(k).find(canPick);
@@ -968,6 +984,38 @@ function archiveProjection(cache, scope, revision, cards, dictionary, player, ov
  * Full Memo 2.0 Three-Tier YAML Recall Entrypoint.
  * Returns the exact result contract expected by `application/recall.js` & UI.
  */
+export function memo2Budgets(settings={},includeDirectory=true) {
+  const units=v=>v==null||v===''||!Number.isFinite(+v)?null:Math.max(0,Math.min(60000,Math.floor(+v)));
+  const total=units(settings.retrievalBudgetUnits)??20000;
+  const keys=['recentBudgetUnits','activeStateBudgetUnits','coldRecallBudgetUnits','focusBudgetUnits','directoryBudgetUnits'];
+  const weights=[32,26,24,10,8];
+  const tiers=keys.map(k=>total?units(settings[k]):0);
+  const explicit=tiers.every(v=>v!==null);
+  if (!includeDirectory || settings.directoryInjectionEnabled===false) {
+    tiers[4]=0;
+    weights[0]+=weights[4];
+  }
+  const sum=()=>tiers.reduce((n,v)=>n+(v??0),0);
+  const assigned=sum();
+  const pool=Math.max(0,total-assigned);
+  const auto=tiers.flatMap((v,i)=>v===null?[i]:[]);
+  if (auto.length && assigned>total) {
+    const first=tiers.findIndex(v=>v>0);
+    for (const [i,v] of tiers.entries()) tiers[i]=Math.floor(total*(v??0)/assigned);
+    tiers[first]+=total-sum();
+  } else if (auto.length) {
+    const weight=auto.reduce((n,i)=>n+weights[i],0);
+    for (const i of auto) tiers[i]=Math.floor(pool*weights[i]/weight);
+    tiers[auto[0]]+=total-sum();
+  }
+  const [recentBudget,activeStateBudget,coldBudget,focusBudget,directoryBudget]=tiers;
+  const totalBudgetUnits=explicit ? sum() : total;
+  const envelope=Math.min(totalBudgetUnits,settings.retrievalBudgetUnits==null&&explicit?60000:total);
+  const limit=units(settings.coldRecallLimit)??Math.max(4,Math.min(16,Math.round(coldBudget/450)));
+  return {recentBudget,activeStateBudget,coldBudget,focusBudget,directoryBudget,totalBudgetUnits,envelope,
+    coldRecallLimit:coldBudget?limit:0};
+}
+
 export async function recallMemoryMemo2(cards, query, settings, {
   vectorAdapter = null,
   reranker = null,
@@ -1126,13 +1174,8 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const hotCutoff = Math.max(0, latestSummarizedFloor - hotSpan + 1);
   const warmCutoff = Math.max(0, latestSummarizedFloor - warmSpan + 1);
 
-  // Generous per-tier budgets (decoupled from old persisted 7500!)
-
-  const budget = (v, fallback) => v != null && v !== '' && Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : fallback;
-  const focusBudget = budget(settings.focusBudgetUnits, 2500);
-  const recentBudget = budget(settings.recentBudgetUnits, 6000);
-  const activeStateBudget = budget(settings.activeStateBudgetUnits, 3000);
-  const coldBudget = budget(settings.coldRecallBudgetUnits, 3500);
+  const budgets=memo2Budgets(settings,includeDirectory);
+  const {focusBudget,recentBudget,activeStateBudget,coldBudget,directoryBudget,envelope}=budgets;
   const remote = new Set();
   if (triggeredCast.length) {
     const known = new Set((lexicon.entries ?? []).filter(isScenePerson).map(e=>e.name));
@@ -1316,9 +1359,13 @@ export async function recallMemoryMemo2(cards, query, settings, {
     return false;
   };
   const relevant = k => k !== expansion.player && (eligible.has(k) || mentioned(sceneFold,k) || expansion.rareQueryTerms.includes(k));
-  const allRelChains = buildRelationshipChains(activeCards, eligible, canonical, roleWeightOf, retainedIds)
-    .filter(r=>!expansion.player || r.lastFloor>=hotCutoff || r.pair.some(n=>relevant(foldName(n))) || r.cardIds.some(id=>retainedIds.has(id)));
-  const allActiveThreads = buildActiveThreads(activeCards, eligible, expansion.rareQueryTerms.filter(t=>!commonTerms.has(t)), canonical, { warmCutoff, live, playerKey: expansion.player, presentPeople, folded });
+  const relations = buildRelationshipChains(activeCards, eligible, canonical, roleWeightOf, retainedIds);
+  const allRelChains = relations.filter(r=>!expansion.player || r.pair.some(n=>relevant(foldName(n))) || r.cardIds.some(id=>retainedIds.has(id)));
+  if (!allRelChains.length && !remote.size && !pendingCast.size) {
+    const fallback=relations.find(r=>r.lastFloor>=hotCutoff);
+    if (fallback) allRelChains.push(fallback);
+  }
+  const allActiveThreads = buildActiveThreads(activeCards, eligible, expansion.rareQueryTerms.filter(t=>t!==expansion.player&&!commonTerms.has(t)), canonical, { warmCutoff, live, playerKey: expansion.player, presentPeople, folded });
   if (remote.size || pendingCast.size) {
     allRelChains.sort((a,b)=>Number(paired(b.pair))-Number(paired(a.pair)));
     const tier = t => {
@@ -1388,7 +1435,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const chosenRels = [], chosenThreads = [], chosenDiy = [], chosenFacts = [], chosenGuards = [];
   const activeRejected = [];
   const crowd = Math.max(1, presentPeople.size + remote.size);
-  const factor = Math.max(1, Math.ceil(Math.sqrt(crowd)));
+  const factor = Math.max(1, allCharFacts.filter(r=>r.isPresent || r.triggered).length);
   const factRows = [];
   for (const row of allCharFacts) {
     const latest = new Map();
@@ -1427,11 +1474,15 @@ export async function recallMemoryMemo2(cards, query, settings, {
   pairGuardClues(guardRows,allActiveThreads,settings.personaEnabled===false?[]:allCharFacts,deltas,activeCards,canonical,lexicon,view,r=>renderThreadParts(r,260));
   const pairedFacts = new Set(guardRows.filter(g=>g.clue?.kind==='fact').map(g=>g.clue.id));
   if (pairedFacts.size) factRows.sort((a,b)=>Number(pairedFacts.has(b.facts[0].source_ref))-Number(pairedFacts.has(a.facts[0].source_ref)));
+  const pairedThreads=new Set(guardRows.filter(g=>g.clue?.kind==='thread').map(g=>g.clue.id));
+  const threadRows=allActiveThreads.filter(t=>t.targeted || pairedThreads.has(t.id) ||
+    t.knownBy.some(n=>relevant(foldName(canonical(n)))));
+  if (!threadRows.length) threadRows.push(...allActiveThreads.filter(t=>t.floor>=hotCutoff));
   const passive = g=>!g.target && !g.queryHit && !g.isUserConfirmed && !remote.has(g.whoKey);
   const guardPassiveBudget = Math.max(280, Math.floor(activeStateBudget * 0.25));
   const lanes = [
     ['guards',guardRows,chosenGuards,1,g=>g.text],
-    ['threads',allActiveThreads,chosenThreads,1,t=>[t.title,t.content,...t.participants,...t.knownBy].join(' ')],
+    ['threads',threadRows.length?threadRows:allActiveThreads,chosenThreads,1,t=>[t.title,t.content,...t.participants,...t.knownBy].join(' ')],
     ['relationships',allRelChains,chosenRels,1,r=>[...r.pair,r.chain,r.latest,...r.knownBy].join(' ')],
     ['facts',settings.personaEnabled===false?[]:factRows,chosenFacts,factor,row=>row.subject+' '+row.facts[0].label+' '+row.facts[0].value],
     ['diy',allDiyItems,chosenDiy,1,d=>[d.subject,d.label,d.value].join(' ')]
@@ -1532,47 +1583,6 @@ export async function recallMemoryMemo2(cards, query, settings, {
     if (lane.kind!=='facts') lane.picked.pop();
     activeUsed = activeCost();
   }
-  const factLane = pending.find(l=>l.kind==='facts');
-  let focusLoan = 0;
-  if (factLane && !focusCards.length && focusBudget && activeStateBudget) {
-    const ceiling = activeStateBudget + Math.min(focusBudget,activeStateBudget);
-    const before = factLane.accepted.length;
-    const candidates = factLane.queue.filter(e=>e.item.primary)
-      .sort((a,b)=>Number(b.item.focused)-Number(a.item.focused));
-    for (const entry of candidates) {
-      if (activeUsed + entry.cost > ceiling) continue;
-      activeUsed += entry.cost;
-      factLane.accepted.push(entry);
-    }
-    if (factLane.accepted.length > before) {
-      activeUsed = activeCost();
-      while (activeUsed > ceiling && factLane.accepted.length > before) {
-        factLane.accepted.pop();
-        activeUsed = activeCost();
-      }
-      const added = new Set(factLane.accepted.slice(before));
-      factLane.queue = factLane.queue.filter(e=>!added.has(e));
-    }
-  }
-  const relLane = pending.find(l=>l.kind==='relationships');
-  if (relLane && !focusCards.length && focusBudget && activeStateBudget) {
-    const ceiling=activeStateBudget+Math.min(focusBudget,activeStateBudget);
-    for (const entry of relLane.queue.slice()) {
-      const pair=entry.item.pair;
-      if (!paired(pair) && !pair.every(n=>presentPeople.has(foldName(n)) || pendingCast.has(foldName(n)))) continue;
-      if (activeUsed+entry.cost>ceiling) continue;
-      chosenRels.push(entry.item);
-      const used=activeCost();
-      if (used>ceiling) { chosenRels.pop(); continue; }
-      activeUsed=used;
-      relLane.queue.splice(relLane.queue.indexOf(entry),1);
-    }
-  }
-  focusLoan = Math.max(0,activeUsed-activeStateBudget);
-  for (const lane of pending) {
-    if (lane.queue.length) activeRejected.push({lane:lane.kind,count:lane.queue.length,reason:'budget'});
-  }
-
   const guardEvents = new Set(chosenGuards.filter(g=>g.target&&g.event).map(g=>g.event.id));
   const protect = c => c.salience >= 4 || c.provenance?.linked || guardEvents.has(c.id);
   const protectedFirst = (a,b) => Number(!!protect(b))-Number(!!protect(a)) || newest(a,b);
@@ -1581,7 +1591,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const gapCache = new Map();
   const visibleGap = c => {
     if (!gapCache.has(c)) gapCache.set(c,eventGap({card:c,infoGap:extractInfoGap(c),participants:c.participants,
-      knownBy:extractKnownBy(c)},activePeople,canonical,warmCutoff,cardMaxFloor,isContradictedLater));
+      knownBy:extractKnownBy(c)},eligible,canonical,warmCutoff,cardMaxFloor,isContradictedLater));
     return gapCache.get(c);
   };
   const eventItem = (c, cap, keep=protect(c)) => ({
@@ -1805,6 +1815,8 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const context = sceneBridges(bridgeQuery, coldEvents, presentPeople, loops, canonical, cleanPlayer, live.recentActors);
   expansion.epistemic = epistemicBridges(coldEvents,targets,chosenGuards,presentPeople,isContradictedLater,cardMaxFloor);
   expansion.bridges = context.bridges;
+  expansion.reunion = reunionAnchors(coldEvents,recent,{present:presentPeople,pending:pendingCast,remote,
+    pairs:triggeredPairs,player:expansion.player,canonical,starred:c=>isCardStarred(c,starredFloorSet)});
   const { focusHits, coldHits, trace: onlineTrace } = await scoreColdAndFocusCandidates({
     coldCards: coldPool,
     focusCards,
@@ -1814,7 +1826,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     index,
     vectorAdapter,
     reranker,
-    settings,
+    settings:{...settings,coldRecallLimit:budgets.coldRecallLimit},
     historyIntent,
     casualPeople,
     starredFloorSet,
@@ -1870,25 +1882,75 @@ export async function recallMemoryMemo2(cards, query, settings, {
     focusUsed=cost;
   }
 
+  const factLane = pending.find(l=>l.kind==='facts');
+  const freeFocus = Math.max(0,focusBudget-focusUsed);
+  const ceiling=activeStateBudget+Math.min(freeFocus,activeStateBudget);
+  if (factLane && freeFocus && activeStateBudget) {
+    const before = factLane.accepted.length;
+    const candidates = factLane.queue.filter(e=>e.item.primary)
+      .sort((a,b)=>Number(b.item.focused)-Number(a.item.focused));
+    for (const entry of candidates) {
+      if (activeUsed + entry.cost > ceiling) continue;
+      activeUsed += entry.cost;
+      factLane.accepted.push(entry);
+    }
+    if (factLane.accepted.length > before) {
+      activeUsed = activeCost();
+      while (activeUsed > ceiling && factLane.accepted.length > before) {
+        factLane.accepted.pop();
+        activeUsed = activeCost();
+      }
+      const added = new Set(factLane.accepted.slice(before));
+      factLane.queue = factLane.queue.filter(e=>!added.has(e));
+    }
+  }
+  const relLane = pending.find(l=>l.kind==='relationships');
+  if (relLane && freeFocus && activeStateBudget) {
+    for (const entry of relLane.queue.slice()) {
+      const pair=entry.item.pair;
+      if (!paired(pair) && !pair.every(n=>presentPeople.has(foldName(n)) || pendingCast.has(foldName(n)))) continue;
+      if (activeUsed+entry.cost>ceiling) continue;
+      chosenRels.push(entry.item);
+      const used=activeCost();
+      if (used>ceiling) { chosenRels.pop(); continue; }
+      activeUsed=used;
+      relLane.queue.splice(relLane.queue.indexOf(entry),1);
+    }
+  }
+  const focusLoan = Math.max(0,activeUsed-activeStateBudget);
+  for (const lane of pending) {
+    if (lane.queue.length) activeRejected.push({lane:lane.kind,count:lane.queue.length,reason:'budget'});
+  }
+
   const chosenCold = [];
   let coldUsed = 0;
+  let coldAllowance=coldBudget;
   const tryCold = item => {
     const amount = sectionUnits({coldItems:[item]});
-    if (coldUsed+amount>coldBudget) {
-      if (coldUsed+amount>coldBudget+chosenCold.length*10) return false;
+    if (coldUsed+amount>coldAllowance) {
+      if (coldUsed+amount>coldAllowance+chosenCold.length*10) return false;
       const full=sectionUnits({coldItems:[...chosenCold,item]});
-      if (full>coldBudget) return false;
+      if (full>coldAllowance) return false;
       coldUsed=full-amount;
     }
     chosenCold.push(item);
+    covered.add(item.id);
     coldUsed+=amount;
     return true;
   };
   const important = hit => !!protect(hit.card) || hit.facets.includes('epistemic_target') || hit.facets.includes('cast_link');
-  const planned = coldHits.filter(hit=>hit.card.category!=='summaryView');
-  const multiTopic = expansion.words.size>0 && planned.length>=4;
+  const hits=coldHits.filter(hit=>hit.card.category!=='summaryView');
+  const priorityCold=hit=>hit.queryHit || hit.facets.includes('epistemic_target') || hit.facets.includes('cast_link');
+  const anchors=[...expansion.reunion.values()].map(reunion=>({
+    card:reunion.card,reunion,score:0,reasons:['reunion_anchor'],facets:['reunion_anchor'],
+  }));
+  const planned=anchors.length?[...hits.filter(priorityCold),...anchors,...hits.filter(h=>!priorityCold(h))]:hits;
+  const multiTopic = expansion.words.size>0 && hits.length>=4;
   const overflow = toCold.map(card=>({card,score:0,reasons:['RECENT_OVERFLOW'],facets:[],overflow:true}));
-  const queue = [...planned.filter(important),...overflow.filter(important),...overflow.filter(h=>!important(h)),...planned.filter(h=>!important(h))];
+  const queue = anchors.length ? [...planned,...overflow] :
+    [...planned.filter(important),...overflow.filter(important),...overflow.filter(h=>!important(h)),...planned.filter(h=>!important(h))];
+  const slotBudget=Math.floor(coldBudget/Math.max(1,budgets.coldRecallLimit));
+  const covered=new Set();
   const fitSteps = (item, units) => {
     const steps = item.evolutionSteps;
     if (!steps.length || estimateUnits(steps.join('\n'))+steps.length*2<=units) return;
@@ -1906,10 +1968,30 @@ export async function recallMemoryMemo2(cards, query, settings, {
   };
   for (const [index,hit] of queue.entries()) {
     const c = hit.card, keep = important(hit);
-    const remaining = coldBudget-coldUsed;
-    if (remaining<8) break;
+    if (covered.has(c.id)) continue;
+    if (chosenCold.length>=budgets.coldRecallLimit) break;
+    const castOnly=hit.facets.includes('cast_link') && !hit.queryHit && !hit.facets.includes('epistemic_target');
+    const missing=castOnly ? anchors.filter(a=>a.card.id!==c.id&&!covered.has(a.card.id)).length : 0;
+    const reserve=Math.min(missing,Math.max(0,budgets.coldRecallLimit-chosenCold.length-1));
+    coldAllowance=coldBudget-slotBudget*reserve;
+    const remaining = coldAllowance-coldUsed;
+    if (remaining<8) continue;
     const share = Math.floor(remaining/Math.max(1,planned.length-index));
-    const base = {score:hit.score,reasons:hit.reasons};
+    const base = {score:hit.score,reasons:hit.reasons,facets:hit.facets};
+    if (hit.facets.includes('reunion_anchor')) {
+      const {beat,quotes}=hit.reunion;
+      const proof=quotes.find(q=>hit.reunion.actors.includes(foldName(canonical(q.speaker))))??quotes[0];
+      const slot=Math.min(remaining,Math.max(share,slotBudget));
+      const item={...eventItem(beat,slot,true),...base,id:c.id,card:c,evolutionSteps:[]};
+      if (proof) {
+        item.keyDialogues=[proof];
+        if (item.body.includes(proof.text)) item.body=item.body.replace(proof.text,'').trim();
+      }
+      if (tryCold(item)) continue;
+      if (proof && tryCold({...item,body:''})) continue;
+      if (!proof) tryCold({...item,body:cue(beat,32)});
+      continue;
+    }
     if (hit.overflow && !keep) {
       const body = cue(c,32);
       if (body) tryCold({...base,id:c.id,card:c,title:clipNarrative(recordTitle(c),28),body,
@@ -1920,6 +2002,11 @@ export async function recallMemoryMemo2(cards, query, settings, {
     const steps = keep ? Math.min(Math.floor(room/3),estimateUnits((c.evolutionSteps??[]).join('\n'))+12) : 0;
     const cap = Math.min(multiTopic && !keep?380:620,Math.max(keep?260:72,room-steps-(keep?80:120)));
     const item = {...eventItem(c,cap,keep),...base};
+    const reunion=expansion.reunion.get(c.id);
+    const proof=reunion?.quotes[0];
+    if (proof && !item.body.includes(proof.text) && !item.keyDialogues.some(q=>String(q?.text??q).includes(proof.text))) {
+      item.keyDialogues.unshift(proof);
+    }
     if (keep) fitSteps(item,steps);
     else if (multiTopic) item.evolutionSteps=[];
     if (tryCold(item)) continue;
@@ -1931,8 +2018,6 @@ export async function recallMemoryMemo2(cards, query, settings, {
   }
   chosenCold.sort((a,b)=>b.score-a.score);
   if (chosenCold.length) coldUsed=sectionUnits({coldItems:chosenCold});
-  const directoryEnabled = includeDirectory !== false && settings.directoryInjectionEnabled !== false;
-  const directoryBudget = directoryEnabled ? budget(settings.directoryBudgetUnits, 1200) : 0;
   const coldIds = new Set(chosenCold.flatMap(x => x.card.memberIds ?? [x.id]));
   const alreadyExpandedIds = new Set([
     ...chosenFocus.flatMap(x => x.card.memberIds ?? [x.id]),
@@ -1975,10 +2060,10 @@ export async function recallMemoryMemo2(cards, query, settings, {
     coldDirectoryLines: coldDirectory.lines,
     proseCleanEnabled: settings.proseCleanEnabled !== false,
   };
-  let yamlText = render(baseRenderArgs);
+  let yamlText = envelope ? render(baseRenderArgs) : '';
 
   let chosenRawSnippets = [];
-  if (settings.rawDetailSniperEnabled !== false && Array.isArray(liveChat) && liveChat.length > 12) {
+  if (envelope && settings.rawDetailSniperEnabled !== false && Array.isArray(liveChat) && liveChat.length > 12) {
     const focusCoveredFloors = new Set(chosenFocus.flatMap(x => sourceFloors(x.card)));
     const extraExcludedTags = String(settings.excludedTags ?? '').split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
     chosenRawSnippets = snipeRawFloorDetails({
@@ -1999,7 +2084,6 @@ export async function recallMemoryMemo2(cards, query, settings, {
     }
   }
 
-  const envelope = focusBudget + recentBudget + activeStateBudget + coldBudget + directoryBudget;
   const finalCost = () => yamlText ? estimateUnits(yamlText) : 0;
   while (chosenRawSnippets.length && finalCost() > envelope) {
     chosenRawSnippets.pop();
@@ -2089,6 +2173,12 @@ export async function recallMemoryMemo2(cards, query, settings, {
       guardSources: chosenGuards.map(g => ({id:g.id, status:g.card.status, floor:g.floor, length:g.text.length, queryHit:g.queryHit, target:g.target})),
       cast: context.cast,
       bridges: [...context.bridges.keys()],
+      reunionEligible: [...expansion.reunion.keys()],
+      reunionAnchors: chosenCold.filter(x=>expansion.reunion.has(x.id)).map(x=>{
+        const r=expansion.reunion.get(x.id);
+        return {id:x.id,beat:r.beat.id,actors:r.actors,quoted:r.quotes.some(q=>yamlText.includes(JSON.stringify(q.text).slice(1,-1))),
+          promoted:x.facets?.includes('reunion_anchor')===true};
+      }),
       epistemicBridges: [...expansion.epistemic].map(([id,p])=>({ id, beat:p.beat.id, who:p.who, target:p.target, guard:p.guard })),
       directTerms: expansion.direct,
       casualPeople: [...casualPeople],
@@ -2113,7 +2203,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       },
       budget: {
         focusLoan,
-        totalBudgetUnits: focusBudget + recentBudget + activeStateBudget + coldBudget + directoryBudget,
+        ...budgets,
         usedUnits,
         focusUsed,
         recentUsed,

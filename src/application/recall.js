@@ -3,7 +3,7 @@ import { clone, sha256, estimateUnits, stableStringify, withTimeout } from '../u
 import { recallMemory, recordDescription, selectRecallCardsAsync, prepareRecallIndex } from '../product-memory.js';
 import { sceneClockFromMessages } from '../temporal.js';
 import { mvuContext } from '../product-custom-modules.js';
-import { sceneRecallQuery, sceneClockForRequest, injectionTiming, resolveInjectionIndex, externalPromptBlocks, turnPromptDelta } from '../product-recall-packing.js';
+import { sceneRecallQuery, sceneClockForRequest, injectionTiming, resolveInjectionIndex, externalPromptBlocks, turnPromptDelta, extractSceneSignals } from '../product-recall-packing.js';
 import { injectionRequestMetadata } from '../product-injection-log.js';
 import { embeddingVectors } from '../product-vector-indexer.js';
 import { rerankDocument } from '../product-recall-policy.js';
@@ -14,7 +14,7 @@ let lastTurnRecall=null;
 let promptCache=null, promptRevision=0;
 const recallScope=()=>appScope.core.session?.archiveBranchId ? [appScope.boundScope,appScope.core.session.archiveBranchId] : appScope.boundScope;
 
-function sensePrompt(blocks,root,source,dictionary) {
+function sensePrompt(blocks,root,source,dictionary,scene,people,player) {
   const serial=++promptRevision;
   const key='memo.cast.v1.'+sha256(recallScope()).slice(0,24);
   let store, raw;
@@ -27,7 +27,11 @@ function sensePrompt(blocks,root,source,dictionary) {
     try { prior=JSON.parse(raw); } catch { prior=null; }
   }
   const turn=source ? sha256([source.index,source.hash,source.version]).slice(0,24) : null;
-  const {next,...signals}=turnPromptDelta(blocks,prior,dictionary,turn,root);
+  const {next,...signals}=turnPromptDelta(blocks,prior,dictionary,turn,root,()=>{
+    let actor=player;
+    try { actor ||= mvuContext(appScope.host)?.name1; } catch {}
+    return [actor,...extractSceneSignals(scene,dictionary,people).presentPeople];
+  });
   return {signals,commit(){
     if (!next || serial!==promptRevision) return;
     const encoded=JSON.stringify(next);
@@ -169,7 +173,7 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
       // local candidates on failure. An outer timeout used to throw that work
       // away, repeat projection/indexing and overwrite the online trace.
       const sensing=mainTurn && !previous && appScope.boundScope && appScope.core.settings.memo2Enabled===true &&
-        appScope.core.settings.memo2YamlOutput!==false ? sensePrompt(blocks,promptRoot,source,snapshot?.dictionary??appScope.activeDictionary()) : null;
+        appScope.core.settings.memo2YamlOutput!==false ? sensePrompt(blocks,promptRoot,source,snapshot?.dictionary??appScope.activeDictionary(),sceneContext,dossierPeople,playerSpeaker) : null;
       const result = previous
         ? {...previous,trace:{...previous.trace,timings:{},vector:{status:'skipped'},rerank:{status:'skipped'},deadline:null}}
         : await preview(query, { online: !rewriting&&(appScope.core.settings.vectorEnabled||appScope.core.settings.rerankEnabled),context,characterContext,sceneContext,playerSpeaker,snapshot,clock,dossierPeople,dossierProfiles,publish:false,throughFloor:source?.index,systemBlocks,...sensing?.signals });
@@ -188,7 +192,7 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
       }
       result.trace.budget={...result.trace.budget,externalUnits:estimateUnits(externalText)};
       if(sensing){
-        result.trace.promptDelta={chunks:sensing.signals.deltaCount,scanned:sensing.signals.scanned};
+        result.trace.promptDelta={chunks:sensing.signals.deltaCount,scanned:sensing.signals.scanned,step:sensing.signals.step};
         sensing.commit();
       }
       if(!content){audit('empty',{query,result});return;}

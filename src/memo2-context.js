@@ -713,6 +713,60 @@ export function annotateProvenance(events, foldedThreads) {
   return events;
 }
 
+export function reunionAnchors(events,recent,{present,pending,remote,pairs,player,canonical,starred}) {
+  const key=n=>foldName(canonical(n));
+  const actors=beat=>unique([...list(beat.participants),...list(beat.actors)].map(key));
+  const returning=new Set([...remote,...pending,...present]);
+  returning.delete(player);
+  for(const event of recent) {
+    if (visible(event)) for(const actor of actors(event)) returning.delete(actor);
+  }
+  const links=new Map();
+  if (!returning.size) return links;
+  const joint=(a,b)=>pairs.some(p=>p.length===2 && p.map(key).includes(a) && p.map(key).includes(b));
+  const companion=(a,b)=>a!==b && (b===player || present.has(b) || remote.has(a) && remote.has(b) && joint(a,b));
+  const verified=q=>text(q?.text) && !/^[|>][-+0-9]*$/u.test(q.text.trim()) &&
+    !q.revoked && q.verified!==false && (!q.status || ['active','verified','confirmed'].includes(q.status)) &&
+    (q.verified===true || q.status==='verified' || q.source_ref || list(q.sourceRefs).some(r=>refKey(r)));
+  const candidates=[];
+  for (const card of events) {
+    if (!visible(card)||card.ambiguous) continue;
+    for (const beat of card.beats?.length?card.beats:[card]) {
+      if (!visible(beat)||beat.ambiguous||beat.salience!=null && Number(beat.salience)<=2) continue;
+      const cast=actors(beat);
+      const returningCast=cast.filter(a=>returning.has(a)&&cast.some(b=>companion(a,b)));
+      if (!returningCast.length) continue;
+      const quotes=list(beat.keyDialogues).filter(verified);
+      const linked=!!beat.provenance?.linked,star=!!starred(beat);
+      const who=returningCast.filter(a=>linked || !scopedGap(beat.infoGap,canonical(a)) ||
+        list(beat.knownBy).some(n=>key(n)===a) || quotes.some(q=>q.speaker && list(beat.knownBy).some(n=>key(n)===key(q.speaker))));
+      if (!who.length) continue;
+      const weight=Math.max((Number(beat.salience)||0)/5,(Number(beat.importance)||0)/10);
+      if (weight<0.8 && !linked && !star && !quotes.length) continue;
+      const support=cast.filter(b=>who.some(a=>companion(a,b))).length;
+      candidates.push({card,beat,who,quotes,linked,star,weight,support});
+    }
+  }
+  candidates.sort((a,b)=>Number(b.quotes.length>0)-Number(a.quotes.length>0) ||
+    b.weight-a.weight || Number(b.star)-Number(a.star) || Number(b.linked)-Number(a.linked) ||
+    b.support-a.support || b.beat.last-a.beat.last);
+  const perActor=new Map();
+  for (const row of candidates) for (const actor of row.who) {
+    const selected=perActor.get(actor)??[];
+    if (selected.length===2 || selected.some(r=>r.card.id===row.card.id)) continue;
+    selected.push(row);
+    perActor.set(actor,selected);
+  }
+  for (let i=0;i<2;i++) for (const actor of returning) {
+    const hit=perActor.get(actor)?.[i];
+    if (!hit) continue;
+    const id=hit.card.id;
+    if (!links.has(id)) links.set(id,{...hit,actors:[]});
+    if (links.get(id).beat===hit.beat) links.get(id).actors.push(actor);
+  }
+  return links;
+}
+
 export function sceneBridges(expansion, events, people, loops, canonical, player, recent = []) {
   const threads = list(loops).map(l => l.record ?? l).filter(t => open(t) && identity(t));
   if (events.some(c=>!c.provenance)) annotateProvenance(events,threads);

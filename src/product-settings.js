@@ -18,17 +18,17 @@ const DEFINITIONS = [
   {key:'autoStripRpgBlocks',label:'自动过滤非正文标签',defaultValue:true,type:'boolean',consumers:['SummaryEngine','recallMemory','FocusArchive']},
   {key:'hotWindowFloors',label:'近期细节窗口（楼数）',defaultValue:50,type:'integer',min:10,max:200,consumers:['recallMemoryMemo2']},
   {key:'warmWindowFloors',label:'近期概况窗口（楼数）',defaultValue:200,type:'integer',min:40,max:600,consumers:['recallMemoryMemo2']},
-  {key:'recentBudgetUnits',label:'近期事件预算',defaultValue:6000,type:'integer',min:1000,max:30000,consumers:['recallMemoryMemo2']},
-  {key:'activeStateBudgetUnits',label:'关系与长期伏笔预算',defaultValue:3000,type:'integer',min:500,max:20000,consumers:['recallMemoryMemo2']},
-  {key:'coldRecallBudgetUnits',label:'远期关联召回预算',defaultValue:3500,type:'integer',min:500,max:25000,consumers:['recallMemoryMemo2']},
-  {key:'focusBudgetUnits',label:'重点事件优先预算',defaultValue:2500,type:'integer',min:500,max:15000,consumers:['recallMemoryMemo2']},
-  {key:'coldRecallLimit',label:'远期召回条数上限',defaultValue:8,type:'integer',min:2,max:24,consumers:['recallMemoryMemo2']},
+  {key:'recentBudgetUnits',label:'近期事件预算',defaultValue:null,auto:true,type:'integer',min:0,max:30000,consumers:['recallMemoryMemo2']},
+  {key:'activeStateBudgetUnits',label:'关系与长期伏笔预算',defaultValue:null,auto:true,type:'integer',min:0,max:20000,consumers:['recallMemoryMemo2']},
+  {key:'coldRecallBudgetUnits',label:'远期关联召回预算',defaultValue:null,auto:true,type:'integer',min:0,max:25000,consumers:['recallMemoryMemo2']},
+  {key:'focusBudgetUnits',label:'重点事件优先预算',defaultValue:null,auto:true,type:'integer',min:0,max:15000,consumers:['recallMemoryMemo2']},
+  {key:'coldRecallLimit',label:'远期召回条数上限',defaultValue:null,auto:true,type:'integer',min:0,max:24,consumers:['recallMemoryMemo2']},
   {key:'starButtonEnabled',label:'楼层重点标记',defaultValue:true,type:'boolean',consumers:['FloorStarButtons']},
   {key:'starRenderTailCount',label:'楼层标记挂载最近楼数',defaultValue:12,type:'integer',min:5,max:40,consumers:['FloorStarButtons']},
   {key:'directoryInjectionEnabled',label:'远期事件速查',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2']},
   {key:'rawDetailSniperEnabled',label:'往期原文补漏',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2']},
   {key:'proseCleanEnabled',label:'记忆与人设去八股',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2','memo2ToDraftBundle','buildPersonaInjection']},
-  {key:'directoryBudgetUnits',label:'远期速查预算',defaultValue:1200,type:'integer',min:300,max:4000,consumers:['recallMemoryMemo2']},
+  {key:'directoryBudgetUnits',label:'远期速查预算',defaultValue:null,auto:true,type:'integer',min:0,max:4000,consumers:['recallMemoryMemo2']},
   {key:'focusSummaryFollowSummary',label:'重点沿用日常总结连接',defaultValue:true,type:'boolean',consumers:['ProductApplication.focusSummary']},
   {key:'focusSummaryEndpoint',label:'重点 API 地址',defaultValue:'',type:'string',maxLength:2048,consumers:['ProductApplication.focusSummary']},
   {key:'focusSummaryModel',label:'重点模型',defaultValue:'',type:'string',maxLength:240,consumers:['ProductApplication.focusSummary']},
@@ -95,7 +95,7 @@ const DEFINITIONS = [
   { key: 'retrievalLimit', label: '历史记忆召回数量（不含人物当前记录）', defaultValue: 22, type: 'integer', min: 1, max: 100, consumers: ['ProductShellController.previewRecall', 'retrieveAndPack'] },
   { key: 'retrievalCandidateLimit', label: '检索候选数量', defaultValue: 28, type: 'integer', min: 1, max: 200, consumers: ['ProductApplication.recall', 'retrieveMemories'] },
   { key: 'retrievalTimeoutMs', label: '在线总超时保护（毫秒，0 沿用各接口时限）', defaultValue: 0, type: 'integer', min: 0, max: 60000, consumers: ['ProductApplication.recall', 'retrieveMemories'] },
-  { key: 'retrievalBudgetUnits', label: '历史记忆长度上限（不含人物当前记录）', defaultValue: 7500, type: 'integer', min: 0, max: 50000, consumers: ['ProductShellController.previewRecall', 'retrieveAndPack'] },
+  { key: 'retrievalBudgetUnits', label: '历史记忆长度上限（不含人物当前记录）', defaultValue: 20000, type: 'integer', min: 0, max: 60000, consumers: ['ProductShellController.previewRecall', 'retrieveAndPack', 'recallMemoryMemo2'] },
   { key: 'vectorEnabled', label: '向量召回', defaultValue: false, type: 'boolean', consumers: ['ProductShellController.previewRecall'] },
   { key: 'vectorAutoUpdate', label: '后台更新向量索引', defaultValue: false, type: 'boolean', consumers: ['ProductApplication.scheduleVectorUpdate'] },
   { key: 'vectorWeight', label: '向量融合权重', defaultValue: 1, type: 'number', min: 0, max: 100, consumers: ['ProductShellController.previewRecall', 'retrieveAndPack'] },
@@ -164,6 +164,7 @@ export const PRODUCT_SETTING_REGISTRY = Object.freeze(Object.fromEntries(
 const PERSISTED_KEYS = Object.freeze(DEFINITIONS.filter((definition) => definition.persisted !== false).map((definition) => definition.key));
 
 function validateDefinition(definition, value) {
+  if (definition.auto && value == null) return null;
   if(definition.key==='summaryPresets')return normalizePresets(value??'');
   if (definition.type === 'session-secret') return typeof value === 'string' ? value : '';
   if (definition.type === 'boolean') return Boolean(value);
@@ -196,6 +197,7 @@ export function validateProductPatch(patch) {
     const def = PRODUCT_SETTING_REGISTRY[key];
     if(key==='narrativeExtraction')getNarrativeConfig(value);
     if (!def || def.persisted === false) throw new Error(`不能通过设置方案修改字段：${key}`);
+    if (def.auto && value === null) { result[key]=null; continue; }
     if (def.type === 'boolean' && typeof value !== 'boolean') throw new Error(`${def.label}需要开关值`);
     if (['number', 'integer'].includes(def.type) && (typeof value !== 'number' || !Number.isFinite(value) || value < def.min || value > def.max || (def.type === 'integer' && !Number.isInteger(value)))) throw new Error(`${def.label}超出允许范围`);
     if (def.type === 'enum' && !def.values.includes(value)) throw new Error(`${def.label}选项无效`);
