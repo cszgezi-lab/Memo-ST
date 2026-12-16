@@ -9,7 +9,7 @@
  *  - Zero floor/batch numbers in emitted YAML
  */
 
-import { reunionAnchors, pairGuardClues, scopedGap, readLiveState, retainEvidence, relationshipWindow, claimContent, epistemicTargets, epistemicBridges, annotateProvenance, verifiedLiveThread, directTerms, eventGap, guardText, liveProjection, sceneBridges } from './memo2-context.js';
+import { standingGuard, transientGuard, reunionAnchors, pairGuardClues, scopedGap, readLiveState, retainEvidence, relationshipWindow, claimContent, epistemicTargets, epistemicBridges, annotateProvenance, verifiedLiveThread, directTerms, eventGap, guardText, liveProjection, sceneBridges } from './memo2-context.js';
 import { tokenizeChinese, retrieveMemories } from './retrieval.js';
 import { estimateUnits, clone } from './utils.js';
 import { buildDictionary, dictionaryQuery, isScenePerson } from './product-dictionary.js';
@@ -36,7 +36,7 @@ import {
 import { stripNonStoryRpgBlocks } from './memo2-summary.js';
 import { resolveStarredFloors, isCardStarred } from './product-starred-floors.js';
 import { buildEventDirectory, projectEventDeltas, selectColdDirectoryForRecall } from './memo2-directory.js';
-import { clipNarrative, cleanClauseLine, eventExcerpt } from './memo2-render.js';
+import { clipNarrative, cleanClauseLine, eventExcerpt, dialogueKey, distinctDialogues } from './memo2-render.js';
 import { snipeRawFloorDetails } from './memo2-raw-sniper.js';
 import { analyzeCharacterAutoRoles } from './character-role-analyzer.js';
 
@@ -328,19 +328,43 @@ function cardTimeText(card) {
 
 const LEGACY_REL_PREFIX_RE = /^(?:[^：:\n]{1,40}[：:]\s*)?(?:相处边界|双方确认|单方表达|对方回应|共同经历|关系变化|单向试探|已确认|待确认)\s*(?:[\n：:]\s*)?/u;
 
+function relationshipStep(row,value) {
+  const ends = [row.from ?? row.subject, row.to ?? row.object].map(foldName).sort();
+  const edge = /^([^:\uff1a\n]+?)\s*(?:->|\u2192)\s*([^:\uff1a\n]+?)\s*[:\uff1a]\s*/u;
+  let body = String(value ?? '').trim();
+  for (;;) {
+    const match = body.match(edge);
+    if (!match || match.slice(1).map(foldName).sort().some((n,i)=>n!==ends[i])) break;
+    body = body.slice(match[0].length).trimStart();
+  }
+  return body.replace(LEGACY_REL_PREFIX_RE,'').replace(/\s+/gu,' ').trim();
+}
+
+function relationshipVersions(item) {
+  const history=item.steps.slice(0,-1);
+  const firstLast=[...new Set([history[0],...history.slice(-2)])].filter(Boolean);
+  const variants=[item];
+  const add=(chain,latest)=>{
+    if (latest && !variants.some(v=>v.chain===chain && v.latest===latest)) variants.push({...item,chain,latest,compact:true});
+  };
+  const terse=(s,n)=>cleanClauseLine(s,n);
+  add(firstLast.map(s=>terse(s,42)).filter(Boolean).join(' \u2192 '),item.latest);
+  add(firstLast.filter((_,i)=>!i || i===firstLast.length-1).map(s=>terse(s,24)).filter(Boolean).join(' \u2192 '),terse(item.latest,72));
+  add('',item.latest);
+  add('',terse(item.latest,40));
+  return variants;
+}
+
 function cleanRelMilestone(row) {
-  const stage = String(row.stage ?? '').trim();
+  const stage = relationshipStep(row,row.stage);
   if (stage) return stage;
-  let body = String(row.description ?? '').replace(LEGACY_REL_PREFIX_RE, '').replace(/\s+/g, ' ').trim();
-  if (body.length <= 42) return body;
-  const cut = body.slice(0, 44);
-  const punc = Math.max(cut.lastIndexOf('；'), cut.lastIndexOf('，'), cut.lastIndexOf('。'));
-  return punc >= 16 ? cut.slice(0, punc).trim() : `${cut.slice(0, 40).trim()}…`;
+  let body = relationshipStep(row,row.description);
+  return cleanClauseLine(body,42) || body;
 }
 
 function cleanRelLatest(row) {
-  const raw = String(row.description ?? '').replace(LEGACY_REL_PREFIX_RE, '').replace(/\s+/g, ' ').trim();
-  return raw.length > 260 ? `${raw.slice(0, 260).trimEnd()}…` : raw;
+  const raw = relationshipStep(row,row.description);
+  return cleanClauseLine(raw,260) || raw;
 }
 
 function buildRelationshipChains(cards, activePeopleSet, canonical, roleWeightOf = () => 3, retainedIds) {
@@ -365,7 +389,7 @@ function buildRelationshipChains(cards, activePeopleSet, canonical, roleWeightOf
     if (!latestRow) continue;
     const chainParts = [];
     for (const row of milestones) {
-      const label = durable(row) && row.description?.trim() ? row.description : cleanRelMilestone(row);
+      const label = durable(row) && row.description?.trim() ? relationshipStep(row,row.description) : cleanRelMilestone(row);
       if (label && chainParts.at(-1) !== label) chainParts.push(label);
     }
     const latestDesc = cleanRelLatest(latestRow) || cleanRelMilestone(latestRow);
@@ -373,6 +397,7 @@ function buildRelationshipChains(cards, activePeopleSet, canonical, roleWeightOf
     const rolePriority = g.pairKeys.reduce((sum, k) => sum + roleWeightOf(k), 0);
     out.push({
       pair: g.pair,
+      steps: chainParts,
       chain: chainParts.length > 1 ? chainParts.join(' → ') : '',
       latest: latestDesc,
       knownBy: knownBy.length ? knownBy : [...g.pair],
@@ -387,7 +412,40 @@ function buildRelationshipChains(cards, activePeopleSet, canonical, roleWeightOf
   return out.sort((a, b) => b.relevance - a.relevance || b.rolePriority - a.rolePriority || b.lastFloor - a.lastFloor);
 }
 
-export function buildActiveThreads(cards, activePeopleSet, queryTerms, canonical, { warmCutoff = 0, live, playerKey = '', presentPeople = null, folded = null } = {}) {
+function threadMentions(cast,lexicon) {
+  const owners=new Map();
+  for (const key of cast) if ([...key].length>=2) owners.set(key,key);
+  for (const entry of lexicon?.entries??[]) {
+    if (entry.disabled || !isScenePerson(entry)) continue;
+    const id=foldName(entry.name),ambiguous=new Set((entry.ambiguous??[]).map(foldName));
+    for (const value of [entry.name,...(entry.aliases??[])]) {
+      const name=foldName(value);
+      if ([...name].length<2) continue;
+      owners.set(name,ambiguous.has(name) || owners.has(name) && owners.get(name)!==id ? null : id);
+    }
+  }
+  const terms=[...owners].filter(([,id])=>cast.has(id)).map(([word,id])=>({
+    word,id,longer:[...owners.keys()].filter(n=>owners.get(n)!==id && n.length>word.length && n.includes(word))
+  }));
+  return (text,participants)=>{
+    const hits=new Set();
+    for (const {word,id,longer} of terms) {
+      if (participants.has(id) || hits.has(id)) continue;
+      for (let i=text.indexOf(word);i>=0;i=text.indexOf(word,i+1)) {
+        if (!nameMentionAt(text,word,i)) continue;
+        const inside=longer.some(other=>{
+          const k=other.indexOf(word);
+          return k>=0 && i>=k && text.startsWith(other,i-k);
+        });
+        if (!inside) { hits.add(id); break; }
+      }
+    }
+    return [...hits];
+  };
+}
+
+export function buildActiveThreads(cards, activePeopleSet, queryTerms, canonical, { warmCutoff = 0, live, playerKey = '', presentPeople = null, folded = null, cast = activePeopleSet, lexicon } = {}) {
+  const mentions=threadMentions(cast,lexicon);
   const rows = (cards ?? []).filter(c => c.category === 'commitmentChanges' && !['retracted', 'superseded'].includes(c.lifecycleState));
   const active = [];
   for (const record of folded ?? foldThreads(rows)) {
@@ -396,18 +454,23 @@ export function buildActiveThreads(cards, activePeopleSet, queryTerms, canonical
     const { closed, current } = live ? verifiedLiveThread(record, live) : {};
     if (isTerminalThreadState(record.state) || closed) continue;
     const participants = (record.participants ?? []).map(p => canonical(p));
-    const pKeys = participants.map(foldName);
+    const pKeys = [...new Set(participants.map(foldName))];
     const personHits = pKeys.filter(pk => activePeopleSet.has(pk)).length;
     const nonPlayerHits = pKeys.filter(pk => pk !== playerKey && activePeopleSet.has(pk)).length;
     const presentNonPlayerHits = presentPeople ? pKeys.filter(pk => pk !== playerKey && presentPeople.has(pk)).length : 0;
     const focusedCastBonus = participants.length <= 5 && (presentNonPlayerHits >= 2 || nonPlayerHits >= 2) ? 4
       : (participants.length <= 5 && presentNonPlayerHits >= 1 ? 2 : 0);
     const blob = foldName(`${title} ${record.content ?? record.description ?? ''}`);
+    const strong=pKeys.filter(n=>cast.has(n));
+    const weak=mentions([blob,record.immutable_anchor?.origin_text,record.origin?.origin_text,record.origin_text,
+      typeof record.origin==='string'?record.origin:'',record.description].map(foldName).join('\n'),new Set(pKeys));
+    const focused=strong.length+weak.length>=2 && [...strong,...weak].some(n=>n!==playerKey);
+    const intersection=focused && pKeys.length<=5 ? (strong.length>=2?2:1) : 0;
     const topicHits = queryTerms.filter(t => blob.includes(t)).length;
     const isNative = record.memo2Version === 2;
     const isRecent = warmCutoff <= 0 || floor >= warmCutoff;
     // Legacy 1.x commitments were never closed on completion; skip ancient unqueried legacy threads
-    if (!isNative && !isRecent && topicHits === 0 && personHits === 0) continue;
+    if (!isNative && !isRecent && topicHits === 0 && personHits === 0 && !weak.length) continue;
     const recencyBonus = isNative ? 8 : (isRecent ? 5 : -3);
     const projected = current?.progress ? {
       ...record,
@@ -428,14 +491,52 @@ export function buildActiveThreads(cards, activePeopleSet, queryTerms, canonical
       content: threadParts.content,
       ambiguous: record.ambiguous,
       knownBy: extractKnownBy(record),
-      targeted: !!current || topicHits>0 || nonPlayerHits>0,
-      score: actorScore + topicHits * 4 + recencyBonus + (current ? 4 : 0),
+      strong, weak, intersection,
+      targeted: !!current || topicHits>0 || nonPlayerHits>0 || focused && weak.some(n=>n!==playerKey),
+      score: actorScore + weak.length + topicHits * 4 + recencyBonus + (current ? 4 : 0),
       floor,
       record,
     });
   }
 
-  return active.sort((a, b) => b.score - a.score || b.floor - a.floor);
+  return active.sort((a, b) => b.intersection - a.intersection || b.score - a.score || b.floor - a.floor);
+}
+
+function threadOrigins(threads,events,expansion,canonical,compatible) {
+  const out=[];
+  if (expansion.explicitTitleRoots.length || expansion.ownerConceptPairs.length || expansion.direct.some(t=>!expansion.commonTerms.has(t)) ||
+      expansion.dictEntityTerms.some(t=>t!==expansion.player && !expansion.commonTerms.has(t))) return out;
+  const used=new Set();
+  for (const thread of threads) {
+    if (thread.ambiguous || !thread.strong.length) continue;
+    const nonPlayer=[...thread.strong,...thread.weak].filter(n=>n!==expansion.player);
+    if (!nonPlayer.length || !thread.intersection) continue;
+    const record=thread.record, key=record.thread_id||record.id;
+    const origin=record.immutable_anchor?.origin_tick??record.origin_tick;
+    const candidates=[];
+    for (const card of events) {
+      if (card.ambiguous || card.hidden || card.is_hidden) continue;
+      for (const beat of card.beats?.length?card.beats:[card]) {
+        const link=beat.provenance;
+        if (!link?.threads?.includes(key) || !compatible(beat,record) || beat.ambiguous ||
+            beat.hidden || beat.is_hidden || beat.salience<=2) continue;
+        const participants=new Set((beat.participants??[]).map(n=>foldName(canonical(n))));
+        const overlap=nonPlayer.filter(n=>participants.has(n)).length;
+        if (!overlap) continue;
+        const source=Number.isSafeInteger(origin) && (sourceFloors(beat).includes(origin) || beat.first<=origin && origin<=beat.last);
+        candidates.push({card,beat,source,overlap,thread:key});
+      }
+    }
+    candidates.sort((a,b)=>Number(b.source)-Number(a.source) || b.overlap-a.overlap ||
+      a.beat.last-b.beat.last || (b.beat.salience??0)-(a.beat.salience??0));
+    const originHit=candidates[0];
+    if (!originHit || used.has(originHit.card.id)) continue;
+    if (!originHit.source && (!originHit.beat.provenance.explicit ||
+        !originHit.beat.keyDialogues?.length && !originHit.beat.provenance.asymmetric && !(originHit.beat.salience>=4))) continue;
+    used.add(originHit.card.id);
+    out.push({card:originHit.card,origin:originHit,score:0,facets:['thread_origin'],reasons:['thread_origin']});
+  }
+  return out;
 }
 
 function buildDiyRecallItems(cards, customModules, activePeopleSet, queryTerms, canonical) {
@@ -713,6 +814,8 @@ async function scoreColdAndFocusCandidates({
 
       if (!isFocus && expansion.commonTerms?.has(term) && !inTitle && !inCue) continue;
       const df = termDf.get(term) ?? 1;
+      if (!isFocus && !historyIntent && !expansion.explicitTitleRoots.length && !expansion.ownerConceptPairs.length &&
+          !dictEntitySet.has(term) && !personNameSet.has(term) && df>Math.max(1,corpusSize*0.2)) continue;
       const isDictEntity = dictEntitySet.has(term);
       const isConcept = conceptTermSet.has(term);
       const isRarePerson = personNameSet.has(term);
@@ -870,7 +973,7 @@ async function scoreColdAndFocusCandidates({
       if (!direct && !linkedCue && !expansion.explicitTitleRoots.some(word=>titleText.includes(word))) continue;
     }
     const incidental = expansion.words.size && !facets.size && !anchoredTerm && !(corroborated && (card.salience || card.provenance?.explicit));
-    if (!isFocus && incidental && (rareTermHits < 2 || !titleOrCueTermHits) && !Number.isFinite(vec) && !Number.isFinite(rr)) continue;
+    if (!isFocus && incidental && (rareTermHits < 2 || !titleOrCueTermHits || !coactor) && !Number.isFinite(vec) && !Number.isFinite(rr)) continue;
     if (!expansion.commonTerms?.size && hasSubstantiveSignal && score >= minThreshold) score += grams.filter(t => bodyText.includes(t)).length * 0.125;
     if (!isFocus && !hasHighValueSignal && strongTermHits === 0 && !Number.isFinite(vec) && !Number.isFinite(rr)) continue;
     if (!card.pinned && score < minThreshold) continue;
@@ -1069,7 +1172,8 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const cleanedScene = String(sceneContext??'').split(SCENE_BRANCH).map(part=>stripNonStoryRpgBlocks(part, { stripBilingual: true })).join(SCENE_BRANCH);
   const cleanedFocusQuery = stripNonStoryRpgBlocks(focusQuery, { stripBilingual: true });
   const sceneSignals = extractSceneSignals(cleanedScene, lexicon, dossierPeople, cleanedFocusQuery);
-  const historyIntent = memoryHistoryIntent(cleanedFocusQuery);
+  const historyIntent = memoryHistoryIntent(cleanedFocusQuery) ||
+    /\b(?:history of|back then|in the past|used to|what (?:was|were|happened)|previously|how did .+ change)\b/iu.test(cleanedFocusQuery);
   const pendingCast = new Set(sceneSignals.pendingPeople.map(n=>foldName(canonical(n))));
 
   // Determine on-stage / active people & quarantine casual off-stage mentions BEFORE conceptual expansion!
@@ -1151,19 +1255,20 @@ export async function recallMemoryMemo2(cards, query, settings, {
   }
 
   const commonTerms = new Set();
-  if (!historyIntent && !expansion.explicitTitleRoots.length && !expansion.ownerConceptPairs.length && !expansion.direct.length && expansion.rareQueryTerms.length) {
+  if (!historyIntent && !expansion.explicitTitleRoots.length && !expansion.ownerConceptPairs.length && expansion.rareQueryTerms.length) {
     const corpus = view.corpus ??= graph.events.map(c=>foldName([c.title,c.location,c.description,...(c.searchCues??[]),...(c.participants??[])].join(' ')));
     const actors = new Set([...presentPeople,...pendingCast]);
     let concrete = false;
     for (const term of expansion.rareQueryTerms) {
-      if (actors.has(term)) continue;
+      if (actors.has(term) || activePeople.has(foldName(canonical(term)))) continue;
       let df=0;
       for (const body of corpus) if (body.includes(term) && ++df>corpus.length*0.05) break;
-      if (df>corpus.length*0.05) commonTerms.add(term);
+      if (df>Math.max(1,corpus.length*0.05)) commonTerms.add(term);
       else if (df && (expansion.dictEntityTerms.includes(term) || expansion.conceptTerms.includes(term))) concrete=true;
     }
     if (concrete) commonTerms.clear();
   }
+  if (expansion.direct.some(t=>!commonTerms.has(t))) commonTerms.clear();
   expansion.commonTerms = commonTerms;
 
   // Anchor Hot/Warm/Cold boundaries to latestSummarizedFloor (fixes F942 vs F860 gap!)
@@ -1306,6 +1411,16 @@ export async function recallMemoryMemo2(cards, query, settings, {
       }
     }
   }
+  const retainsGuard=(who,clause,card,event=card)=>{
+    if (targets.match(who,clause,event,card)) return true;
+    const ids=card.category==='awarenessChanges' && !card.derived ? [card.thread_id,...(card.thread_ids??[])].filter(Boolean) : [];
+    if (ids.length && openThreads.some(t=>ids.includes(t.thread_id??t.id) && targets.compatible(t,card))) return true;
+    const text=foldName(clause);
+    if (event?.provenance?.linked && openThreads.some(t=>event.provenance.threads.includes(t.thread_id??t.id) &&
+        targets.compatible(t,card) && (t.claim_id && t.claim_id===card.claim_id || foldName(t.content).includes(text)))) return true;
+    return [...expansion.direct,...expansion.explicitTitleRoots].some(t=>t!==who && !commonTerms.has(t) && text.includes(t));
+  };
+  let expiredGuards=0;
   const guardFloors = new Map(guardCandidates.map(c=>[c,cardMaxFloor(c)]));
   for (const c of guardCandidates.sort((a,b)=>guardFloors.get(b)-guardFloors.get(a))) {
     const status = String(c.status ?? c.knowledgeStatus ?? '').toLowerCase();
@@ -1316,13 +1431,19 @@ export async function recallMemoryMemo2(cards, query, settings, {
     const whoKey = foldName(who);
     if (!who || !eligible.has(whoKey)) continue;
     const rawFact = narrativeText(c.knowledge ?? c.fact ?? c.content ?? c.description).trim();
-    const fact = (c.derived ? rawFact : guardText(c, c.person || c.subject || who, rawFact)).split('；')
-      .filter(part => isUserConfirmedKnown || !isContradictedLater(whoKey,cardMaxFloor(c),part,c)).join('；');
-    if (!fact || c.resolved) continue;
-    const floor = cardMaxFloor(c);
-    const factFold = foldName(fact);
-
     const event = parentOf(c);
+    const floor = cardMaxFloor(c);
+    const fact = (c.derived ? rawFact : guardText(c, c.person || c.subject || who, rawFact)).split('\uff1b')
+      .map(part => {
+        if (isUserConfirmedKnown) return part;
+        if (isContradictedLater(whoKey,floor,part,c)) return '';
+        if (floor>=warmCutoff || !transientGuard(part,c,event) || retainsGuard(whoKey,part,c,event)) return part;
+        expiredGuards++;
+        const stable=standingGuard(part);
+        return stable && !isContradictedLater(whoKey,floor,stable,c) ? stable : '';
+      }).filter(Boolean).join('\uff1b');
+    if (!fact || c.resolved) continue;
+    const factFold = foldName(fact);
     if (!isUserConfirmedKnown && event && (event.gap?.resolved || !targets.compatible(event,c))) continue;
     const proof = !isUserConfirmedKnown && targets.match(whoKey,fact,event,c);
     const contentHit = expansion.rareQueryTerms.some(t => !activePeople.has(t) && factFold.includes(t)
@@ -1360,21 +1481,32 @@ export async function recallMemoryMemo2(cards, query, settings, {
   };
   const relevant = k => k !== expansion.player && (eligible.has(k) || mentioned(sceneFold,k) || expansion.rareQueryTerms.includes(k));
   const relations = buildRelationshipChains(activeCards, eligible, canonical, roleWeightOf, retainedIds);
-  const allRelChains = relations.filter(r=>!expansion.player || r.pair.some(n=>relevant(foldName(n))) || r.cardIds.some(id=>retainedIds.has(id)));
+  const completePair=relations.some(r=>r.relevance===2);
+  const allRelChains = relations.filter(r=>{
+    if (r.cardIds.some(id=>retainedIds.has(id))) return true;
+    if (completePair && r.relevance<2 && !r.pair.some(n=>remote.has(foldName(n))) && !r.pair.some(n=>!eligible.has(foldName(n)) && (mentioned(foldName(cleanedFocusQuery),foldName(n)) || mentioned(sceneFold,foldName(n))))) return false;
+    return !expansion.player || r.pair.some(n=>relevant(foldName(n)));
+  });
   if (!allRelChains.length && !remote.size && !pendingCast.size) {
     const fallback=relations.find(r=>r.lastFloor>=hotCutoff);
     if (fallback) allRelChains.push(fallback);
   }
-  const allActiveThreads = buildActiveThreads(activeCards, eligible, expansion.rareQueryTerms.filter(t=>t!==expansion.player&&!commonTerms.has(t)), canonical, { warmCutoff, live, playerKey: expansion.player, presentPeople, folded });
+  const threadCast=new Set([...presentPeople,...pendingCast,...remote]);
+  const allActiveThreads = buildActiveThreads(activeCards, eligible, expansion.rareQueryTerms.filter(t=>t!==expansion.player&&!commonTerms.has(t)), canonical, { warmCutoff, live, playerKey: expansion.player, presentPeople, folded, cast:threadCast, lexicon });
   if (remote.size || pendingCast.size) {
-    allRelChains.sort((a,b)=>Number(paired(b.pair))-Number(paired(a.pair)));
+    const activeTier=r=>r.pair.every(n=>presentPeople.has(foldName(n)))?3:paired(r.pair)?2:r.relevance===2?1:0;
+    allRelChains.sort((a,b)=>activeTier(b)-activeTier(a));
     const tier = t => {
       const actors = t.knownBy.map(n=>canonical(n));
       if (paired(actors)) return 2;
       return Number(actors.some(n=>remote.has(foldName(n)) || pendingCast.has(foldName(n))));
     };
-    allActiveThreads.sort((a,b)=>tier(b)-tier(a));
+    allActiveThreads.sort((a,b)=>b.intersection-a.intersection || tier(b)-tier(a));
   }
+  const pairSupport=t=>allRelChains.filter(r=>r.relevance>=2 && r.pair.every(n=>t.strong.includes(foldName(n)) || t.weak.includes(foldName(n))))
+    .reduce((n,r)=>Math.max(n,r.cardIds.length),0);
+  for (const t of allActiveThreads) t.support=pairSupport(t);
+  allActiveThreads.sort((a,b)=>b.intersection-a.intersection || (a.intersection?b.support-a.support || (b.record.salience??0)-(a.record.salience??0):0));
   const loops = [...live.pending.values(), ...allActiveThreads];
   const allDiyItems = buildDiyRecallItems(activeCards, customModules, activePeople, expansion.rareQueryTerms, canonical);
 
@@ -1413,16 +1545,17 @@ export async function recallMemoryMemo2(cards, query, settings, {
   for (const [subject, fCards] of factCardsByPerson.entries()) {
     const key = foldName(subject);
     const rWeight = roleWeightOf(key);
-    const explicitlyQueried = key.length >= 2 && queryFold.includes(key);
+    const explicitlyQueried = mentioned(queryFold,key);
     // Mob (龙套, weight 1) never consumes standing core-fact budget unless explicitly queried
     if (rWeight <= 1 && !remote.has(key) && !pendingCast.has(key) && !presentPeople.has(key) && !explicitlyQueried && !live.facts.some(f=>canonical(f.entity) === subject)) continue;
     const factLimit = Infinity;
     const liveFacts = live.facts.filter(f => foldName(canonical(f.entity)) === key);
-    const cleaned = cleanLegacyCharacterFacts(fCards, { projection: true, query: cleanedFocusQuery, limit: factLimit, asOf: live.asOf, liveFacts, excludeLive: delivered, includeHistorical: explicitlyQueried, retainedIds });
+    const cleaned = cleanLegacyCharacterFacts(fCards, { projection: true, query: cleanedFocusQuery, limit: factLimit, asOf: live.asOf, liveFacts, excludeLive: delivered, includeHistorical: explicitlyQueried && historyIntent, retainedIds });
     if (cleaned.length) {
       allCharFacts.push({
         subject,
         facts: cleaned,
+        retrospective: explicitlyQueried && historyIntent,
         isPresent: presentPeople.has(key),
         triggered: remote.has(key) || pendingCast.has(key),
         focused: explicitlyQueried || key === expansion.player,
@@ -1436,7 +1569,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const activeRejected = [];
   const crowd = Math.max(1, presentPeople.size + remote.size);
   const factor = Math.max(1, allCharFacts.filter(r=>r.isPresent || r.triggered).length);
-  const factRows = [];
+  const factRows = [], pastRows=[];
   for (const row of allCharFacts) {
     const latest = new Map();
     for (const fact of row.facts) {
@@ -1450,7 +1583,13 @@ export async function recallMemoryMemo2(cards, query, settings, {
       return {subject:row.subject, facts:[f], primary, rank, focused:row.focused, triggered:row.triggered};
     });
     ranked.sort((a,b)=>a.rank-b.rank);
-    ranked.forEach((r,index)=>factRows.push({...r,index}));
+    ranked.forEach((r,index)=>{
+      const f=r.facts[0];
+      if (!f.historical) factRows.push({...r,index});
+      else if (row.retrospective || f.evidenceOnly && row.focused || r.rank===1 && row.focused) {
+        pastRows.push({...r,index,priority:row.retrospective && !f.evidenceOnly?(f.queried?4:3):r.rank===1?2:f.evidenceOnly?1:0});
+      }
+    });
   }
   factRows.sort((a,b)=>a.rank-b.rank || a.index-b.index || Number(b.triggered)-Number(a.triggered));
   const guardCountByActor = new Map();
@@ -1471,6 +1610,9 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const passiveGuardCap = Math.max(4, Math.min(6, crowd + 2));
   const passiveOrdered = [...passiveFirst, ...passiveSecond];
   const guardRows = [...prioritizedGuards, ...passiveOrdered.slice(0, Math.max(0, passiveGuardCap - prioritizedGuards.length))];
+  const guardTier=g=>g.target || g.queryHit || g.isUserConfirmed ? 3 :
+    presentPeople.has(g.whoKey) && g.floor>=hotCutoff ? 2 : remote.has(g.whoKey) ? 1 : 0;
+  if (remote.size) guardRows.sort((a,b)=>guardTier(b)-guardTier(a));
   pairGuardClues(guardRows,allActiveThreads,settings.personaEnabled===false?[]:allCharFacts,deltas,activeCards,canonical,lexicon,view,r=>renderThreadParts(r,260));
   const pairedFacts = new Set(guardRows.filter(g=>g.clue?.kind==='fact').map(g=>g.clue.id));
   if (pairedFacts.size) factRows.sort((a,b)=>Number(pairedFacts.has(b.facts[0].source_ref))-Number(pairedFacts.has(a.facts[0].source_ref)));
@@ -1490,6 +1632,10 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const pending = lanes.map(([kind,rows,picked,weight,format])=>{
     const overhead = kind==='guards'?2:kind==='facts'?7:16;
     const queue = rows.map(item=>{
+      if (kind==='relationships') {
+        const versions=relationshipVersions(item).map(v=>({item:v,cost:estimateUnits(format(v))+overhead}));
+        return {item,cost:Math.min(...versions.map(v=>v.cost)),versions};
+      }
       const fullCost = estimateUnits(format(item))+overhead;
       if (kind!=='diy' || item.latestValue===item.value) return {item,cost:fullCost};
       const latest = {...item,value:item.latestValue};
@@ -1529,17 +1675,18 @@ export async function recallMemoryMemo2(cards, query, settings, {
       g.clue.kind==='fact' && item.facts?.some(f=>f.source_ref===g.clue.id)));
   const accept = (lane,available) => {
     if (available<lane.minimum) return false;
+    if (lane.kind==='relationships' && lane.queue[0]?.cost>available) return false;
     const i = lane.queue.findIndex(e=>{
       if (e.cost>available) return false;
       if (lane.kind==='guards' && e.cost+(buddy(e.item.clue)?.cost??0)>available) return false;
       if (lane.kind==='guards' && passive(e.item)) {
-        return lane.accepted.length===0 || passiveGuardUsed + e.cost <= guardPassiveBudget;
+        return lane.accepted.length===0 || remote.size && guardTier(e.item)===2 || passiveGuardUsed + e.cost <= guardPassiveBudget;
       }
       return true;
     });
     if (i<0) return false;
     const [next] = lane.queue.splice(i,1);
-    const entry = next.fullCost<=available ? {item:next.full,cost:next.fullCost} : next;
+    const entry = next.versions ? {...next.versions.find(v=>v.cost<=available),original:next} : next.fullCost<=available ? {item:next.full,cost:next.fullCost} : next;
     const companion=lane.kind==='guards' && buddy(entry.item.clue);
     if (companion) {
       const {lane:other,index}=companion;
@@ -1579,10 +1726,12 @@ export async function recallMemoryMemo2(cards, query, settings, {
     const lane = candidates.sort((a,b)=>Number(b.accepted.length>1)-Number(a.accepted.length>1) ||
       b.accepted.length/b.weight-a.accepted.length/a.weight)[0];
     if (!lane) break;
-    lane.queue.unshift(lane.accepted.pop());
+    const removed=lane.accepted.pop();
+    lane.queue.unshift(removed.original??removed);
     if (lane.kind!=='facts') lane.picked.pop();
     activeUsed = activeCost();
   }
+  chosenThreads.sort((a,b)=>allActiveThreads.indexOf(a)-allActiveThreads.indexOf(b));
   const guardEvents = new Set(chosenGuards.filter(g=>g.target&&g.event).map(g=>g.event.id));
   const protect = c => c.salience >= 4 || c.provenance?.linked || guardEvents.has(c.id);
   const protectedFirst = (a,b) => Number(!!protect(b))-Number(!!protect(a)) || newest(a,b);
@@ -1591,8 +1740,9 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const gapCache = new Map();
   const visibleGap = c => {
     if (!gapCache.has(c)) gapCache.set(c,eventGap({card:c,infoGap:extractInfoGap(c),participants:c.participants,
-      knownBy:extractKnownBy(c)},eligible,canonical,warmCutoff,cardMaxFloor,isContradictedLater));
-    return gapCache.get(c);
+      knownBy:extractKnownBy(c)},eligible,canonical,warmCutoff,cardMaxFloor,isContradictedLater,retainsGuard));
+    return gapCache.get(c).split('\uff1b').filter(part=>part &&
+      !chosenGuards.some(g=>g.text.includes(part) && (!g.event || g.event.id===c.id || g.floor===cardMaxFloor(c)))).join('\uff1b');
   };
   const eventItem = (c, cap, keep=protect(c)) => ({
     id:c.id, card:c, title:recordTitle(c),
@@ -1602,7 +1752,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     ...eventExcerpt(c, cap, expansion.rareQueryTerms, Math.floor(cap/2), keep ? Infinity : 3),
     knownBy:extractKnownBy(c), infoGap:visibleGap(c),
   });
-  const chosenHot = [];
+  const chosenHot = [],hotQuotes=new Set();
   const hotIds = new Set();
   const hotCap = Math.floor(recentBudget * 0.62);
   const recentCost = (hotMicros, warmMacros) => sectionUnits({hotMicros,warmMacros});
@@ -1610,6 +1760,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   for (const c of hotCandidates) {
     if (hotCap-hotUsed<4) break;
     const item = eventItem(c,650);
+    item.keyDialogues=distinctDialogues(item.keyDialogues,new Set(hotQuotes));
     if (!item.body && !item.title) continue;
     const cost = recentCost([item],[]);
     if (hotUsed + cost > hotCap) {
@@ -1626,6 +1777,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       if (amount>hotCap) continue;
       hotUsed=amount;
     } else hotUsed+=cost;
+    for (const q of item.keyDialogues) hotQuotes.add(dialogueKey(q));
     chosenHot.push(item);
     hotIds.add(c.id);
   }
@@ -1659,13 +1811,14 @@ export async function recallMemoryMemo2(cards, query, settings, {
         const excerpt = clipNarrative(rawDesc,cap,{provenance:c.provenance,beats:c.beats});
         if (excerpt) line = excerpt;
       }
+      if (!line) line=cleanClauseLine(title,cap) || cleanClauseLine(rawDesc,cap) || title;
       const prefix = actor && line && !line.includes(actor) ? `${actor}：` : '';
       cueCache.set(key, line ? `${prefix}${line}` : '');
     }
     return cueCache.get(key);
   };
   const upgraded = new Set(), warmExtra = new Map();
-  const dialoguesOf = c => sanitizeKeyDialogues([...(c.keyDialogues??[]),...(c.focusDialogues??[])]);
+  const dialoguesOf = c => distinctDialogues(sanitizeKeyDialogues([...(c.keyDialogues??[]),...(c.focusDialogues??[])]));
   const renderWarm = members => {
     const groups = [];
     for (const c of [...members].sort((a, b) => a.first - b.first || a.last - b.last)) {
@@ -1677,6 +1830,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       g.end = Math.max(g.end, c.last);
       g.beats.push(c);
     }
+    const seen=new Set();
     return groups.map(({ batchId, beats }) => {
       const last = [...beats].sort(newest)[0];
       const time = extractLatestPointTime(cardTimeText(last));
@@ -1685,7 +1839,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       const cardIds = beats.map(c => c.id);
       const card = { id, category: 'summaryView', summaryTier: 'macro', eventRefs: cardIds, text: summary,
         floorSpans: beats.flatMap(c => c.localSpans), temporal: { occurredAt: time } };
-      const keyDialogues = beats.flatMap(c=>warmExtra.get(c.id)?.quotes??[]);
+      const keyDialogues = distinctDialogues(beats.flatMap(c=>warmExtra.get(c.id)?.quotes??[]),seen);
       return { id, card, cardIds, time, summary, keyDialogues };
     });
   };
@@ -1887,8 +2041,8 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const ceiling=activeStateBudget+Math.min(freeFocus,activeStateBudget);
   if (factLane && freeFocus && activeStateBudget) {
     const before = factLane.accepted.length;
-    const candidates = factLane.queue.filter(e=>e.item.primary)
-      .sort((a,b)=>Number(b.item.focused)-Number(a.item.focused));
+    const candidates = factLane.queue.slice()
+      .sort((a,b)=>Number(b.item.primary)-Number(a.item.primary)||Number(b.item.focused)-Number(a.item.focused));
     for (const entry of candidates) {
       if (activeUsed + entry.cost > ceiling) continue;
       activeUsed += entry.cost;
@@ -1908,24 +2062,55 @@ export async function recallMemoryMemo2(cards, query, settings, {
   if (relLane && freeFocus && activeStateBudget) {
     for (const entry of relLane.queue.slice()) {
       const pair=entry.item.pair;
-      if (!paired(pair) && !pair.every(n=>presentPeople.has(foldName(n)) || pendingCast.has(foldName(n)))) continue;
-      if (activeUsed+entry.cost>ceiling) continue;
-      chosenRels.push(entry.item);
-      const used=activeCost();
-      if (used>ceiling) { chosenRels.pop(); continue; }
-      activeUsed=used;
+      if (!paired(pair) && !pair.every(n=>presentPeople.has(foldName(n)) || pendingCast.has(foldName(n)))) break;
+      let packed=false;
+      for (const version of entry.versions) {
+        if (activeUsed+version.cost>ceiling) continue;
+        chosenRels.push(version.item);
+        const used=activeCost();
+        if (used<=ceiling) { activeUsed=used; packed=true; break; }
+        chosenRels.pop();
+      }
+      if (!packed) break;
       relLane.queue.splice(relLane.queue.indexOf(entry),1);
     }
   }
+  const historyBudget=Math.floor(activeStateBudget/10);
+  const currentCost=activeUsed;
+  let historyCount=0;
+  if (historyBudget && settings.personaEnabled!==false) {
+    const ceilingPast=Math.min(ceiling,currentCost+historyBudget);
+    for (const item of pastRows.sort((a,b)=>b.priority-a.priority||a.index-b.index)) {
+      if (historyCount>=4) break;
+      const prior=chosenFacts.find(p=>p.subject===item.subject);
+      if (!prior && !item.focused) continue;
+      const row=prior??{subject:item.subject,facts:[]};
+      if (!prior) chosenFacts.push(row);
+      row.facts.push(item.facts[0]);
+      const used=sectionUnits({relationships:chosenRels,diyItems:chosenDiy,characterFacts:chosenFacts,
+        epistemicGuards:chosenGuards,activeThreads:chosenThreads});
+      if (used>ceilingPast) {
+        row.facts.pop();
+        if (!prior) chosenFacts.pop();
+      } else {
+        activeUsed=used;
+        historyCount++;
+      }
+    }
+  }
+  const historyUsed=activeUsed-currentCost;
   const focusLoan = Math.max(0,activeUsed-activeStateBudget);
   for (const lane of pending) {
     if (lane.queue.length) activeRejected.push({lane:lane.kind,count:lane.queue.length,reason:'budget'});
   }
 
-  const chosenCold = [];
+  const chosenCold = [],coldQuotes=new Set();
   let coldUsed = 0;
   let coldAllowance=coldBudget;
   const tryCold = item => {
+    if (item.keyDialogues?.length) item={...item,keyDialogues:distinctDialogues(item.keyDialogues,new Set(coldQuotes))};
+    if (item.card?.category==='events' && cardMaxFloor(item.card)<warmCutoff &&
+        /(?:\u8fdb\u884c\u4e2d|ongoing|in[_ -]?progress)/iu.test(item.status??'')) item={...item,status:''};
     const amount = sectionUnits({coldItems:[item]});
     if (coldUsed+amount>coldAllowance) {
       if (coldUsed+amount>coldAllowance+chosenCold.length*10) return false;
@@ -1933,6 +2118,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       if (full>coldAllowance) return false;
       coldUsed=full-amount;
     }
+    for (const q of item.keyDialogues??[]) coldQuotes.add(dialogueKey(q));
     chosenCold.push(item);
     covered.add(item.id);
     coldUsed+=amount;
@@ -1940,14 +2126,18 @@ export async function recallMemoryMemo2(cards, query, settings, {
   };
   const important = hit => !!protect(hit.card) || hit.facets.includes('epistemic_target') || hit.facets.includes('cast_link');
   const hits=coldHits.filter(hit=>hit.card.category!=='summaryView');
-  const priorityCold=hit=>hit.queryHit || hit.facets.includes('epistemic_target') || hit.facets.includes('cast_link');
+  const priorityCold=hit=>hit.queryHit && !commonTerms.size || hit.facets.includes('epistemic_target') || hit.facets.includes('cast_link');
   const anchors=[...expansion.reunion.values()].map(reunion=>({
     card:reunion.card,reunion,score:0,reasons:['reunion_anchor'],facets:['reunion_anchor'],
   }));
-  const planned=anchors.length?[...hits.filter(priorityCold),...anchors,...hits.filter(h=>!priorityCold(h))]:hits;
+  const origins=threadOrigins(chosenThreads,coldEvents,expansion,canonical,targets.compatible);
+  const originBudget=Math.floor(coldBudget*0.35);
+  let originUsed=0;
+  const firstClaim=[...anchors,...origins.filter(h=>!expansion.reunion.has(h.card.id))];
+  const planned=firstClaim.length?[...hits.filter(priorityCold),...firstClaim,...hits.filter(h=>!priorityCold(h))]:hits;
   const multiTopic = expansion.words.size>0 && hits.length>=4;
   const overflow = toCold.map(card=>({card,score:0,reasons:['RECENT_OVERFLOW'],facets:[],overflow:true}));
-  const queue = anchors.length ? [...planned,...overflow] :
+  const queue = firstClaim.length ? [...planned,...overflow] :
     [...planned.filter(important),...overflow.filter(important),...overflow.filter(h=>!important(h)),...planned.filter(h=>!important(h))];
   const slotBudget=Math.floor(coldBudget/Math.max(1,budgets.coldRecallLimit));
   const covered=new Set();
@@ -1971,13 +2161,25 @@ export async function recallMemoryMemo2(cards, query, settings, {
     if (covered.has(c.id)) continue;
     if (chosenCold.length>=budgets.coldRecallLimit) break;
     const castOnly=hit.facets.includes('cast_link') && !hit.queryHit && !hit.facets.includes('epistemic_target');
-    const missing=castOnly ? anchors.filter(a=>a.card.id!==c.id&&!covered.has(a.card.id)).length : 0;
+    const missing=castOnly ? firstClaim.filter(a=>a.card.id!==c.id&&!covered.has(a.card.id)).length : 0;
     const reserve=Math.min(missing,Math.max(0,budgets.coldRecallLimit-chosenCold.length-1));
-    coldAllowance=coldBudget-slotBudget*reserve;
+    coldAllowance=coldBudget-Math.min(slotBudget*reserve,originBudget);
+    if (hit.origin) coldAllowance=Math.min(coldAllowance,coldUsed+originBudget-originUsed);
     const remaining = coldAllowance-coldUsed;
     if (remaining<8) continue;
     const share = Math.floor(remaining/Math.max(1,planned.length-index));
     const base = {score:hit.score,reasons:hit.reasons,facets:hit.facets};
+    if (hit.origin) {
+      const before=coldUsed,beat=hit.origin.beat;
+      const slot=Math.min(remaining,slotBudget);
+      const item={...eventItem(beat,slot,true),...base,id:c.id,card:c,evolutionSteps:[],originBeat:beat.id,thread:hit.origin.thread};
+      const quote=item.keyDialogues.slice(0,1);
+      if (!tryCold(item) && !tryCold({...item,body:cue(beat,48),keyDialogues:quote})) {
+        tryCold({...item,body:cue(beat,32),keyDialogues:[]});
+      }
+      originUsed+=coldUsed-before;
+      continue;
+    }
     if (hit.facets.includes('reunion_anchor')) {
       const {beat,quotes}=hit.reunion;
       const proof=quotes.find(q=>hit.reunion.actors.includes(foldName(canonical(q.speaker))))??quotes[0];
@@ -2016,7 +2218,9 @@ export async function recallMemoryMemo2(cards, query, settings, {
     }
     if (item.evolutionSteps.length) tryCold({...item,evolutionSteps:[]});
   }
-  chosenCold.sort((a,b)=>b.score-a.score);
+  const rankCold=item=>item.facets?.some(f=>f==='thread_origin'||f==='reunion_anchor')?1:
+    item.facets?.some(f=>f==='cast_link'||f==='epistemic_target')||item.score>0&&!commonTerms.size?2:0;
+  chosenCold.sort((a,b)=>rankCold(b)-rankCold(a)||b.score-a.score);
   if (chosenCold.length) coldUsed=sectionUnits({coldItems:chosenCold});
   const coldIds = new Set(chosenCold.flatMap(x => x.card.memberIds ?? [x.id]));
   const alreadyExpandedIds = new Set([
@@ -2169,10 +2373,12 @@ export async function recallMemoryMemo2(cards, query, settings, {
       overflowRefs: [...chosenHot,...chosenCold].flatMap(i=>i.overflowRefs ?? []),
       retainedIds:[...retainedIds],
       partialClues: chosenGuards.filter(g=>g.clue).map(g=>({guard:g.id,who:g.whoKey,kind:g.clue.kind,id:g.clue.id})),
+      expiredGuards,
       guardFloors: chosenGuards.map(g => g.floor),
       guardSources: chosenGuards.map(g => ({id:g.id, status:g.card.status, floor:g.floor, length:g.text.length, queryHit:g.queryHit, target:g.target})),
       cast: context.cast,
       bridges: [...context.bridges.keys()],
+      threadSources: chosenCold.filter(c=>c.originBeat).map(c=>({id:c.id,beat:c.originBeat,thread:c.thread})),
       reunionEligible: [...expansion.reunion.keys()],
       reunionAnchors: chosenCold.filter(x=>expansion.reunion.has(x.id)).map(x=>{
         const r=expansion.reunion.get(x.id);
@@ -2202,7 +2408,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
         ownerConceptPairs: expansion.ownerConceptPairs.map(p => `${p.rawOwner}+${p.rawConcept}`),
       },
       budget: {
-        focusLoan,
+        focusLoan,originBudget,originUsed,historyBudget,historyUsed,historyCount,
         ...budgets,
         usedUnits,
         focusUsed,

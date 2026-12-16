@@ -1,9 +1,10 @@
+import { rewriteContext } from '../product-rewrite-context.js';
 import { readLiveState } from '../memo2-context.js';
 import { clone, sha256, estimateUnits, stableStringify, withTimeout } from '../utils.js';
 import { recallMemory, recordDescription, selectRecallCardsAsync, prepareRecallIndex } from '../product-memory.js';
 import { sceneClockFromMessages } from '../temporal.js';
 import { mvuContext } from '../product-custom-modules.js';
-import { sceneRecallQuery, sceneClockForRequest, injectionTiming, resolveInjectionIndex, externalPromptBlocks, turnPromptDelta, extractSceneSignals } from '../product-recall-packing.js';
+import { awaitRecallReady, sceneRecallQuery, sceneClockForRequest, injectionTiming, resolveInjectionIndex, externalPromptBlocks, turnPromptDelta, extractSceneSignals } from '../product-recall-packing.js';
 import { injectionRequestMetadata } from '../product-injection-log.js';
 import { embeddingVectors } from '../product-vector-indexer.js';
 import { rerankDocument } from '../product-recall-policy.js';
@@ -134,11 +135,14 @@ async function preview(query, { online = false, context='',characterContext=cont
 
 async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInjection,preparation=injectionTiming(appScope.host.document),recallQuery:sourceQuery,sceneMessages:sourceSceneMessages,rewriting=false}={}) {
     if (!payload || !Array.isArray(payload.messages) || appScope.injectedPayloads.has(payload)) return;
-    const log=appScope.injectionLog,started=Date.now(),initialToken=appScope.epoch;
+    const started=Date.now();
+    const ready=await awaitRecallReady(appScope,()=>appScope.recallBusy&&!appScope.committedRecall);
+    if(appScope.injectedPayloads.has(payload))return;
+    const log=appScope.injectionLog,initialToken=appScope.epoch;
     let querySource='unknown',request=injectionRequestMetadata(payload,sourceSceneMessages,sourceQuery);
     const audit=(status,options={})=>{const stages=preparation.finish();if(log&&appScope.core.settings.injectionLogEnabled)log.append({status,request,persona:personaInjection,preparation:stages,querySource,budgetUnits:appScope.core.settings.retrievalBudgetUnits,elapsedMs:Date.now()-started,...options});};
     if(!appScope.enabled||!appScope.core.settings.injectionEnabled){appScope.injectedPayloads.add(payload);audit('disabled');return;}
-    if(appScope.state.stale||!appScope.workspace?.isCurrent()){appScope.injectedPayloads.add(payload);audit(appScope.state.stale?'stale':'unavailable');return;}
+    if(!ready||appScope.state.stale||!appScope.workspace?.isCurrent()){appScope.injectedPayloads.add(payload);audit(appScope.state.stale?'stale':'unavailable');return;}
     if(appScope.currentMemoryMutation()){appScope.injectedPayloads.add(payload);audit('changed');return;}
     if(appScope.state.sourceStatus?.pending)await appScope.refresh({boundOnly:true});
     appScope.injectedPayloads.add(payload);
@@ -150,9 +154,17 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
     if(!appScope.committedRecall&&!appScope.recallBusy)appScope.committedRecall=captureRecallSnapshot();
     const snapshot=appScope.committedRecall?{...appScope.committedRecall,dictionary:appScope.activeDictionary()}:null;
     const messages = payload.messages;
+    const staged=!sourceQuery && rewriteContext(mvuContext(appScope.host),payload);
+    rewriting=rewriting || Boolean(staged);
     let sceneMessages=sourceSceneMessages??[];
-    if(!sourceQuery&&!sourceSceneMessages)try{sceneMessages=await appScope.core.sceneMessages?.()??[];}catch{/* Only the current user turn and manual fallback remain safe. */}
-    const recallQuery=sourceQuery??sceneRecallQuery(messages,sceneMessages,{narrativeExtraction:(snapshot?.settings??appScope.core.settings).narrativeExtraction});
+    if(!sourceQuery&&!sourceSceneMessages)try{sceneMessages=await appScope.core.sceneMessages?.(staged||undefined)??[];}catch{/* Only the current user turn and manual fallback remain safe. */}
+    if(staged){
+      sceneMessages=sceneMessages.filter(m=>m.index<staged.endExclusive);
+      if(!sceneMessages.some(m=>m.role==='user'&&m.text?.trim())){
+        sceneMessages=staged.chat.slice(0,staged.endExclusive).map((m,index)=>({index,role:m.is_system?'system':m.is_user?'user':'assistant',speaker:m.name,text:m.mes}));
+      }
+    }
+    const recallQuery=sourceQuery??sceneRecallQuery(messages,sceneMessages,{rewriting,narrativeExtraction:(snapshot?.settings??appScope.core.settings).narrativeExtraction});
     const {intent:query,context,characterContext,sceneContext='',playerSpeaker=''}=recallQuery;querySource=recallQuery.source;
     request=injectionRequestMetadata(payload,sceneMessages,recallQuery);
     const source=sceneMessages.find(message=>message.index===request.triggerFloor);
@@ -203,7 +215,20 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
       if (!alreadyInjected) {
         // The host awaits this event before serializing this same messages array.
         const insertAt = resolveInjectionIndex(messages, appScope.core.settings.injectionPosition, { anchorIndex: recallQuery.realUserIndex });
-        messages.splice(insertAt, 0, item);
+        let prior=-1;
+        if (role==='system' && (rewriting || ['regenerate','swipe'].includes(request.type))) {
+          const [header,...lines]=content.split(/\r?\n/u);
+          const sections=new Set(lines.filter(line=>/^\S[^:]*:\s*$/u.test(line)));
+          if (header?.trim() && sections.size && !externalPromptBlocks([{role,content:header}]).length) {
+            prior=messages.findIndex(m=>{
+              if (m?.role!==role || typeof m.content!=='string' || !m.content.startsWith(header+'\n') && !m.content.startsWith(header+'\r\n')) return false;
+              const roots=m.content.split(/\r?\n/u).slice(1).filter(line=>/^\S/u.test(line));
+              return roots.length>0 && roots.every(line=>sections.has(line));
+            });
+          }
+        }
+        if (prior>=0) messages.splice(prior,1);
+        messages.splice(insertAt-Number(prior>=0 && prior<insertAt),0,item);
       }
       appScope.injectedPayloads.add(payload);
       appScope.state.actual = { ...result, text:content, usedUnits:estimateUnits(content), previewOnly:false, sent:false, stage:'request_prepared', preparedAt:Date.now() };

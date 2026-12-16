@@ -62,7 +62,11 @@ function cardTime(card) {
   const t = card?.temporal ?? card?.time;
   if (!t) return '';
   const raw = typeof t === 'string' ? t : narrativeText(t.occurredAt ?? t.actualAt ?? t.plannedFor ?? t);
-  return cleanClauseLine(card.deltaId ? extractLatestPointTime(raw) : raw,48);
+  const value=String(card.deltaId ? extractLatestPointTime(raw) : raw).replace(/\s+/gu,' ').trim();
+  if (/^\u2026/u.test(value)) return '';
+  if (value.length<=48) return value;
+  const first=value.split(/[,;\u3002\uff0c\uff1b]|\s+(?:--|\u2014|\u81f3|\u5230|~)\s+/u)[0].trim();
+  return first.length<=48 ? first : extractLatestPointTime(value);
 }
 
 function firstCleanSentence(text, maxLen = 72) {
@@ -75,7 +79,7 @@ function eventOneLiner(card, overrideSummary = '') {
   const last = Array.isArray(card.evolutionSteps) ? String(card.evolutionSteps.at(-1) ?? '').trim() : '';
   const body = String(card.description || card.recallSummary || '');
   const supported = card.provenance?.linked || card.pivot != null || card.salience >= 4;
-  if (body && supported) return cleanClauseLine(body,76,card);
+  if (body && supported) return cleanClauseLine(body,76,card) || cleanClauseLine(title,76);
   if (card.updatesEventId && last) return cleanClauseLine(last,76);
   if (title && title.length >= 10 && title.length <= 72) return title;
   if (!title || body.startsWith(title)) return cleanClauseLine(body || last,76);

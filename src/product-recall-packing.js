@@ -55,7 +55,38 @@ export function stripSceneHud(source) {
 
 export const SCENE_BRANCH = '\n\u2029\n';
 
-export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtraction=''}={}) {
+const recallOpenings=new WeakMap();
+
+export function beginRecallOpen(state) {
+  const finish=()=>{
+    if (recallOpenings.get(state)===finish) recallOpenings.delete(state);
+  };
+  recallOpenings.set(state,finish);
+  return finish;
+}
+
+export async function awaitRecallReady(app,pending=()=>false,limit=1500) {
+  const busy=()=>recallOpenings.has(app.state) || app.state.stale || pending() || app.state.status==='loading' || !app.workspace?.isCurrent();
+  if (app.disposed || !busy()) return !app.disposed;
+  const current=()=>{
+    const ctx=app.host?.SillyTavern?.getContext?.()??app.host?.getContext?.();
+    return ctx?.getCurrentChatId?.()??ctx?.chatId;
+  };
+  const id=current(),scope=app.boundScope,epoch=app.epoch,until=Date.now()+limit;
+  while (busy()) {
+    const ms=until-Date.now();
+    if (app.disposed || ms<=0 || app.state.status==='unavailable' && !recallOpenings.has(app.state)) return false;
+    await new Promise(resolve=>setTimeout(resolve,Math.min(20,ms)));
+  }
+  return !app.disposed && (id ? current()===id : app.epoch===epoch) && (!scope || stableStringify(scope)===stableStringify(app.boundScope??null));
+}
+
+export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtraction='',rewriting=false}={}) {
+  if (rewriting) {
+    const feedback=messages.findLastIndex(m=>m?.role==='user');
+    const draft=messages.slice(0,feedback).findLastIndex(m=>m?.role==='assistant');
+    if (draft>=0 && feedback>draft) messages=messages.slice(0,draft);
+  }
   const text=m=>typeof m?.content==='string'?m.content:Array.isArray(m?.content)?m.content.filter(p=>p?.type==='text').map(p=>p.text??'').join('\n'):'';
   // The host already sends previous assistant turns to the model. Reusing that
   // prose as a retrieval query expands old scene terms and every named person's
@@ -81,10 +112,10 @@ export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtracti
   // request, and reject an old anchor if its following real reply is included.
   const rawAt=raw?messages.findLastIndex(m=>m?.role==='user'&&text(m).includes(raw)):-1;
   const followingReply=latest?.role==='assistant'&&typeof latest.text==='string'?latest.text.trim():'';
-  const staleAnchor=rawAt>=0&&followingReply&&messages.slice(rawAt+1).some((m,i,tail)=>m?.role==='assistant'&&
+  const staleAnchor=!rewriting&&rawAt>=0&&followingReply&&messages.slice(rawAt+1).some((m,i,tail)=>m?.role==='assistant'&&
     (text(m).includes(followingReply)||tail.slice(i+1).some(next=>next?.role==='user')));
-  const trusted=rawAt>=0&&!staleAnchor&&!(followingReply&&requestTurn&&!requestTurn.includes(raw));
-  const intent=trusted?raw:requestTurn||fallback;
+  const trusted=rewriting&&!!raw||rawAt>=0&&!staleAnchor&&!(followingReply&&requestTurn&&!requestTurn.includes(raw));
+  const intent=trusted?raw:rewriting?'':requestTurn||fallback;
   const source=trusted?'chat_source':requestTurn?'request_before_rules':'request_user';
   const rawSpeaker=String(sourceUser?.speaker??sourceUser?.name??'').trim();
   const playerSpeaker=rawSpeaker&&rawSpeaker.length<=48&&!/^(?:user|assistant|system|玩家|用户|我|主角|narrator|旁白)$/iu.test(rawSpeaker)?rawSpeaker:'';
@@ -196,7 +227,10 @@ function narrativeChunks(blocks) {
   for(const raw of blocks){
     let fence='';
     const sections=[[]];
-    for(const line of raw.normalize('NFKC').replace(/\r\n?/g,'\n').split('\n')){
+    const normalized=raw.normalize('NFKC').replace(/\r\n?/g,'\n');
+    const split=CONTRACT_RULE_RE.test(normalized) ? normalized :
+      normalized.replace(/(<\/[a-z][\w.:-]*\s*>)[ \t]*(?=\n+\s*<[a-z][\w.:-]*(?:\s|>))/giu,'$1\n---');
+    for(const line of split.split('\n')){
       if(fence){
         if(line.trim().startsWith(fence))fence='';
         continue;
@@ -211,20 +245,39 @@ function narrativeChunks(blocks) {
       if(CONTRACT_RULE_RE.test(content)||/(?:^|\n)\s*(?:<|["']?)deliveredState(?:["']?\s*[:=]|[\s>])/iu.test(content))continue;
       const body=content.replace(/<[^<>\n]+>/gu,' ').replace(/[\u200b-\u200d\ufeff]/gu,'');
       const lines=body.split('\n');
-      const instructions=lines.some(l=>{
+      const titleLine=l=>/^[^:=\n{}[\]|]+:\s*$/u.test(l.trim());
+      const proseLines=[];
+      let rules=0,proseCount=0,structured=false;
+      for (const [index,l] of lines.entries()) {
         const line=l.replace(bullet,'').replace(heading,'').replace(/[*_]/gu,'').trim();
-        return directive.test(line)||directive.test(line.replace(label,''));
-      });
-      if(instructions || lines.some(l=>fieldLine.test(l)&&/:\s*(?:[>|][-+]?)?\s*$/u.test(l)))continue;
-      for(const para of body.split(/\n\s*\n/u)){
+        if (directive.test(line)||directive.test(line.replace(label,''))) { rules++; continue; }
+        if (fieldLine.test(l)) {
+          if (/:\s*[>|][-+0-9]*\s*$/u.test(l)) structured=true;
+          if (titleLine(l)) {
+            const next=lines.slice(index+1).find(v=>v.trim());
+            if (next && (/^\s/u.test(next) && (fieldLine.test(next)||bullet.test(next)) ||
+                fieldLine.test(next) && !titleLine(next) && !/[.!?\u3002]/u.test(next))) structured=true;
+          }
+        }
+        if (line && !heading.test(l) && !titleLine(l)) proseCount++;
+        proseLines.push(l);
+      }
+      if (structured || rules>proseCount) continue;
+      for(const para of proseLines.join('\n').split(/\n\s*\n/u)){
         const rows=para.split('\n').filter(l=>l.trim());
         if(/[{}]|\[[\s\n]*["{]|&(?:quot|#34);|["']\s*:/iu.test(para))continue;
-        const fields=rows.filter(l=>fieldLine.test(l)&&!bullet.test(l));
-        if(fields.some(l=>/:\s*$|=/.test(l)||/^\s+/u.test(l)))continue;
+        const fields=rows.filter(l=>fieldLine.test(l)&&!titleLine(l)&&!bullet.test(l));
+        if(fields.some(l=>/=/.test(l)||/^\s+/u.test(l)))continue;
         if(fields.length>1 && !(rows.some(l=>heading.test(l)) && fields.every(l=>/[.!?\u3002]/u.test(l))))continue;
+        const hasProse=rows.some(l=>!titleLine(l)&&!heading.test(l)&&!fieldLine.test(l)&&/\p{L}/u.test(l));
         for(const rawLine of rows){
           const line=rawLine.trim();
           if(/^[|>]/u.test(line)||/(?:\||\t|[:=].*[:=])/u.test(line))continue;
+          if (titleLine(line)) {
+            const title=line.slice(0,-1).replace(heading,'').replace(/[*_]/gu,'').trim().toLowerCase();
+            if (hasProse && title) chunks.set(promptHash(title),{chunk:title,marked:true});
+            continue;
+          }
           const bare=line.replace(bullet,'').replace(/[*_]/gu,'');
           const marked=heading.test(line)||!fieldLine.test(bare)&&(bullet.test(line)||/^\*{1,2}/u.test(line));
           let prose=line.replace(bullet,'').replace(heading,'').replace(/^\[[^\]]*\]\s*/u,'').replace(/\s+/gu,' ').trim();

@@ -272,7 +272,21 @@ export function guardText(card, who, raw) {
   return raw.length <= 160 ? raw : '';
 }
 
-export function eventGap(item, active, canonical, warmCutoff, maxFloor, known) {
+const MOMENT = /(?:\u6b63[\u5728\u4e8e\u7ad9\u8eb2]|\u6b64[\u523b\u65f6]|\u5f53\u65f6\u5c31|\u540c\u4e00\u5929\u52a8\u8eab)|\b(?:right now|at (?:this|that) moment|currently|(?:is|are|am|was|were)\s+\w+ing\b)/iu;
+
+export function transientGuard(clause,card,event) {
+  return MOMENT.test(clause) && ![card,event].some(r=>
+    r?.durable || r?.permanent || ['stable','durable','stationary'].includes(r?.kind));
+}
+
+export function standingGuard(clause) {
+  const cut=clause.search(/(?:\u5e76\u4e14|\u800c\u4e14|\u4e14|\u540c\u65f6|\s+(?:and|but)\s+)(?=(?:\u6b63[\u5728\u4e8e\u7ad9\u8eb2]|\u6b64[\u523b\u65f6]|(?:is|are|was|were)\s+(?:currently\s+)?\w+ing\b))/iu);
+  if (cut<=0) return '';
+  const part=clause.slice(0,cut).trim();
+  return MOMENT.test(part) || !UNKNOWN.test(part) ? '' : part;
+}
+
+export function eventGap(item, active, canonical, warmCutoff, maxFloor, known, retain) {
   const gap = text(item.infoGap);
   if (!gap || !visible(item.card) || item.card.gap?.resolved) return '';
   const floor = maxFloor(item.card);
@@ -283,8 +297,11 @@ export function eventGap(item, active, canonical, warmCutoff, maxFloor, known) {
     if (!k || (!active.has(k) && floor < warmCutoff)) continue;
     for (const clause of scopedGap(gap, who).split('；')) {
       if (!clause || known(k, floor, foldName(clause), item.card)) continue;
+      const value=floor < warmCutoff && transientGuard(clause,item.card) && !retain?.(k,clause,item.card)
+        ? standingGuard(clause) : clause;
+      if (!value || value!==clause && known(k,floor,foldName(value),item.card)) continue;
       const bucket = active.has(k) ? prioritized : secondary;
-      bucket.push(clause);
+      bucket.push(value);
     }
   }
   const picked = [];
@@ -442,7 +459,9 @@ export function pairGuardClues(guards,threads,people,events,cards,canonical,lexi
   }
   if (priority.size) {
     const rank=id=>priority.get(id)??Infinity;
-    threads.sort((a,b)=>rank(a.id)-rank(b.id));
+    threads.sort((a,b)=>b.intersection-a.intersection ||
+      (a.intersection ? b.support-a.support || (b.record.salience??0)-(a.record.salience??0) : 0) ||
+      rank(a.id)-rank(b.id));
   }
 }
 

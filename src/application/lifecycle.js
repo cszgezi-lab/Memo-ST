@@ -5,12 +5,34 @@ import { failureText } from '../product-feedback.js';
 import { HostAdapter } from '../host-adapter.js';
 import { createWorkspace } from '../product-workspace.js';
 import { createInjectionLog } from '../product-injection-log.js';
-import { sceneRecallQuery, auxiliaryInjectionReason, injectionTiming } from '../product-recall-packing.js';
+import { beginRecallOpen, awaitRecallReady, sceneRecallQuery, auxiliaryInjectionReason, injectionTiming } from '../product-recall-packing.js';
 import { rewriteContext } from '../product-rewrite-context.js';
 import { PROMPT_KEY } from './shared.js';
 
 /** lifecycle orchestration. Dependencies are limited by service-contracts.js. */
 const sourceEvents = ['CHAT_CHANGED','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_SWIPED','MESSAGE_DELETED','MESSAGE_SWIPE_DELETED'];
+
+function protectedSourceEnd(app) {
+  const dp=app.state.dynamicPersona??{};
+  let end=Math.max(app.core.sourceEndIndex??-1,app.state.savedThrough??-1);
+  for (const group of [app.state.batches,dp.batches,dp.manualPlan?.items,dp.profiles]) {
+    for (const r of group??[]) end=Math.max(end,r.endIndex??r.through??-1);
+  }
+  return end;
+}
+
+export function sourcePrefixIntact(app) {
+  const baseline=app.moduleSourceBaseline,end=protectedSourceEnd(app);
+  const ctx=mvuContext(app.host),chat=ctx?.chat,id=ctx?.getCurrentChatId?.()??ctx?.chatId;
+  if (!id || id!==app.moduleSourceChatId || !Array.isArray(chat) || !Array.isArray(baseline) ||
+      !Number.isSafeInteger(end) || end>=Math.min(chat.length,baseline.length) ||
+      app.state.sourceStatus?.invalid || app.state.sourceStatus?.unknown) return false;
+  for (let i=0;i<=end;i++) {
+    const row=baseline[i],stamp=chat[i] && app.moduleStamp(chat[i]);
+    if (!row || !stamp || !Object.keys(row).every(k=>row[k]===stamp[k])) return false;
+  }
+  return true;
+}
 
 export function createFloorWatcher(app, reload) {
   const pending = new Set(), indexes = new Set();
@@ -47,12 +69,8 @@ export function createFloorWatcher(app, reload) {
       if (names.has('MESSAGE_UPDATED') && app.state.modules?.some(m => m.enabled && m.mode === 'mvu' && !m.archived)) await app.syncModulesQuietly();
       return;
     }
-    const dp = app.state.dynamicPersona ?? {};
-    let protectedEnd = Math.max(app.core.sourceEndIndex ?? -1, app.state.savedThrough ?? -1);
-    for (const group of [app.state.batches, dp.batches, dp.manualPlan?.items, dp.profiles]) {
-      for (const r of group ?? []) protectedEnd = Math.max(protectedEnd, r.endIndex ?? r.through ?? -1);
-    }
-    if (first <= protectedEnd || (first <= end && (app.active || app.opening || !app.sourcePrefixVerified))) return reload('MESSAGE_EDITED');
+    const protectedEnd=protectedSourceEnd(app);
+    if (first<=protectedEnd || (first<=end || mutation) && (app.opening || !app.sourcePrefixVerified || !sourcePrefixIntact(app))) return reload('MESSAGE_EDITED');
     if (!live()) return;
     old.length = first;
     for (let i = first; i < count; i++) old.push(at(i));
@@ -141,12 +159,59 @@ function bindGenerationLifecycle(){
     for(const name of ['GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED']){
       try{appScope.generationListeners.push(appScope.hostAdapter.subscribe(name,(_type,_options,dryRun)=>{if(dryRun!==true)markForeground(name==='GENERATION_STARTED');}));}catch{/* Injection has its own guard on older hosts. */}
     }
+    try{appScope.generationListeners.push(appScope.hostAdapter.subscribe('CHAT_COMPLETION_PROMPT_READY',async payload=>{
+      if(!await awaitRecallReady(appScope,()=>appScope.opening))return;
+      if(appScope.enabled&&appScope.core.settings.dynamicPersonaEnabled)await appScope.dynamicPersona.ensureSources();
+      appScope.personaWorldbook.applyCardPrompt(payload,appScope.enabled&&appScope.core.settings.dynamicPersonaEnabled&&!auxiliaryInjectionReason({messages:payload?.chat})?appScope.dynamicPersona.profiles():[]);
+    }));}catch{}
+    try{appScope.generationListeners.push(appScope.hostAdapter.subscribe('CHAT_COMPLETION_SETTINGS_READY', async payload => {
+      await watcher?.flush();
+      if(!await awaitRecallReady(appScope,()=>appScope.opening))return;
+      if(auxiliaryInjectionReason(payload)){
+        if(appScope.injectedPayloads.has(payload))return;
+        await appScope.personaWorldbook.finalize(payload,[]);
+        appScope.injectedPayloads.add(payload);
+        if(appScope.core.settings.injectionLogEnabled)appScope.injectionLog?.append({status:'auxiliary',persona:{replaced:0,supplemental:0,profiles:[]}});
+        return;
+      }
+      appScope.injecting++;appScope.providerScheduler.setForeground?.(true);appScope.dynamicPersona.interruptReview();
+      const preparation=injectionTiming(appScope.host.document);
+      try{
+      if(appScope.personaWorldbook.foreignRequest(payload)){await appScope.personaWorldbook.finalize(payload,[]);return;}
+      if(!appScope.enabled||(!appScope.core.settings.injectionEnabled&&!appScope.core.settings.dynamicPersonaEnabled)){
+        await appScope.inject(payload,{preparation});return;
+      }
+      const requestEpoch=appScope.epoch;
+      if(appScope.state.sourceStatus?.pending)await appScope.refresh({boundOnly:true});
+      const context=appScope.host.SillyTavern?.getContext?.()??appScope.host.getContext?.();
+      const rewrite=rewriteContext(context,payload);
+      const streaming=context?.streamingProcessor?.isFinished===false&&Array.isArray(context.chat);
+      const liveScene=rewrite??(streaming?{chat:context.chat,endExclusive:context.chat.length}:undefined);
+      let sourceMessages=[];
+      try{sourceMessages=await appScope.core.sceneMessages(liveScene)??[];}
+      catch{}
+      if(rewrite && !sourceMessages.some(m=>m.role==='user'&&m.text?.trim())){
+        sourceMessages=rewrite.chat.slice(0,rewrite.endExclusive).map((m,index)=>({index,role:m.is_system?'system':m.is_user?'user':'assistant',speaker:m.name,text:m.mes}));
+      }
+      const recallQuery=sceneRecallQuery(payload.messages,sourceMessages,{rewriting:Boolean(rewrite),narrativeExtraction:appScope.core.settings.narrativeExtraction});
+      if(rewrite&&recallQuery.source!=='chat_source'){
+        await appScope.personaWorldbook.finalize(payload,[]);
+        return;
+      }
+      const sceneQuery=recallQuery.mainSceneProse?[recallQuery.mainSceneProse,recallQuery.intent].filter(Boolean).join('\n'):undefined;
+      preparation.mark('sourceMs');
+      let personaInjection;
+      if(!appScope.injectedPayloads.has(payload))try{personaInjection=await appScope.dynamicPersona.inject(payload,{enabled: appScope.enabled,sceneQuery,playerSpeaker:recallQuery.playerSpeaker,anchorIndex:recallQuery.realUserIndex});}catch(error){void appScope.reportError(error,{task:'persona',stage:'prepare'});}
+      preparation.mark('personaMs');
+      if(requestEpoch!==appScope.epoch){await appScope.personaWorldbook.finalize(payload,[]);return;}
+      await appScope.inject(payload,{dossierPeople:personaInjection?.people??[],dossierProfiles:personaInjection?.profiles??[],personaInjection,preparation,recallQuery,sceneMessages:sourceMessages,rewriting:Boolean(rewrite)});
+      }finally{preparation.finish();appScope.injecting--;appScope.providerScheduler.setForeground?.(appScope.foregroundBusy());if(!appScope.foregroundBusy()){wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();}}
+    }));}catch(error){void appScope.reportError(error,{task:'background',stage:'recall_subscription'});}
   }
 
 function markForeground(value){
     appScope.foreground=value;appScope.state.foregroundBusy=value;appScope.providerScheduler.setForeground?.(appScope.foregroundBusy());appScope.notify();
     if(value){clearTimeout(appScope.followTimer);appScope.followTimer=null;appScope.vectorJob?.cancel();appScope.dynamicPersona.interruptReview();appScope.retrospectiveOperation?.abort();
-      if(appScope.following&&appScope.opening){appScope.followVersion++;appScope.followPending=true;appScope.active?.abort();}
     }
     else {wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();appScope.wakeVectors();}
   }
@@ -323,6 +388,7 @@ function invalidate(reason) {
 async function open({enable = true, expectedRef, passive=false,rebind=false} = {}) {
     if (appScope.active || appScope.opening) throw new Error('请先停止当前任务');
     appScope.opening = true;appScope.vectorStopped=false;
+    const finishRecallOpen=beginRecallOpen(appScope.state);
     const opener=new AbortController(), version=appScope.cancelVersion;
     appScope.operations.add(opener); appScope.active=opener;
     const checkOpen=()=>{if(opener.signal.aborted||version!==appScope.cancelVersion)throw Object.assign(new Error('聊天加载已取消'),{code:'CANCELED'});};
@@ -378,65 +444,20 @@ async function open({enable = true, expectedRef, passive=false,rebind=false} = {
       appScope.state.savedThrough=legacyUi.savedThrough??-1;
     }
     try{await appScope.syncAutoStartFloor();}catch(error){void appScope.reportError(error,{task:'summary',stage:'auto_start_floor'});}checkOpen();
-    // An empty workspace has no protected sources yet; establish full-window
-    // alignment from the native tail count, without scanning unrelated bodies.
-    if(!appScope.state.batches.length&&!appScope.state.dynamicPersona?.batches?.length&&!appScope.state.dynamicPersona?.manualPlan&&appScope.core.sourceEndIndex===-1&&appScope.moduleSourceBaseline?.length===appScope.state.autoLastIndex+1)appScope.sourcePrefixVerified=true;
-    appScope.sourceContextComplete=appScope.moduleSourceChatId!==null&&appScope.moduleSourceBaseline?.length===appScope.state.autoLastIndex+1;
+    let last=appScope.state.autoLastIndex;
+    if(!Number.isSafeInteger(last) && appScope.moduleSourceBaseline && appScope.moduleSourceChatId){
+      try{last=await appScope.core.historyTail();}catch{last=null;}
+      checkOpen();
+      if(Number.isSafeInteger(last))appScope.state.autoLastIndex=last;
+    }
+    appScope.sourceContextComplete=Number.isSafeInteger(last)&&appScope.moduleSourceChatId!==null&&appScope.moduleSourceBaseline?.length===last+1;
+    appScope.sourcePrefixVerified=appScope.sourceContextComplete&&sourcePrefixIntact(appScope);
     await appScope.loadKnowledge(); await checkTarget(); appScope.enabled = enable;if(enable)appScope.automaticPaused=false;
     try {
       // Generation end must stay subscribed while chat listeners are rebound.
       // Otherwise a reply finishing during open() leaves foreground latched forever.
       const cardPromptManager=await personaPromptManager();checkOpen();
       if(cardPromptManager)appScope.bindings.push(appScope.personaWorldbook.attachPromptManager(cardPromptManager));
-      try{appScope.bindings.push(appScope.hostAdapter.subscribe('CHAT_COMPLETION_PROMPT_READY',async payload=>{
-        if(appScope.enabled&&appScope.core.settings.dynamicPersonaEnabled)await appScope.dynamicPersona.ensureSources();
-        appScope.personaWorldbook.applyCardPrompt(payload,appScope.enabled&&appScope.core.settings.dynamicPersonaEnabled&&!auxiliaryInjectionReason({messages:payload?.chat})?appScope.dynamicPersona.profiles():[]);
-      }));}catch{/* Original card remains when the host has no structured prompt event. */}
-      appScope.bindings.push(appScope.hostAdapter.subscribe('CHAT_COMPLETION_SETTINGS_READY', async payload => {
-        await watcher?.flush();
-        if(appScope.state.stale)return;
-        if(auxiliaryInjectionReason(payload)){
-          if(appScope.injectedPayloads.has(payload))return;
-          await appScope.personaWorldbook.finalize(payload,[]);
-          appScope.injectedPayloads.add(payload);
-          if(appScope.core.settings.injectionLogEnabled)appScope.injectionLog?.append({status:'auxiliary',persona:{replaced:0,supplemental:0,profiles:[]}});
-          return;
-        }
-        appScope.injecting++;appScope.providerScheduler.setForeground?.(true);appScope.dynamicPersona.interruptReview();
-        const preparation=injectionTiming(appScope.host.document);
-        try{
-        // The host can still hold a request prepared before a chat switch. Do
-        // not put either the new chat's recall or persona in that old payload.
-        if(appScope.personaWorldbook.foreignRequest(payload)){await appScope.personaWorldbook.finalize(payload,[]);return;}
-        if(!appScope.enabled||(!appScope.core.settings.injectionEnabled&&!appScope.core.settings.dynamicPersonaEnabled)){
-          await appScope.inject(payload,{preparation});return;
-        }
-        const requestEpoch=appScope.epoch;
-        if(appScope.state.sourceStatus?.pending)await appScope.refresh({boundOnly:true});
-        const context=appScope.host.SillyTavern?.getContext?.()??appScope.host.getContext?.();
-        const rewrite=rewriteContext(context,payload);
-        const streaming=context?.streamingProcessor?.isFinished===false&&Array.isArray(context.chat);
-        const liveScene=rewrite??(streaming?{chat:context.chat,endExclusive:context.chat.length}:undefined);
-        let sourceMessages=[];
-        try{sourceMessages=await appScope.core.sceneMessages(liveScene)??[];}
-        catch{/* The ordinary request can still use its assembled messages. */}
-        const recallQuery=sceneRecallQuery(payload.messages,sourceMessages,{narrativeExtraction:appScope.core.settings.narrativeExtraction});
-        if(rewrite&&recallQuery.source!=='chat_source'){
-          await appScope.personaWorldbook.finalize(payload,[]);
-          return;
-        }
-        // Persona selection still needs present actors from the recent scene,
-        // but never preset rules pretending to be dialogue. A retried reply is
-        // excluded along with its invented or withdrawn character mentions.
-        const sceneQuery=recallQuery.mainSceneProse?[recallQuery.mainSceneProse,recallQuery.intent].filter(Boolean).join('\n'):undefined;
-        preparation.mark('sourceMs');
-        let personaInjection;
-        if(!appScope.injectedPayloads.has(payload))try{personaInjection=await appScope.dynamicPersona.inject(payload,{enabled: appScope.enabled,sceneQuery,playerSpeaker:recallQuery.playerSpeaker,anchorIndex:recallQuery.realUserIndex});}catch(error){void appScope.reportError(error,{task:'persona',stage:'prepare'});}
-        preparation.mark('personaMs');
-        if(requestEpoch!==appScope.epoch){await appScope.personaWorldbook.finalize(payload,[]);return;}
-        await appScope.inject(payload,{dossierPeople:personaInjection?.people??[],dossierProfiles:personaInjection?.profiles??[],personaInjection,preparation,recallQuery,sceneMessages:sourceMessages,rewriting:Boolean(rewrite)});
-        }finally{preparation.finish();appScope.injecting--;appScope.providerScheduler.setForeground?.(appScope.foregroundBusy());if(!appScope.foregroundBusy()){wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();}}
-      }));
       try{appScope.bindings.push(appScope.hostAdapter.subscribe('WORLDINFO_ENTRIES_LOADED',async payload=>{if(!appScope.enabled)return;try{const enabled=appScope.core.settings.dynamicPersonaEnabled;if(enabled)await appScope.dynamicPersona.ensureSources();await appScope.personaWorldbook.applyLoaded(payload,enabled&&appScope.core.settings.dynamicPersonaEnabled?appScope.dynamicPersona.profiles():[],{shieldEnabled:appScope.core.settings.dynamicPersonaShieldStatic!==false,unshieldedAddrs:new Set(appScope.state.dynamicPersona?.unshieldedAddrs??[])});}catch(error){void appScope.reportError(error,{task:'persona',stage:'prepare'});}}));}catch{/* Optional capability must not disable automatic summary. */}
       const events=appScope.host.Mvu?.events;
       for(const name of [events?.VARIABLE_INITIALIZED??'mag_variable_initiailized',events?.VARIABLE_UPDATE_ENDED??'mag_variable_update_ended']){
@@ -450,7 +471,7 @@ async function open({enable = true, expectedRef, passive=false,rebind=false} = {
     if(passive){appScope.state.feedback={id:++appScope.feedbackSequence,kind:'chat',level:'info',text:appScope.state.message};appScope.notify();}
     return passive?undefined:appScope.publicState();
     } catch(error){checkOpen();appScope.workspace=null;appScope.boundScope=null;appScope.boundRefKey=null;appScope.state.cards=[];appScope.state.records={};appScope.state.batches=[];appScope.state.deletedRecords=[];appScope.state.progress='';appScope.modules.clear();appScope.state.status='unavailable';appScope.recallChanged({clear:true});await stopListeners();checkOpen();await clearPrompt();checkOpen();appScope.setMessage(`聊天读取未完成：${failureText(error)}`);throw error;
-    } finally { appScope.operations.delete(opener);if(appScope.active===opener){appScope.active=null;appScope.opening=false;}appScope.notify();wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake(); }
+    } finally { finishRecallOpen();appScope.operations.delete(opener);if(appScope.active===opener){appScope.active=null;appScope.opening=false;}appScope.notify();wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake(); }
   }
 
 async function stop(){

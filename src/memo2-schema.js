@@ -1167,7 +1167,16 @@ function facetSpec(label) {
   return FACETS.find(([, , re]) => re.test(key));
 }
 
+const RECENT_LABEL = '\u8fd1\u51b5';
+const LOOK_LABEL = '\u5916\u8c8c\u4e0e\u88c5\u675f';
+const APTITUDE_LABEL = '\u4f53\u8d28\u4e0e\u8d44\u8d28';
+const RECENT_HORIZON = 250;
+
 function projectionFacet(label) {
+  const normalized = label.normalize('NFKC').replace(/\s+/gu,'');
+  if (/(?:\u8fd1\u51b5|\u5b89\u6392|\u884c\u7a0b)/u.test(normalized)) return ['K_STATE',RECENT_LABEL,'recent'];
+  if (/^\u5916\u8c8c(?:\u4e0e|\u53ca|[&+/])/u.test(normalized)) return ['OTHER',LOOK_LABEL,'appearance'];
+  if (normalized === APTITUDE_LABEL) return ['OTHER',APTITUDE_LABEL,'aptitude'];
   const exact = facetSpec(label);
   if (exact) return exact;
   const parts = label.split(/(?:\s+and\s+|[&+/,\u4e0e\u53ca\u3001])/iu).filter(Boolean);
@@ -1197,6 +1206,38 @@ function ttl(key, kind) {
     case 'K_ITEMS': return kind === 'keepsake' ? Infinity : 200;
     default: return Infinity;
   }
+}
+
+const RETAINED_CLAIM=/(?:\u79c1\u5b58|\u7559\u5b58|\u73cd\u85cf|\u7559\u5ff5|^(?:\u6536\u56de|\u9886\u56de))|\b(?:kept|retained|reclaimed|saved privately)\b/iu;
+const RELEASED_CLAIM=/(?:\u5c1a\u672a|\u4e0d\u518d|\u4e22\u5931|\u9057\u5931|\u7528\u5c3d|\u5df2\u5c06|\u8f6c\u4ea4|\u5f03\u7f6e|\u9001\u51fa|\u9500\u6bc1|\u70e7\u6bc1|\u5f52\u8fd8|\u6e05\u9664)|\b(?:removed|returned|gave away|lost|destroyed|consumed|revoked|discarded|no longer)\b/iu;
+
+function custodyProofs(history,latest,now) {
+  const notes=[];
+  if (!latest || latest.item_id || latest.remove || latest.conflict || latest.hardExpiry<=now) return notes;
+  const seen=new Set(), retired=[];
+  for (const f of [...new Set([...history.values(),latest])].reverse()) {
+    if (f.item_id || f.hardExpiry<=now || f.live) continue;
+    for (const part of f.value.split(/[;\u3002\uff1b\n]/u)) {
+      const line=part.trim();
+      if (RELEASED_CLAIM.test(line)) { retired.push(line); continue; }
+      const verb=line.match(RETAINED_CLAIM)?.[0];
+      if (!verb || f===latest || latest.value.includes(line) || seen.has(verb)) continue;
+      const claim=line.replace(RETAINED_CLAIM,'').trim();
+      const overlap=retired.some(s=>claim.split(/[\p{P}\s]+/u).some(token=>{
+        if (!token) return false;
+        const removed=s.replace(RELEASED_CLAIM,'').trim();
+        if (removed===token || removed===claim) return true;
+        const span=Math.min(token.length,4);
+        if (span<3) return false;
+        for(let i=0;i+span<=token.length;i++) if (s.includes(token.slice(i,i+span))) return true;
+        return false;
+      }));
+      if (overlap) continue;
+      seen.add(verb);
+      notes.push({...f,value:line,value_exact:line,active:false,historical:true,evidenceOnly:true});
+    }
+  }
+  return notes;
 }
 
 export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, asOf, liveFacts = [], excludeLive = false,
@@ -1241,8 +1282,9 @@ export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, as
       || proof.salience >= 4 || proof.proof_refs?.length || card.importance >= 9));
     const subKind = key === 'K_SKILL'
       ? (/^(?:语言|掌握语言|通晓语言)$/u.test(rawLabel) ? 'lang' : 'skill') : '';
-    const item = card.item_id ?? card.skill_id ?? card.subkey ?? subKind;
-    const bucket = JSON.stringify([scopeOf(card), card.epoch ?? 1, foldName(entity || ''), label]);
+    const item = family === 'recent' || family === 'appearance' ? '' : card.item_id ?? card.skill_id ?? card.subkey ?? subKind;
+    const owner = JSON.stringify([scopeOf(card), card.epoch ?? 1, foldName(entity || '')]);
+    const bucket = JSON.stringify([owner,label]);
     const slot = JSON.stringify([bucket, item]);
     if ((remove && !item) || op === 'REPLACE_COMPLETE') {
       for (const [s, prev] of winners) if (prev.bucket === bucket) {
@@ -1259,13 +1301,14 @@ export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, as
     const hardExpiry = card.expires_at ?? (carried && tracked ? prev.hardExpiry : Infinity);
     const durable = projection && (kind === 'durable' || card.durable === true)
       && ['K_ID','K_SKILL','K_ITEMS','K_TIER'].includes(key);
-    const lifetime = durable ? Infinity : ttl(family === 'compound' ? 'OTHER' : key, kind);
+    const lifetime = family === 'recent' ? (['stable','stationary','durable'].includes(kind) || card.durable ? Infinity : RECENT_HORIZON + 1)
+      : durable ? Infinity : ttl(family === 'compound' ? 'OTHER' : key, kind);
     const expires = Math.min(floor + lifetime, hardExpiry);
     const conflict = prev && prev.floor === floor && prev.live === live && prev.rev === card.rev
       && (prev.conflict || ((card.rev != null || tracked) && (prev.value !== value || prev.remove !== remove
         || (tracked && (prev.source_ref !== source_ref || prev.holder !== holder)))));
     const candidate = {
-      bucket, label, subKind, key, value, floor, live, queried, keepsake, rev: card.rev, remove, expires,
+      bucket, owner, family, label, subKind, key, value, floor, live, queried, keepsake, rev: card.rev, remove, expires,
       hardExpiry, referenced, milestone, ...proof, ...(milestone ? { value_exact: rawValue } : {}),
       source_ref, item_id: card.item_id, kind, entity, holder: custody ? entity : holder, tracked, custody, thread_ref: card.thread_ref,
       importance: card.importanceLevel ?? 3, active: live && card.active_lock && now < hardExpiry, conflict,
@@ -1273,24 +1316,36 @@ export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, as
     };
     winners.set(slot, candidate);
     if (remove || conflict || hardExpiry <= now) milestones.delete(slot);
-    else if (milestone) {
+    else if (milestone || projection && key==='K_ITEMS' && !item && !live && source_ref && (RETAINED_CLAIM.test(value) || RELEASED_CLAIM.test(value))) {
       if (!milestones.has(slot)) milestones.set(slot, new Map());
       milestones.get(slot).set(source_ref, candidate);
     }
   }
   const result = [...winners.values()];
+  const tiers = new Map();
+  if (projection) for (const f of result) {
+    if (f.key === 'K_TIER' && !f.remove && !f.conflict && now < f.hardExpiry) {
+      tiers.set(f.owner, Math.max(tiers.get(f.owner) ?? -1, f.floor));
+    }
+  }
   for (const [slot, history] of milestones) {
     const latest = winners.get(slot);
-    if (projection && latest.key === 'K_ITEMS') continue;
+    if (projection && latest.key === 'K_ITEMS') {
+      result.push(...custodyProofs(history,latest,now));
+      continue;
+    }
+    if (projection && (latest.family === 'recent' || latest.family === 'appearance')) continue;
     for (const prior of history.values()) {
       if (prior.source_ref === latest.source_ref || (!prior.referenced && latest.value === prior.value)) continue;
       result.push({ ...prior, historical: true, active: false });
     }
   }
   const ranked = result
-    .filter(f => !f.conflict && !f.remove && now < f.hardExpiry && (!f.historical || f.milestone || includeHistorical || f.queried))
+    .filter(f => !f.conflict && !f.remove && now < f.hardExpiry && (!f.historical || f.evidenceOnly || f.milestone || includeHistorical || f.queried))
+    .filter(f => !(f.family === 'recent' && f.historical))
+    .filter(f => !(f.family === 'aptitude' && tiers.get(f.owner) > f.floor))
     .filter(f => !excludeLive || !f.live)
-    .filter(f => !(projection && f.historical && f.key === 'K_ITEMS'))
+    .filter(f => !(projection && f.historical && f.key === 'K_ITEMS' && !f.evidenceOnly))
     .sort((a, b) => Number(b.referenced) - Number(a.referenced) || Number(b.queried) - Number(a.queried)
       || Number(b.live) - Number(a.live) || Number(b.keepsake) - Number(a.keepsake)
       || Number(b.milestone) - Number(a.milestone) || (b.salience ?? 0) - (a.salience ?? 0)
@@ -1298,9 +1353,9 @@ export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, as
   const current = ranked.findIndex(f=>!f.historical);
   if (current >= limit && limit>0) ranked.splice(limit-1,0,...ranked.splice(current,1));
   return ranked.slice(0,limit)
-    .map(({ bucket, conflict, remove, hardExpiry, ...f }) => ({
+    .map(({ bucket, owner, family, conflict, remove, hardExpiry, ...f }) => ({
       ...f,
-      value: f.value_exact ?? (f.key === 'K_ITEMS' ? clipItemList(f.value, 220, f.item_id ? [f] : []) : clipNarrative(f.value, 180)),
+      value: f.value_exact ?? (f.key === 'K_ITEMS' ? clipItemList(f.value, 220, f.item_id ? [f] : []) : clipNarrative(f.value, 180) || f.value),
     }));
 }
 

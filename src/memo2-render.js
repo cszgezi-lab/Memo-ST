@@ -2,7 +2,6 @@ const GAP = '…';
 const PAIRS = new Map(Array.from('([{（【「『“‘《〈"').map((ch,i) => [ch, ')]}）】」』”’》〉"'[i]]));
 const EDGES = /[()[\]{}（）【】「」『』“”‘’《》〈〉"]/gu;
 const BREAKS = /[.!?;。！？；](?=\s|$)|[。！？；!?\n;]+|[,，](?!\d)/gu;
-const graphemes = typeof globalThis.Intl?.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 const list = value => Array.isArray(value) ? value : [];
 const labels = value => list(value).filter(x => typeof x === 'string' && x.trim());
 const budget = n => Math.max(0, Math.floor(Number(n) || 0));
@@ -26,22 +25,35 @@ function atoms(text) {
   return spans;
 }
 
-function excerpt(text, cap, pivot = -1) {
-  if (text.length <= cap) return text;
-  if (cap < 2) return '';
-  const center = pivot >= 0 && pivot < text.length - cap + 1;
-  const hi = center ? Math.min(text.length, Math.max(cap - 2, pivot + Math.floor(cap / 2))) : text.length;
-  const lo = Math.max(0, hi - cap + (center ? 2 : 1));
-  const segments = graphemes?.segment(text);
-  const first = segments?.containing?.(lo);
-  const last = segments?.containing?.(hi - 1);
-  let start = first ? first.index === lo ? lo : first.index + first.segment.length : lo + Number(/[\udc00-\udfff]/u.test(text[lo]));
-  let end = last ? last.index + last.segment.length > hi ? last.index : hi : hi - Number(/[\ud800-\udbff]/u.test(text[hi - 1]));
-  for (const [a, b] of atoms(text)) {
-    if (start > a && start < b) start = b;
-    if (end > a && end < b) end = a;
+function excerpt(text,cap,pivot=-1) {
+  if (text.length<=cap) return text;
+  if (cap<2) return '';
+  const spans=atoms(text);
+  const cuts=[0];
+  let i=0;
+  for (const m of text.matchAll(/[\s,;!?\u3001\uff0c\u3002\uff1b\uff01\uff1f]+|\.(?=\s|$)/gu)) {
+    const end=m.index+m[0].length;
+    while (spans[i] && spans[i][1]<=end) i++;
+    if (spans[i]?.[0]<end || end===text.length) continue;
+    if (/\d/u.test(text[m.index-1]) && /\d/u.test(text[end])) continue;
+    cuts.push(end);
   }
-  return start < end ? (start ? GAP : '') + text.slice(start,end) + (end < text.length ? GAP : '') : '';
+  cuts.push(text.length);
+  let best='',rank=-Infinity,right=1;
+  for (const start of cuts) {
+    while (right<cuts.length && cuts[right]<=start) right++;
+    const cost=end=>end-start+Number(start>0)+Number(end<text.length);
+    if (right>=cuts.length || cost(cuts[right])>cap) continue;
+    while (right+1<cuts.length && cost(cuts[right+1])<=cap) right++;
+    const end=cuts[right];
+    const score=(pivot>=0 ? Number(start<=pivot && pivot<end) : Number(end===text.length))*(text.length+1)+end-start;
+    if (score<=rank) continue;
+    const body=text.slice(start,end);
+    if (!body.trim()) continue;
+    best=(start?GAP:'')+body+(end<text.length?GAP:'');
+    rank=score;
+  }
+  return best.trim();
 }
 
 function evidence(row) {
@@ -113,13 +125,13 @@ function narrativePlan(text, options) {
     const tailLen = tailText.length + Number(tail.lo > 0);
     if (tailLen > cap || (peak?.rank >= 256 && tailLen + peak.end - peak.lo + Number(peak.lo > 0) > cap)) {
       const target = tail.at >= 0 ? tail : peak?.rank >= 256 ? peak : null;
-      if (!target || cap < 6) return excerpt(tailText,cap);
+      if (!target || cap < 6) return excerpt(tailText,cap) || excerpt(text,cap);
       if (target === tail && tail.at >= tailText.length - cap + 1) return excerpt(tailText,cap);
       const leftCap = Math.min(target.end - target.lo + 1, Math.max(Math.floor(cap/2),cap - tailLen - 1));
       const head = text.slice(target.lo,target.end);
       const left = head.length < leftCap ? (target.lo ? GAP : '') + head : excerpt(head,leftCap,target.at);
       const right = excerpt(tailText,cap - left.length - 1);
-      if (!left || !right) return excerpt(tailText,cap);
+      if (!left || !right) return excerpt(text,cap,target.lo+target.at);
       return left.replace(/…$/u,'') + GAP + right.replace(/^…/u,'');
     }
     const keep = new Set([tail.i]);
@@ -158,6 +170,24 @@ export function clipNarrative(value, limit = 180, options = {}) {
   return narrativePlan(text,options)(cap);
 }
 
+export function dialogueKey(item) {
+  const raw=String(item?.text??item??'').normalize('NFKC').trim();
+  const prefix=typeof item==='string'?raw.match(/^([^:\n]+):\s*/u):null;
+  const normalize=s=>String(s).normalize('NFKC').replace(/\s+/gu,' ').trim();
+  const speaker=normalize(item?.speaker??prefix?.[1]??'').toLowerCase();
+  const value=normalize(prefix?raw.slice(prefix[0].length):raw).replace(/^[\u300c\u300e\u201c"](.+)[\u300d\u300f\u201d"]$/u,'$1');
+  return JSON.stringify([speaker,value]);
+}
+
+export function distinctDialogues(values,seen=new Set()) {
+  return list(values).filter(q=>{
+    const key=dialogueKey(q);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function quoteChoices(card, matchedTerms) {
   const candidates = new Map();
   const base = evidence(card);
@@ -182,7 +212,7 @@ function quoteChoices(card, matchedTerms) {
       const verified = !!(q.source_ref || list(q.sourceRefs).length);
       const rank = Number(linked) * 1024 + Number(asymmetric) * 512 + Number(direct) * 256 +
         (salience(q.salience) || salience(source.salience)) * 8 + Number(verified);
-      const key = JSON.stringify([q.speaker ?? value.split(/[:：]/u,1)[0], payload]);
+      const key = dialogueKey(q);
       const old = candidates.get(key);
       if (!old || rank > old.rank) candidates.set(key, {
         ref, payload, value, rank, verified: linked || verified || salience(q.salience) >= 4 || source.provenance?.explicit === true, item: q, index: old?.index ?? candidates.size,
