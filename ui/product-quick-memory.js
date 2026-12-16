@@ -103,8 +103,8 @@ export function mountQuickMemory({ panel, app, host }) {
     if (last===s.cards) return;
     if (draft?.card && !(s.cards??[]).some(c=>c.id===draft.card.id)) close();
     last=s.cards;
-    const notes=(s.cards??[]).filter(c=>c.user_authored && ['entityFactChanges','relationshipChanges'].includes(c.category));
-    patchMemoryList(root.querySelector('[data-memory-notes]'),notes.map(c=>'<details data-memory-id="'+esc(c.id)+'" class="memo-card memo-memory-card"><summary><span class="memo-tag">'+kinds[c.kind==='keepsake'?'keepsake':categoryKinds[c.category]]+'</span> '+esc(c.entity??c.from)+' · '+esc(c.field??c.to)+'</summary><p>'+esc(plainMemory(c.category==='entityFactChanges'?factValue(c):c.stage??c.description))+'</p>'+memoryActions(c.id)+'</details>').join(''));
+    const notesBox=root.querySelector('[data-memory-notes]');
+    if(notesBox)notesBox.replaceChildren();
   }
   const edit = (id, anchor) => {
     const card=state().cards.find(c=>c.id===id);
