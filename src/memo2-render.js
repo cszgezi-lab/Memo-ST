@@ -172,11 +172,14 @@ export function clipNarrative(value, limit = 180, options = {}) {
 
 export function dialogueKey(item) {
   const raw=String(item?.text??item??'').normalize('NFKC').trim();
-  const prefix=typeof item==='string'?raw.match(/^([^:\n]+):\s*/u):null;
+  const prefix=typeof item==='string'?raw.match(/^([^:：\n]+)[:：]\s*/u):null;
   const normalize=s=>String(s).normalize('NFKC').replace(/\s+/gu,' ').trim();
   const speaker=normalize(item?.speaker??prefix?.[1]??'').toLowerCase();
-  const value=normalize(prefix?raw.slice(prefix[0].length):raw).replace(/^[\u300c\u300e\u201c"](.+)[\u300d\u300f\u201d"]$/u,'$1');
-  return JSON.stringify([speaker,value]);
+  const stripped=normalize(prefix?raw.slice(prefix[0].length):raw)
+    .replace(/^[\u300c\u300e\u201c"](.+)[\u300d\u300f\u201d"]$/u,'$1')
+    .replace(/[。！？.!?\s~～…]+$/gu,'')
+    .trim();
+  return JSON.stringify([speaker,stripped||normalize(raw)]);
 }
 
 export function distinctDialogues(values,seen=new Set()) {

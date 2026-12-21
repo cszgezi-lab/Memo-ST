@@ -234,7 +234,7 @@ export function relationshipWindow(rows, size, retained) {
   const valid = rows.filter(r=>visible(r) && !r.revoked && (text(r.description) || text(r.stage)));
   const last = valid.at(-1);
   const durable = r => r !== last && !r.resolved && (r.milestone === true || r.durable === true ||
-    r.salience >= 4 || retained?.has(r.id) || r.proof_refs?.length);
+    retained?.has(r.id) || Boolean(r.proof_refs?.length));
   const keep = new Set(valid.filter(durable));
   if (valid.length) {
     keep.add(valid[0]);
@@ -272,7 +272,7 @@ export function guardText(card, who, raw) {
   return raw.length <= 160 ? raw : '';
 }
 
-const MOMENT = /(?:\u6b63[\u5728\u4e8e\u7ad9\u8eb2]|\u6b64[\u523b\u65f6]|\u5f53\u65f6\u5c31|\u540c\u4e00\u5929\u52a8\u8eab)|\b(?:right now|at (?:this|that) moment|currently|(?:is|are|am|was|were)\s+\w+ing\b)/iu;
+const MOMENT = /(?:\u6b63[\u5728\u4e8e\u7ad9\u8eb2]|\u6b63(?:\u8eab\u5904|\u4e0e)|\u521a\u5728|\u5373\u5c06|\u6b64[\u523b\u65f6]|\u5f53\u65f6\u5c31|\u540c\u4e00\u5929\u52a8\u8eab|\u6253\u7b97\u5728(?:\u5468[\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u65e5\u5929]|\u660e[\u5929\u65e9\u665a]|\u4eca[\u5929\u665a])|\u660e[\u65e5\u5929\u65e9\u665a]|\u4eca[\u665a\u65e9]|\u6628[\u665a\u591c]|\u4e0b\u5348\u521a|\u5f53\u665a\u5df2|\u66fe\u5728\u5e97\u91cc|\u5ba2\u5385\u91cc\u7559\u6709|\u4ecd\u4e0d\u77e5[^\uff1b\u3002\uff0c]{0,16}(?:\u884c\u8e2a|\u4e0b\u843d|\u53bb\u5411|\u52a8\u5411)|\u4e0d\u77e5(?:\u9053)?[^\uff1b\u3002\uff0c]{0,18}(?:\u5df2\u7ea6\u597d(?:\u5468[\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u65e5\u5929]|\u660e[\u5929\u65e9\u665a]|\u4eca[\u5929\u665a]|\u4e0b\u5468)|\u5df2\u76ef\u4e0a))|\b(?:right now|at (?:this|that) moment|currently|(?:is|are|am|was|were)\s+\w+ing\b)/iu;
 
 export function transientGuard(clause,card,event) {
   return MOMENT.test(clause) && ![card,event].some(r=>

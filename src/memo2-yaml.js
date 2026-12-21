@@ -324,15 +324,44 @@ export function sanitizeKeyDialogues(input) {
   });
 }
 
-function historicalFacts(people) {
+function historicalFacts(people, { stripFloors = false } = {}) {
   const lines = [];
   for (const person of people) {
     for (const fact of person.facts ?? []) {
       if (!fact.historical || !Number.isSafeInteger(fact.floor)) continue;
-      lines.push('    - ' + JSON.stringify([person.subject, 'as_of=' + fact.floor, fact.label, fact.value]));
+      if (stripFloors) {
+        const subj = stripProvenanceFloors(String(person.subject ?? '')).trim();
+        const label = stripProvenanceFloors(String(fact.label ?? '')).trim();
+        const val = stripProvenanceFloors(String(fact.value ?? '')).trim();
+        if (subj && val) lines.push(`    - ${subj}（曾有${label || '记录'}）：${val}`);
+      } else {
+        lines.push('    - ' + JSON.stringify([person.subject, 'as_of=' + fact.floor, fact.label, fact.value]));
+      }
     }
   }
-  return lines.length ? ['  历史记录（仅截至所示时点）:', ...lines].join('\n') : '';
+  return lines.length ? [stripFloors ? '  过往记录:' : '  历史记录（仅截至所示时点）:', ...lines].join('\n') : '';
+}
+
+export function novelEvolutionSteps(steps, body) {
+  const list = Array.isArray(steps)
+    ? steps.map(q => stripProvenanceFloors(String(q ?? '')).trim()).filter(Boolean)
+    : [];
+  if (!list.length) return [];
+  const cleanBody = stripProvenanceFloors(String(body ?? '')).replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase();
+  if (cleanBody.length < 16) return list;
+  const bodyBigrams = new Set();
+  for (let i = 0; i <= cleanBody.length - 2; i++) bodyBigrams.add(cleanBody.slice(i, i + 2));
+  return list.filter(step => {
+    const cleanStep = step.replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase();
+    if (cleanStep.length < 4) return false;
+    if (cleanBody.includes(cleanStep)) return false;
+    let total = 0, hits = 0;
+    for (let i = 0; i <= cleanStep.length - 2; i++) {
+      total++;
+      if (bodyBigrams.has(cleanStep.slice(i, i + 2))) hits++;
+    }
+    return total > 0 && hits / total < 0.45;
+  });
 }
 
 function appendQuotes(lines, input, indent) {
@@ -913,7 +942,7 @@ export function renderRecallYaml({
         ['时间', item.time],
         ['地点', item.location],
         ['参与人', item.participants],
-        ['经过要点', item.evolutionSteps],
+        ['经过要点', novelEvolutionSteps(item.evolutionSteps, item.body)],
         ['经过', item.body],
         ['关键原话', item.keyDialogues],
         ['知情人', item.knownBy?.length ? item.knownBy : null],
@@ -959,7 +988,7 @@ export function renderRecallYaml({
           ['时间', micro.time],
           ['地点', micro.location],
           ['参与人', micro.participants],
-          ['经过要点', micro.evolutionSteps],
+          ['经过要点', novelEvolutionSteps(micro.evolutionSteps, micro.body)],
           ['经过', micro.body],
           ['关键原话', micro.keyDialogues],
           ['知情人', micro.knownBy?.length ? micro.knownBy : null],
@@ -1036,7 +1065,7 @@ export function renderRecallYaml({
         lines.push(...personBlocks);
       }
     }
-    const past = historicalFacts(characterFacts);
+    const past = historicalFacts(characterFacts, { stripFloors: true });
     if (past) lines.push(past);
     if (epistemicGuards.length) {
       lines.push('  在场人物未知事项:');
@@ -1090,7 +1119,7 @@ export function renderRecallYaml({
         ['时间', item.time],
         ['地点', item.location],
         ['参与人', item.participants],
-        ['经过要点', item.evolutionSteps],
+        ['经过要点', novelEvolutionSteps(item.evolutionSteps, item.body)],
         ['经过', item.body],
         ['关键原话', item.keyDialogues],
         ['知情人', item.knownBy?.length ? item.knownBy : null],

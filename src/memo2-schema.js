@@ -183,7 +183,11 @@ export function renderThreadParts(record, cap = 260) {
   const budget = Math.max(0, Math.floor(Number(cap) || 0));
   const a = record.immutable_anchor ?? {};
   const pins = [a.naming_constraints, a.triggers, a.terms].flat().filter(x => typeof x === 'string');
-  const initial = unique([...pins, a.origin_text]).join('\n');
+  const originTick = a.origin_tick;
+  const latestTick = record.mutable_progress?.tick ?? lastObserved(record);
+  const longEvolved = !pins.length && Number.isSafeInteger(originTick) && Number.isSafeInteger(latestTick)
+    && latestTick - originTick >= 200 && (record.history?.length ?? 0) >= 3;
+  const initial = longEvolved ? '' : unique([...pins, a.origin_text]).join('\n');
   const latest = String(record.mutable_progress?.delta || record.content || '');
   const seen = new Set([a.origin_text, latest]);
   const mids = [];
@@ -191,6 +195,10 @@ export function renderThreadParts(record, cap = 260) {
     if (!h.body || seen.has(h.body)) continue;
     seen.add(h.body);
     mids.push(h);
+  }
+  if (longEvolved) {
+    const omitted = mids.map(h => h.ref);
+    return { origin: '', progress: '', history: '', content: clipNarrative(latest, budget) || latest, omitted };
   }
   const pack = (origin, rows, progress, omitted = []) => {
     const history = rows.map(h => h.body).join('\n');

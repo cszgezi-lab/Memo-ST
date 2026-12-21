@@ -10,7 +10,9 @@ export function mountMemoryArchive({panel,app,run,download}){
  select.onclick=()=>{if(!busy){input.value='';input.click();}};
  q('[data-archive-file]').onchange=()=>{const file=q('[data-archive-file]').files?.[0],current=++revision;archive=null;plan=null;apply.hidden=true;if(!file)return;void task(async()=>{
   if(file.size>256*1024*1024)throw new Error('档案超过 256 MB，请使用较小的聊天档案');status.textContent='正在本地比较原文…';
-  const input=JSON.parse(await file.text()),preview=await app.previewMemoryArchive(input);if(current!==revision)return;archive=input;plan=preview;
+  const rawText=(await file.text()).replace(/^\uFEFF/,'');if(!rawText.trim())throw new Error('所选档案文件为空（可能尚未下载完成），请稍后重新选择');
+  let input;try{input=JSON.parse(rawText);}catch{throw new Error(/^\s*\{[^\r\n]*\}\s*\r?\n\s*\{/.test(rawText)?'所选文件是聊天记录(.jsonl)，请选择 Memo 导出的记忆档案(.json)':'档案 JSON 解析失败（文件可能尚未写入完成或已损坏），请稍后重新选择');}
+  const preview=await app.previewMemoryArchive(input);if(current!==revision)return;archive=input;plan=preview;
   status.textContent=preview.matchedThrough<0?'没有可继承的相同前缀。':`可继承 0–${preview.matchedThrough} 楼以内的 ${preview.summaryBatches} 个总结批次、${preview.personaBatches} 个人设批次；主总结从 ${preview.nextSummaryFloor} 楼继续。模型请求：0 次。确认后覆盖当前记忆，自动任务暂停。`;
   apply.hidden=preview.matchedThrough<0;
  });};
