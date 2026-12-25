@@ -212,8 +212,7 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
       // Retrieval already bounds both optional network stages and retains its
       // local candidates on failure. An outer timeout used to throw that work
       // away, repeat projection/indexing and overwrite the online trace.
-      const sensing=mainTurn && !previous && appScope.boundScope && appScope.core.settings.memo2Enabled===true &&
-        appScope.core.settings.memo2YamlOutput!==false ? sensePrompt(blocks,promptRoot,source,snapshot?.dictionary??appScope.activeDictionary(),sceneContext,dossierPeople,playerSpeaker) : null;
+      const sensing=mainTurn && !previous && appScope.boundScope ? sensePrompt(blocks,promptRoot,source,snapshot?.dictionary??appScope.activeDictionary(),sceneContext,dossierPeople,playerSpeaker) : null;
       const result = previous
         ? {...previous,trace:{...previous.trace,timings:{},vector:{status:'skipped'},rerank:{status:'skipped'},deadline:null}}
         : await preview(query, { online: !rewriting&&(appScope.core.settings.vectorEnabled||appScope.core.settings.rerankEnabled),context,characterContext,sceneContext,playerSpeaker,snapshot,clock,dossierPeople,dossierProfiles,publish:false,throughFloor:source?.index,systemBlocks,...sensing?.signals });

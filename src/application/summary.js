@@ -151,7 +151,7 @@ const batchFingerprint=rows=>rows.map(b=>[b.id,b.startIndex,b.endIndex,b.status,
 function batchActionSettings(){
     const settings=appScope.core.settings;
     return sha256([appScope.summaryRecipeHash(),...['providerEndpoint','providerEndpointMode','providerModel','providerAuthMode',
-      'summaryRequestMode','summaryStreaming','summaryStaged','summaryReviewEnabled','inputBudgetUnits','outputBudgetUnits'].map(key=>settings[key])]);
+      'summaryRequestMode','summaryStreaming','inputBudgetUnits','outputBudgetUnits'].map(key=>settings[key])]);
   }
 
 function showBatchQueue(){
@@ -301,7 +301,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
     batchSize??=appScope.core.settings.summaryBatchSize;
     const op=appScope.begin();op.monitor={trigger:trigger==='auto'?'auto':'manual',phase:'preparing',completedBatches:0,totalBatches:0,requestNumber:0,...(Number.isSafeInteger(startIndex)?{startIndex}:{}),...(Number.isSafeInteger(endIndex)?{endIndex}:{})};appScope.activeSummaryOperation=op;
     if(trigger==='auto'&&appScope.autoRunOwner)appScope.autoRunOwner.controller=appScope.active;
-    let saved=0,currentBatch=null,remainingPlanned=0,bookkeepingWarning=false,deferredRecords=0,skippedRecords=0,skippedLinks=0,automaticQualityIds=[],usedVerification=appScope.core.settings.summaryReviewEnabled,stagedOnly=false,partialSummary=null;
+    let saved=0,currentBatch=null,remainingPlanned=0,bookkeepingWarning=false,deferredRecords=0,skippedRecords=0,skippedLinks=0,automaticQualityIds=[],stagedOnly=false,partialSummary=null;
     appScope.summaryFeedback('running','正在读取总结范围…',trigger);
     try{
       // Read current source again only inside the same bound chat.
@@ -395,9 +395,6 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
         const result=await retrySequentialRequest(async attempt=>{
           await batchBoundary(op.check,generation,op.signal);
         const outcome=await appScope.core.startSummary({focus,confirmedFocus:true,trigger,operationId,resume:continuing||attempt>0,excludeOperations:[...currentBatch.attempts,...(currentBatch.excludeOperations??[])],requireFloorSummaries:true,onDiagnostic:event=>{
-          // A settings edit during the request applies to future work. It must
-          // not append another paid review/merge after a two-pass generation.
-          usedVerification ||= event.details.purpose==='summary_verification';
           if(event.phase==='request'&&event.level==='info')firstRequestAt??=Date.now();
           if(event.phase==='wait_complete'){
             modelMs+=event.details.modelMs??0;
@@ -411,7 +408,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
           if(op.token!==appScope.epoch||op.signal.aborted)return;
           const phase=event.phase==='commit'?'saving':['response','normalize','character_details','floors','validate','repair_complete'].includes(event.phase)?'validating':event.phase==='retry_wait'?'waiting':event.phase==='request'&&event.level==='info'?'composing':null;
           if(phase)appScope.summaryMonitor(op,{phase,...(Number.isSafeInteger(event.details.requestNumber)?{requestNumber:event.details.requestNumber}:{})});
-          if(event.phase==='plan')appScope.summaryFeedback('running',`第 ${i+1}/${planned.length} 批 · ${event.details.plannedRequests===0?'已复用完成进度，无需模型请求':event.details.plannedRequests===1?'本批一次总结请求':`本批预计 ${event.details.plannedRequests} 次请求（${appScope.core.settings.summaryReviewEnabled?'主总结＋原文复核':appScope.core.settings.summaryStaged?'已开启分工':'输入预算或续跑计划'}）`} · 后台处理，可继续聊天`,trigger);
+          if(event.phase==='plan')appScope.summaryFeedback('running',`第 ${i+1}/${planned.length} 批 · ${event.details.plannedRequests===0?'已复用完成进度，无需模型请求':event.details.plannedRequests===1?'本批一次总结请求':`本批预计 ${event.details.plannedRequests} 次请求（输入预算或续跑计划）`} · 后台处理，可继续聊天`,trigger);
           if(event.phase==='request'&&event.level==='info'){
             const repairing=['enum_repair','reference_repair','floor_repair','category_repair'].includes(event.details.purpose);
             const action=event.details.purpose==='summary_verification'?'正在对照原文补漏纠错':repairing?(event.details.purpose==='enum_repair'?'正在自动纠正字段':'正在补全缺失内容'):'正在总结';
@@ -434,7 +431,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
           if(outcome.status!=='saved')throw Object.assign(new Error((appScope.core.readViewState?.()??appScope.core.state)?.errorMessage??'SUMMARY_FAILED'),{
             code:outcome.errorCode??outcome.failure?.code??'SUMMARY_RESPONSE_ERROR',details:{...outcome.failure,...outcome.errorDetails}});
           return outcome;
-        },{ signal:op.signal,check:op.check,retryTruncated:!appScope.core.settings.memo2Enabled,onRetry:details=>{
+        },{ signal:op.signal,check:op.check,retryTruncated:false,onRetry:details=>{
           appScope.runtimeLog.record({run:diagnosticRun,task:'summary',phase:'retry_wait',level:'warning',details});
           appScope.summaryFeedback('running',`第 ${i+1} 批正在重试（${details.attempt}/2）`,trigger);
         }});
@@ -458,7 +455,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
         try{await appScope.syncAutoStartFloor(diagnosticRun,{check:op.check});}catch(error){void appScope.reportError(error,{task:'summary',stage:'background'});}
         op.check();publishMs+=Date.now()-publishingAt;
         if(result.partialSummary){partialSummary=result.partialSummary;break;}
-        if(!result.currentOnly&&appScope.core.settings.autoQualityEnabled&&!usedVerification&&!appScope.core.settings.summaryReviewEnabled){
+        if(!result.currentOnly&&appScope.core.settings.autoQualityEnabled){
           const batch=appScope.state.batches.find(b=>b.operationId===operationId),ids=MEMORY_CATEGORIES.flatMap(k=>batch?.records?.[k]??[]).map(r=>r.id);
           const risks=new Set(qualityTargets(appScope.state.rawRecords,appScope.qualitySaved).map(r=>r.id));
           automaticQualityIds.push(...ids.filter(id=>risks.has(id)));
