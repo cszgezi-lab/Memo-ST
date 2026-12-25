@@ -23,8 +23,11 @@ export function rerankDocument(record,body,query,maxChars=720){
 export function createRecallLaneBackoff({now=Date.now,cooldownMs=30000}={}){
  const lanes=new Map();
  return async function run(key,work,{signal}={}){
-  const state=lanes.get(key)??{failures:0,until:0};
-  if(now()<state.until)throw Object.assign(new Error('在线检索通道暂时冷却，本轮沿用其他可用结果'),{code:'RECALL_LANE_COOLDOWN'});
+  const state=lanes.get(key)??{failures:0,until:0,reason:null};
+  if(now()<state.until){
+   const msg=state.reason==='auth_failed'?'在线检索通道鉴权失败冷却中，请检查密钥':'在线检索通道暂时冷却，本轮沿用其他可用结果';
+   throw Object.assign(new Error(msg),{code:'RECALL_LANE_COOLDOWN',details:{priorReason:state.reason}});
+  }
   let abort;
   try{
    if(signal?.aborted)throw signal.reason;
@@ -32,8 +35,14 @@ export function createRecallLaneBackoff({now=Date.now,cooldownMs=30000}={}){
    const result=await Promise.race([Promise.resolve().then(work),canceled]);lanes.delete(key);return result;
   }
   catch(error){
-   if(error?.code==='TIMEOUT'||error?.details?.reason==='timeout'){
-    state.failures++;state.until=state.failures>=2?now()+cooldownMs:0;lanes.set(key,state);
+   const status=Number(error?.status??error?.details?.status);
+   const msg=String(error?.message??'');
+   const isAuth=status===401||status===403||/\b(?:401|403|unauthorized|forbidden)\b|token is invalid|invalid api[ _-]?key/iu.test(msg);
+   if(isAuth){
+    state.failures++;state.reason='auth_failed';state.until=now()+Math.max(cooldownMs,60000);lanes.set(key,state);
+    while(lanes.size>8)lanes.delete(lanes.keys().next().value);
+   }else if(error?.code==='TIMEOUT'||error?.details?.reason==='timeout'){
+    state.failures++;state.reason='timeout';state.until=state.failures>=2?now()+cooldownMs:0;lanes.set(key,state);
     while(lanes.size>8)lanes.delete(lanes.keys().next().value);
    }
    throw error;

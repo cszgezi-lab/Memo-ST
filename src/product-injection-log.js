@@ -25,13 +25,38 @@ const stageReason=v=>{
   if(v==='shared deadline exceeded'||v==='shared_deadline')return 'shared_deadline';
   if(v==='background_pending')return 'background_pending';
   if(v==='cooldown')return 'cooldown';
+  if(v==='auth_failed'||(typeof v==='string'&&(/\b(?:401|403|unauthorized|forbidden)\b|token is invalid|invalid api[ _-]?key/iu.test(v))))return 'auth_failed';
+  if(v==='rate_limited'||(typeof v==='string'&&(/\b429\b|rate[ _-]?limit|too many requests/iu.test(v))))return 'rate_limited';
+  if(v==='upstream_error')return 'upstream_error';
   if(v==='invalid_response'||v==='truncated_response'||v==='unknown_duplicate_or_invalid_score')return 'invalid_response';
   if(typeof v==='string'&&/^vector (adapter|result) (returned|is missing|has|contains)/.test(v))return 'invalid_response';
   return v?'other':null;
 };
 export const INJECTION_DETAIL_LABELS=Object.freeze({source_evidence_omitted:'原文限制片段放不下，整条省略，未退回可能漏条件的短摘要',source_evidence:'附带相关原文片段',full_character:'完整人物档案',current_field:'当前字段',excerpt:'相关正文片段',brief:'召回摘要',persona_budget:'人物预算上限暂缓',casual_mention_cap:'离场顺带提及字段限额',required_overflow:'必选字段超出人物预算',module_top_n:'同类能力字段上限'});
 const array=v=>Array.isArray(v)?v:[];
-const reasons=new Set(['重点事件(置顶)','重点事件命中','重点标记事件','近期事件','阶段脉络','远期关联事件','重点精记(置顶)','重点精记命中','近期细节(热层)','近期概况(温层)','在场人物关系演变','进行中长期伏笔','远期多信号加权召回','★重点标记事件','起源锚点事件','多人事实锚点','人物重要对话','人物身份匹配','人物档案全量','当前属性','人物预算暂缓','关键词匹配','标签匹配','分类检索','直接匹配本轮问题的记录','语义匹配','人物精确匹配','相关候选','解释已注入知情的明确关联事件','同源约定的原始事件','多楼同源细节的完整事件','原文补充未覆盖的检索细节','分别覆盖本轮的问题','相关性过低','重排相关性过低','离场顺带提及限额']);
+const reasonAliasMap=Object.freeze({
+  reunion_anchor:'重逢锚点',
+  thread_origin:'伏笔起源',
+  cast_link:'在场关联',
+  epistemic_target:'信息差核对',
+  thread_ref:'伏笔关联',
+  origin:'首次出现',
+  user_authored_exact:'手写备忘精确命中',
+  RECENT_OVERFLOW:'近期溢出归档',
+  原文细节补漏:'原文补充未覆盖的检索细节',
+});
+const reasons=new Set(['重点事件(置顶)','重点事件命中','重点标记事件','近期事件','阶段脉络','远期关联事件','重点精记(置顶)','重点精记命中','近期细节(热层)','近期概况(温层)','在场人物关系演变','进行中长期伏笔','远期多信号加权召回','★重点标记事件','起源锚点事件','多人事实锚点','人物重要对话','人物身份匹配','人物档案全量','当前属性','人物预算暂缓','关键词匹配','标签匹配','分类检索','直接匹配本轮问题的记录','语义匹配','人物精确匹配','相关候选','解释已注入知情的明确关联事件','同源约定的原始事件','多楼同源细节的完整事件','原文补充未覆盖的检索细节','分别覆盖本轮的问题','相关性过低','重排相关性过低','离场顺带提及限额','重逢锚点','伏笔起源','在场关联','信息差核对','伏笔关联','首次出现','手写备忘精确命中','近期溢出归档','关联专名','正文关联专名','归属概念共现','归属专名+概念']);
+const normalizeDecisionReason=raw=>{
+  const out=[];
+  for(const part of String(raw??'').split('、')){
+    const trimmed=part.trim();
+    if(!trimmed)continue;
+    const base=trimmed.split(/[:：]/u)[0].trim();
+    const mapped=reasonAliasMap[trimmed]??reasonAliasMap[base]??(reasons.has(trimmed)?trimmed:reasons.has(base)?base:'');
+    if(mapped&&!out.includes(mapped))out.push(mapped);
+  }
+  return out.join('、');
+};
 const scores=v=>Object.fromEntries(['keyword','vector','fusion','final'].map(k=>[k,typeof v?.[k]==='number'&&Number.isFinite(v[k])?v[k]:null]));
 const personaStats=v=>v&&typeof v==='object'?{prepared:v.prepared===true,textKind:v.textKind==='inserted_messages_and_fragments'?v.textKind:'selected_materials',replaced:num(v.replaced),supplemental:num(v.supplemental),...(v.coverage?{coverage:Object.fromEntries(['replacedEntries','replacedFragments','restoredFragments','replacedCardFields','rejectedProfiles','owned','shared','unresolved'].map(k=>[k,num(v.coverage[k])]))}:{}),profiles:array(v.profiles).slice(0,100).map(p=>({id:str(p.id,160),name:str(p.name,120),through:num(p.through),chars:num(p.chars),mode:p.mode==='replacement'?'replacement':'supplement'}))}:null;
 function storedEntry(e){
@@ -60,7 +85,7 @@ export function injectionEntry(input={}){
     quarantinedLinks:num(trace.evidence?.quarantinedLinks),
     dictionary:(trace.dictionary?.matched??[]).slice(0,12).map(t=>str(t.name,80)),tags:(trace.tags?.lanes??[]).slice(0,12).map(t=>str(t.tag,40)),
     evidenceOmitted:num(trace.packing?.decisions?.filter(d=>d.detail==='source_evidence_omitted').length),
-    decisions:(trace.packing?.decisions??[]).slice(0,200).map(d=>({id:str(d.id,160),title:str(d.title,160),status:['selected','duplicate','budget','limit','name_only','low_relevance'].includes(d.status)?d.status:'limit',reason:String(d.reason??'').split('、').filter(r=>reasons.has(r)).join('、'),...(Object.hasOwn(INJECTION_DETAIL_LABELS,d.detail)?{detail:d.detail}:{}),scores:scores(d.scores)})),
+    decisions:(trace.packing?.decisions??[]).slice(0,200).map(d=>({id:str(d.id,160),title:str(d.title,160),status:['selected','duplicate','budget','limit','name_only','low_relevance'].includes(d.status)?d.status:'limit',reason:normalizeDecisionReason(d.reason),...(Object.hasOwn(INJECTION_DETAIL_LABELS,d.detail)?{detail:d.detail}:{}),scores:scores(d.scores)})),
   };
 }
 export function createInjectionLog({workspace,onChange=()=>{}}){

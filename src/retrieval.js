@@ -491,8 +491,21 @@ async function invokeReranker(reranker, query, candidates, options, signal) {
     }
     return { candidates: kept, cutoffCandidates: cutoff, status: 'passed', attempted: true, scores: ranks, scale: gate.scale, maxNorm: gate.maxNorm };
   } catch (error) {
-    return { candidates, status: 'fallback', attempted: true, reason: error?.code === 'TIMEOUT' ? 'timeout' : error?.code==='RECALL_LANE_COOLDOWN'?'cooldown':error.message };
+    return { candidates, status: 'fallback', attempted: true, reason: classifyOnlineRecallError(error) };
   }
+}
+
+function classifyOnlineRecallError(error) {
+  if (error?.code === 'TIMEOUT' || error?.details?.reason === 'timeout') return 'timeout';
+  if (error?.code === 'RECALL_LANE_COOLDOWN') return error?.details?.priorReason === 'auth_failed' ? 'auth_failed' : 'cooldown';
+  const status = Number(error?.status ?? error?.details?.status);
+  const msg = String(error?.message ?? '');
+  if (status === 401 || status === 403 || /\b(?:401|403|unauthorized|forbidden)\b|token is invalid|invalid api[ _-]?key|authentication failed/iu.test(msg)) {
+    return 'auth_failed';
+  }
+  if (status === 429 || /\b429\b|rate[ _-]?limit|too many requests/iu.test(msg)) return 'rate_limited';
+  if (status >= 500 && status <= 599) return 'upstream_error';
+  return msg || 'other';
 }
 
 function recordEventIds(event, records) {
@@ -781,7 +794,7 @@ export async function retrieveMemories({
       }
     } catch (error) {
       throwIfAborted(signal);
-      const reason=error?.code==='RECALL_LANE_COOLDOWN'?'cooldown':error.message;
+      const reason = classifyOnlineRecallError(error);
       trace.vector = { status: 'fallback', reason };
       trace.fallbacks.push({ channel: 'vector', reason });
     } finally {

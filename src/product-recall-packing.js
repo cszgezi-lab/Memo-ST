@@ -1,7 +1,7 @@
 import { stableStringify, throwIfAborted, sha256 } from './utils.js';
 import { sameFactForRecall, explicitSubjectNames } from './product-person-profiles.js';
 import { tokenizeChinese } from './retrieval.js';
-import { dictionaryQuery, isScenePerson } from './product-dictionary.js';
+import { dictionaryQuery, isScenePerson, validTerm } from './product-dictionary.js';
 import { foldName } from './persona-identity.js';
 import { nameMentionAt } from './name-fold.js';
 import { sceneClockFromMessages } from './temporal.js';
@@ -203,6 +203,8 @@ const CONTRACT_RULE_RE=/<(?:output_contract|native_thinking_guidance|post_histor
 const MEMO_OWN_BLOCK_RE=/【在场(?:角色(?:动态 YAML 档案|互动表现与分寸)|人物(?:近况参考|相处近况))】|(?:^|\n)(?:记忆说明|近期事件|阶段脉络|远期速查|早先事件简目|未了事项|在场人物未知事项|重点精记|重点事件|关系演变)\s*:/u;
 
 const MAX_PROMPT_ACTORS = 4;
+const MAX_PROMPT_TOPICS = 6;
+const BOOK_TITLE_RE = /《([^《》\r\n]{2,32})》/gu;
 const fieldLine = /^\s*(?:[-*]\s*)?(?:"[^"]+"|'[^']+'|[\p{L}\p{N}_. /-]+)\s*[:=]/u;
 const promptHash = value => sha256(value).slice(0,24);
 
@@ -343,10 +345,55 @@ function promptActors(chunks,lexicon,present=[]) {
   return {triggeredCast,triggeredPairs};
 }
 
+function promptTopics(chunks,lexicon) {
+  const topicOwners = new Map();
+  for (const entry of lexicon?.entries ?? []) {
+    if (!entry || entry.disabled || entry.kind === '人物' || !entry.name || !validTerm(entry.name)) continue;
+    const ambiguous = new Set((entry.ambiguous ?? []).map(foldName));
+    for (const name of [entry.name, ...(entry.aliases ?? [])]) {
+      const term = String(name).normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ');
+      if ([...term].length < 2) continue;
+      const collision = ambiguous.has(foldName(term)) || (topicOwners.has(term) && topicOwners.get(term) !== entry.name);
+      topicOwners.set(term, collision ? null : entry.name);
+    }
+  }
+  const scores = new Map();
+  for (const part of chunks) {
+    const chunk = String(part.chunk ?? part);
+    if (!chunk) continue;
+    const weight = 1 / Math.sqrt(Math.max(16, chunk.length));
+    for (const m of chunk.matchAll(BOOK_TITLE_RE)) {
+      const title = String(m[1] ?? '').trim();
+      if ([...title].length >= 2 && [...title].length <= 32) {
+        scores.set(title, (scores.get(title) ?? 0) + weight * 1.25);
+      }
+    }
+    if (!topicOwners.size) continue;
+    const hits = [];
+    for (const [term, canonicalName] of topicOwners) {
+      if (!canonicalName) continue;
+      for (let i = chunk.indexOf(term); i >= 0; i = chunk.indexOf(term, i + term.length)) {
+        if ([...term].length >= 3 || nameMentionAt(chunk, term, i)) {
+          hits.push({ name: canonicalName, i, end: i + term.length });
+        }
+      }
+    }
+    if (!hits.length) continue;
+    hits.sort((a, b) => a.i - b.i || b.end - a.end);
+    let cursor = 0;
+    for (const h of hits) {
+      if (h.i < cursor) continue;
+      cursor = h.end;
+      scores.set(h.name, (scores.get(h.name) ?? 0) + weight);
+    }
+  }
+  return [...scores].sort((a, b) => b[1] - a[1]).slice(0, MAX_PROMPT_TOPICS).map(([name]) => name);
+}
+
 const PROMPT_TTL = 4;
 
 export function turnPromptDelta(blocks,prior,lexicon,turn,root=promptHash(blocks),present=[]) {
-  const empty={triggeredCast:[],triggeredPairs:[],deltaCount:0,scanned:0};
+  const empty={triggeredCast:[],triggeredPairs:[],triggeredTopics:[],deltaCount:0,scanned:0};
   const isSet=a=>Array.isArray(a) && a.every(v=>typeof v==='string' && /^[a-f0-9]{24}$/.test(v));
   const valid=isSet(prior?.hashes);
   const repeat=!!(valid && turn && prior.turn===turn);
@@ -379,7 +426,8 @@ export function turnPromptDelta(blocks,prior,lexicon,turn,root=promptHash(blocks
   }
   if (!live.length) return {...empty,next,step};
   const actors=promptActors(live,lexicon,typeof present==='function'?present():present);
-  return {...actors,next,step,deltaCount,scanned:live.length};
+  const triggeredTopics=promptTopics(live,lexicon);
+  return {...actors,triggeredTopics,next,step,deltaCount,scanned:live.length};
 }
 
 /**
@@ -461,7 +509,6 @@ export function resolveInjectionIndex(messages=[],position='before_last',{anchor
 }
 
 const QUOTED_SPEECH_RE=/\u201c[^\u201d]*\u201d|\u300c[^\u300d]*\u300d|\u300e[^\u300f]*\u300f|"[^"]*"|\u2018[^\u2019]*\u2019|(?<!\p{L})'[^'\n]+'(?!\p{L})/gu;
-const BOOK_TITLE_RE=/《([^《》\r\n]{2,32})》/gu;
 
 export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=[],focusQuery=''){
   const [primary,...secondary]=String(sceneContext??'').split(SCENE_BRANCH).map(s=>stripSceneHud(s).trim());
@@ -604,6 +651,27 @@ export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=
       for(const name of allMentionedPeople){
         const k=foldName(name);
         if(!presentSet.has(k))discussedSet.set(k,name);
+      }
+    }
+    // Also harvest non-person topics from recent positive quoted dialogue in primary scene
+    // (kept strictly out of presentPeople & discussedPeople so off-stage actors in speech never leak!).
+    if(!hasOwnUnrelatedTopic && !pureGreeting.test(focusText) && primary){
+      const rumorRe=/\b(?:heard|rumou?rs?|gossip|they say|unlike|compared (?:with|to))\b|\u542c\u8bf4|\u636e\u8bf4|\u4f20\u95fb|\u516b\u5366|\u636e\u4f20|\u542c\u95fb/iu;
+      const quotedLines=[];
+      for(const m of primary.matchAll(QUOTED_SPEECH_RE)){
+        const cleanedSpeech=clauses(m[0].slice(1,-1).trim()).filter(l=>!rumorRe.test(l)).join('\n');
+        if(cleanedSpeech)quotedLines.push(cleanedSpeech);
+      }
+      const recentSpeech=quotedLines.slice(-6).join('\n');
+      if(recentSpeech){
+        const scopedSpeech=overlapsScene
+          ? recentSpeech.split('\n').filter(c=>focusConcreteTopics.some(t=>c.toLocaleLowerCase().includes(t))).join('\n')
+          : recentSpeech;
+        if(scopedSpeech){
+          for(const m of scopedSpeech.matchAll(BOOK_TITLE_RE)){const title=m[1].trim();if(title)topicSet.set(foldName(title),title);}
+          const speechNonPeople=dictionaryQuery(scopedSpeech,{...dictionary,entries:nonPeople},{expandTopics:false,entityLimit:6});
+          for(const name of speechNonPeople.entities)topicSet.set(foldName(name),name);
+        }
       }
     }
   }

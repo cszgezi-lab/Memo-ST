@@ -88,7 +88,7 @@ function externalState({full=false}={}) {
     const result=JSON.stringify(values);return full||result.length<=4000?result:'所选外部状态过长，请缩小字段路径';
   }
 
-async function preview(query, { online = false, context='',characterContext=context,sceneContext='',playerSpeaker='',clock=null,snapshot=null,dossierPeople=[],dossierProfiles=[],excludeCardIds=null,includeDirectory=true,signal,publish=true,throughFloor=null,systemBlocks=[],triggeredCast=[],triggeredPairs=[] } = {}) {
+async function preview(query, { online = false, context='',characterContext=context,sceneContext='',playerSpeaker='',clock=null,snapshot=null,dossierPeople=[],dossierProfiles=[],excludeCardIds=null,includeDirectory=true,signal,publish=true,throughFloor=null,systemBlocks=[],triggeredCast=[],triggeredPairs=[],triggeredTopics=[] } = {}) {
     appScope.assertCurrent(); if(appScope.state.stale) throw new Error('正文已修改，先重新整理');
     if(appScope.currentMemoryMutation())throw appScope.pendingMemoryMutation();
     if (appScope.recallBusy&&!snapshot) throw new Error('记忆正在更新，请稍后检索');
@@ -124,7 +124,7 @@ async function preview(query, { online = false, context='',characterContext=cont
         const html=json.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
         return systemBlocks.some(text=>text.includes(json)||text.includes(html));
       }) ?? null : null;
-    const result = await recallMemory(cards, lookup, {...settings,storyDate:clock.date??'',sceneClock:clock}, { ...(online ? await retrievalAdapters(await selectRecallCardsAsync(cards, settings,{signal:op.signal})) : {}),signal:op.signal, indexCache: appScope.recallCache, scopeKey: stableStringify(recallScope()), revision, dictionary:snapshot?.dictionary??appScope.activeDictionary(),focusQuery:query,ordinaryQuery:context?[query,context].join('\n'):query,characterQuery:[query,characterContext].filter(Boolean).join('\n'),sceneContext,triggeredCast,triggeredPairs,dossierPeople,dossierProfiles,playerSpeaker:resolvedPlayerSpeaker,castingOverrides,customModules:appScope.state.modules,starredFloors:snapshot?.starredFloors??appScope.state.starredFloors??[],directoryOverrides:snapshot?.directoryOverrides??appScope.state.directoryOverrides??{},excludeCardIds,includeDirectory,liveChat,deliveredState,...(settings.skillEvidenceEnabled===true?{playerName}:{} ) });
+    const result = await recallMemory(cards, lookup, {...settings,storyDate:clock.date??'',sceneClock:clock}, { ...(online ? await retrievalAdapters(await selectRecallCardsAsync(cards, settings,{signal:op.signal})) : {}),signal:op.signal, indexCache: appScope.recallCache, scopeKey: stableStringify(recallScope()), revision, dictionary:snapshot?.dictionary??appScope.activeDictionary(),focusQuery:query,ordinaryQuery:context?[query,context].join('\n'):query,characterQuery:[query,characterContext].filter(Boolean).join('\n'),sceneContext,triggeredCast,triggeredPairs,triggeredTopics,dossierPeople,dossierProfiles,playerSpeaker:resolvedPlayerSpeaker,castingOverrides,customModules:appScope.state.modules,starredFloors:snapshot?.starredFloors??appScope.state.starredFloors??[],directoryOverrides:snapshot?.directoryOverrides??appScope.state.directoryOverrides??{},excludeCardIds,includeDirectory,liveChat,deliveredState,...(settings.skillEvidenceEnabled===true?{playerName}:{} ) });
     result.sceneClock=clock;
     result.trace.timings.backgroundWaitMs=backgroundWaitMs;
     if(backgroundFallback){result.degraded=true;result.trace.vector={status:'skipped',reason:'background_pending'};}
@@ -278,7 +278,12 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
           usedUnits:appScope.state.actual.usedUnits,
         }});
       }catch{/* 记时不得影响注入本身 */}
-      if (result.degraded) appScope.state.message = '本轮记忆已加入；在线检索未完全可用，召回可能不完整，请查看本轮注入。';
+      if (result.degraded) {
+        const authFailed = result.trace?.rerank?.reason === 'auth_failed' || result.trace?.vector?.reason === 'auth_failed';
+        appScope.state.message = authFailed
+          ? '本轮记忆已加入；重排或向量接口密钥失效（HTTP 401/403），已暂停在线请求并回退本地检索，请检查接口密钥。'
+          : '本轮记忆已加入；在线检索未完全可用，召回可能不完整，请查看本轮注入。';
+      }
       appScope.notify();
     } catch(error) { void appScope.reportError(error,{task:'recall',stage:'background'});audit(token===appScope.epoch?'failed':'changed',{query});if(token===appScope.epoch)appScope.setMessage('本轮记忆未加入请求：来源变化或检索失败'); }
   }
@@ -291,11 +296,12 @@ async function retrievalAdapters(cards) {
       let c, failure;
       try { c = appScope.client('embedding'); } catch (error) { failure = error; }
       const fingerprint = c ? sha256({endpoint:c.profile.url, model:c.profile.model}) : 'unconfigured';
+      const authTag = c?.profile ? sha256({authMode:c.profile.authMode, header:c.profile.apiKeyHeader, key:c.profile.apiKey}).slice(0, 12) : '';
       const bound = appScope.workspace;
       options.vectorAdapter = { embeddingSpace:fingerprint, search(args) {
         // Keep the circuit around the whole optional lane: its deadline also
         // covers index loading. Repeated failures must not tax every send.
-        return appScope.vectorLane(`${stableStringify(appScope.boundScope)}:${fingerprint}`,()=>searchVector(args),{signal:args.signal});
+        return appScope.vectorLane(`${stableStringify(appScope.boundScope)}:${fingerprint}:${authTag}`,()=>searchVector(args),{signal:args.signal});
       }};
       async function searchVector({query,limit,signal,tagLanes,categoryLanes,filter}) {
         if (failure) throw failure;
@@ -321,7 +327,8 @@ async function retrievalAdapters(cards) {
       options.reranker = async ({query,candidates,signal}) => {
         if (failure) throw failure;
         const documents=candidates.map(x=>{const record=x.record??x;return rerankDocument(record,recordDescription(record),query);});
-        const laneKey=sha256({scope:appScope.boundScope,url:c.profile.url,model:c.profile.model});
+        const authTag=c.profile?sha256({authMode:c.profile.authMode,header:c.profile.apiKeyHeader,key:c.profile.apiKey}).slice(0,12):'';
+        const laneKey=sha256({scope:appScope.boundScope,url:c.profile.url,model:c.profile.model,authTag});
         const result = await appScope.rerankLane(laneKey,()=>withTimeout(c.rerank({model:c.profile.model,query,documents,top_n:candidates.length},{signal}), appScope.rerankBudgetMs(), '重排请求'),{signal});
         if (!Array.isArray(result.results) || result.results.length !== candidates.length) throw new Error('重排结果数量不匹配');
         const seen=new Set();

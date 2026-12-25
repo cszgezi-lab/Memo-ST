@@ -280,50 +280,82 @@ export function selectColdDirectoryForRecall(directoryRows = [], {
   if (!eligible.length) return { lines: [], usedUnits: 0, rowCount: 0, foldedEraCount: 0 };
 
   const priority = r => demotedCardIds.has(r.id) || r.orphan || r.pinned || r.kind === 'focus' || r.starred ||
-    r.linked || r.asymmetric || r.salience >= 4;
+    r.linked || r.salience >= 4;
+  const hardPriority = r => demotedCardIds.has(r.id) || r.pinned || r.kind === 'focus';
   const rank = (a,b) => Number(demotedCardIds.has(b.id)) - Number(demotedCardIds.has(a.id)) ||
     priorityScore(b) - priorityScore(a) || b.endFloor - a.endFloor || String(a.id).localeCompare(String(b.id));
+
+  const headerUnits = 16;
+  let usedUnits = headerUnits;
+
   const priorityRows = eligible.filter(priority).sort(rank);
-  const reserved = priorityRows.filter(r => demotedCardIds.has(r.id) || r.pinned || r.kind === 'focus' || r.linked).length;
-  const keptPriority = priorityRows.slice(0,Math.min(maxLines,Math.max(24,reserved)));
-  const chosen = new Set(keptPriority);
-  const ordinaryRows = eligible.filter(r => !chosen.has(r));
-  const remainingSlots = Math.max(0,maxLines - keptPriority.length);
-  let selectedEntries = [];
+  const reserved = priorityRows.filter(r => hardPriority(r) || r.linked).length;
+  const candidatePriority = priorityRows.slice(0, Math.min(maxLines, Math.max(24, reserved)));
+  const candidatePrioritySet = new Set(candidatePriority);
+  const hasOrdinaryPool = eligible.some(r => !candidatePrioritySet.has(r));
+  // Reserve at least 40% of budgetUnits for timeline coverage when ordinary history exists,
+  // unless hard-pinned / focus / warm-overflow rows themselves need more.
+  const softPriorityCap = hasOrdinaryPool ? Math.max(headerUnits, Math.floor(budgetUnits * 0.6)) : budgetUnits;
+
+  const keptPriorityItems = [];
+  const chosenIds = new Set();
+  for (const row of candidatePriority) {
+    if (keptPriorityItems.length >= maxLines) break;
+    const line = formatColdDirectoryLine(row);
+    if (!line) continue;
+    const u = estimateUnits(line) + 3;
+    const limit = hardPriority(row) ? budgetUnits : softPriorityCap;
+    if (usedUnits + u > limit) continue;
+    keptPriorityItems.push({ row, line, u, isPriority: true });
+    chosenIds.add(row.id);
+    usedUnits += u;
+  }
+
+  // Any soft-priority rows skipped due to softPriorityCap rejoin ordinaryRows in chronological order
+  // so they still participate in era folding rather than vanishing from the timeline.
+  const ordinaryItems = [];
+  let totalOrdinaryUnits = 0;
+  for (const row of eligible) {
+    if (chosenIds.has(row.id)) continue;
+    const line = formatColdDirectoryLine(row);
+    if (!line) continue;
+    const u = estimateUnits(line) + 3;
+    ordinaryItems.push({ row, line, u, isPriority: false });
+    totalOrdinaryUnits += u;
+  }
+
+  const remainingSlots = Math.max(0, maxLines - keptPriorityItems.length);
+  const remainingBudget = Math.max(0, budgetUnits - usedUnits);
+  let selectedOrdinary = [];
   let foldedEraCount = 0;
 
-  if (!remainingSlots) {
-    selectedEntries = keptPriority;
-  } else if (ordinaryRows.length <= remainingSlots) {
-    selectedEntries = [...keptPriority, ...ordinaryRows];
-  } else {
-    // 2,000–3,000+ floor anti-bloat: keep latest ~16 cold batches at 1-per-batch,
-    // and fold older cold batches into condensed era summary rows!
-    const recentDirectCount = Math.min(16, Math.floor(remainingSlots * 0.55));
-    const recentDirect = recentDirectCount ? ordinaryRows.slice(-recentDirectCount) : [];
-    const olderPool = ordinaryRows.slice(0, ordinaryRows.length - recentDirectCount);
-    const eraSlots = Math.max(1, remainingSlots - recentDirect.length);
-    const groupSize = Math.max(2, Math.ceil(olderPool.length / eraSlots));
-
-    const foldedEras = [];
-    for (let i = 0; i < olderPool.length; i += groupSize) {
-      const chunk = olderPool.slice(i, i + groupSize);
+  const buildFoldedEras = (olderRows, eraSlots) => {
+    if (!olderRows.length) return { eras: [], count: 0 };
+    const groupSize = Math.max(2, Math.ceil(olderRows.length / Math.max(1, eraSlots)));
+    const eras = [];
+    let count = 0;
+    for (let i = 0; i < olderRows.length; i += groupSize) {
+      const chunk = olderRows.slice(i, i + groupSize);
       if (chunk.length === 1) {
-        foldedEras.push(chunk[0]);
+        eras.push(chunk[0]);
         continue;
       }
-      foldedEraCount++;
+      count++;
       const firstT = chunk.find(c => c.time)?.time ?? '';
       const lastT = [...chunk].reverse().find(c => c.time)?.time ?? '';
       const timeSpan = firstT && lastT && firstT !== lastT ? `${firstT}–${lastT}` : (firstT || lastT);
       const actors = [...new Set(chunk.flatMap(c => c.participants ?? []))].slice(0, 4);
-      const representatives = [...chunk].sort(rank).slice(0,2).sort((a,b) => a.startFloor - b.startFloor);
+      // Pick 2 representatives that span both halves of the folded era (preferring higher priorityScore within each half)
+      const mid = Math.max(1, Math.floor(chunk.length / 2));
+      const firstHalfBest = [...chunk.slice(0, mid)].sort((a, b) => priorityScore(b) - priorityScore(a) || a.startFloor - b.startFloor)[0];
+      const secondHalfBest = [...chunk.slice(mid)].sort((a, b) => priorityScore(b) - priorityScore(a) || b.endFloor - a.endFloor)[0];
+      const representatives = [firstHalfBest, secondHalfBest].filter(Boolean).sort((a, b) => a.startFloor - b.startFloor);
       const keyPoints = representatives.map(row => row.summary)
         .filter(Boolean)
         .filter((v, idx, a) => a.indexOf(v) === idx)
         .map(s => firstCleanSentence(s, 34))
         .join('；');
-      foldedEras.push({
+      const eraRow = {
         id: `era-${chunk[0].id}-${chunk.at(-1).id}`,
         kind: 'era',
         startFloor: chunk[0].startFloor,
@@ -333,51 +365,89 @@ export function selectColdDirectoryForRecall(directoryRows = [], {
         summary: keyPoints,
         starred: false,
         pinned: false,
-      });
+      };
+      const line = formatColdDirectoryLine(eraRow);
+      if (line) eras.push({ row: eraRow, line, u: estimateUnits(line) + 3, isPriority: false });
     }
-    selectedEntries = [...keptPriority, ...foldedEras, ...recentDirect];
+    return { eras, count };
+  };
+
+  if (remainingSlots > 0 && remainingBudget > 0 && ordinaryItems.length > 0) {
+    if (ordinaryItems.length <= remainingSlots && totalOrdinaryUnits <= remainingBudget) {
+      selectedOrdinary = ordinaryItems;
+    } else {
+      // Budget-aware folding: estimate how many lines actually fit in remainingBudget
+      // so long archives fold older history into continuous era rows instead of tail-truncating!
+      const avgUnits = totalOrdinaryUnits / ordinaryItems.length;
+      let fitSlots = Math.min(
+        remainingSlots,
+        ordinaryItems.length - 1,
+        Math.max(2, Math.floor(remainingBudget / Math.max(28, avgUnits * 1.08)))
+      );
+      if (fitSlots < 2 && ordinaryItems.length >= 2) fitSlots = 2;
+
+      const tryBuild = slots => {
+        const recentDirectCount = slots <= 1 ? slots : Math.min(16, Math.max(1, Math.floor(slots * 0.45)));
+        const recentDirect = recentDirectCount ? ordinaryItems.slice(-recentDirectCount) : [];
+        const olderRows = ordinaryItems.slice(0, ordinaryItems.length - recentDirectCount).map(x => x.row);
+        if (!olderRows.length) return { items: recentDirect, count: 0, units: recentDirect.reduce((s, x) => s + x.u, 0) };
+        const eraSlots = Math.max(1, slots - recentDirect.length);
+        const { eras, count } = buildFoldedEras(olderRows, eraSlots);
+        // Normalize any single-element chunk in `eras` that is still a raw row
+        const normEras = eras.map(e => e.line ? e : (() => {
+          const line = formatColdDirectoryLine(e);
+          return { row: e, line, u: estimateUnits(line) + 3, isPriority: false };
+        })()).filter(e => e.line);
+        const items = [...normEras, ...recentDirect];
+        const units = items.reduce((s, x) => s + x.u, 0);
+        return { items, count, units, eras: normEras, recentDirect };
+      };
+
+      let built = tryBuild(fitSlots);
+      // If folded lines are slightly longer than avgUnits, step down fitSlots once or twice so the whole timeline fits without holes!
+      while (built.units > remainingBudget && fitSlots > 2) {
+        const ratio = remainingBudget / Math.max(1, built.units);
+        const nextSlots = Math.max(2, Math.min(fitSlots - 1, Math.floor(fitSlots * ratio)));
+        fitSlots = nextSlots;
+        built = tryBuild(fitSlots);
+        if (fitSlots === 2) break;
+      }
+
+      if (built.units <= remainingBudget) {
+        selectedOrdinary = built.items;
+      } else {
+        // Ultra-tight budget fallback: interleave newest boundary & era spine so neither side is 100% starved
+        const picked = new Set();
+        let ordUsed = 0;
+        const eras = built.eras ?? [];
+        const recents = [...(built.recentDirect ?? [])].reverse();
+        const maxLen = Math.max(eras.length, recents.length);
+        for (let idx = 0; idx < maxLen; idx++) {
+          for (const candidate of [eras[idx], recents[idx]]) {
+            if (!candidate || picked.has(candidate)) continue;
+            if (keptPriorityItems.length + picked.size >= maxLines) break;
+            if (ordUsed + candidate.u > remainingBudget) continue;
+            picked.add(candidate);
+            ordUsed += candidate.u;
+          }
+        }
+        selectedOrdinary = built.items.filter(x => picked.has(x));
+      }
+      foldedEraCount = selectedOrdinary.filter(x => x.row.kind === 'era').length;
+    }
   }
 
-  selectedEntries.sort((a, b) => a.startFloor - b.startFloor || a.endFloor - b.endFloor);
-
-  // Pack within budgetUnits (prefer keeping priority + newest entries if budget is tight)
-  const formatted = selectedEntries
-    .map(row => ({
-      row,
-      line: formatColdDirectoryLine(row),
-      isPriority: priority(row),
-    }))
-    .filter(x => x.line.length > 0);
-
-  // Prioritize priority rows + most recent cold entries if budgetUnits < total
-  const headerUnits = 16;
-  let usedUnits = headerUnits;
-  const acceptedSet = new Set();
-
-  for (const item of [...formatted].sort((a,b) => rank(a.row,b.row))) {
-    if (!item.isPriority) continue;
-    if (acceptedSet.size >= maxLines) break;
-    const u = estimateUnits(item.line) + 3;
-    if (usedUnits + u > budgetUnits) continue;
-    acceptedSet.add(item);
-    usedUnits += u;
-  }
-  for (let i = formatted.length - 1; i >= 0; i--) {
-    const item = formatted[i];
-    if (acceptedSet.has(item)) continue;
-    if (acceptedSet.size >= maxLines) break;
-    const u = estimateUnits(item.line) + 3;
-    if (usedUnits + u > budgetUnits) continue;
-    acceptedSet.add(item);
-    usedUnits += u;
-  }
+  const acceptedItems = [...keptPriorityItems, ...selectedOrdinary]
+    .sort((a, b) => a.row.startFloor - b.row.startFloor || a.row.endFloor - b.row.endFloor);
+  usedUnits = acceptedItems.length
+    ? headerUnits + acceptedItems.reduce((s, x) => s + x.u, 0)
+    : 0;
 
   // Restore chronological order & deduplicate identical lines
   const seenLines = new Set();
   const finalLines = [];
   const renderedIds = [];
-  for (const item of formatted) {
-    if (!acceptedSet.has(item)) continue;
+  for (const item of acceptedItems) {
     if (seenLines.has(item.line)) continue;
     seenLines.add(item.line);
     finalLines.push(item.line);

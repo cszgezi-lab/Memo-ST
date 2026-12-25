@@ -198,7 +198,7 @@ export function renderThreadParts(record, cap = 260) {
   }
   if (longEvolved) {
     const omitted = mids.map(h => h.ref);
-    return { origin: '', progress: '', history: '', content: clipNarrative(latest, budget) || latest, omitted };
+    return { origin: '', progress: '', history: '', content: clipNarrative(latest, budget), omitted };
   }
   const pack = (origin, rows, progress, omitted = []) => {
     const history = rows.map(h => h.body).join('\n');

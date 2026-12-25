@@ -937,7 +937,7 @@ export async function buildPersonaBudgetPlan(attributePlan, settings, { focusQue
   };
 }
 
-export async function recallMemory(cards, query, settings, { vectorAdapter = null, reranker = null, signal, indexCache = null, scopeKey, revision, dictionary=null,focusQuery=query,ordinaryQuery=focusQuery,characterQuery=query,sceneContext='',dossierPeople=[],dossierProfiles=[],playerName='',playerSpeaker='',castingOverrides={},customModules=[],starredFloors=[],directoryOverrides={},excludeCardIds=null,includeDirectory=true,liveChat=null,deliveredState=null,triggeredCast=[],triggeredPairs=[] } = {}) {
+export async function recallMemory(cards, query, settings, { vectorAdapter = null, reranker = null, signal, indexCache = null, scopeKey, revision, dictionary=null,focusQuery=query,ordinaryQuery=focusQuery,characterQuery=query,sceneContext='',dossierPeople=[],dossierProfiles=[],playerName='',playerSpeaker='',castingOverrides={},customModules=[],starredFloors=[],directoryOverrides={},excludeCardIds=null,includeDirectory=true,liveChat=null,deliveredState=null,triggeredCast=[],triggeredPairs=[],triggeredTopics=[] } = {}) {
   if(settings.sceneClock)settings={...settings,storyDate:settings.sceneClock.status==='known'?settings.sceneClock.date??'':''};
   // Memo 2.0 Three-Tier YAML Recall route (default enabled in product settings)
   if(settings.memo2Enabled===true && settings.memo2YamlOutput!==false){
@@ -968,6 +968,7 @@ export async function recallMemory(cards, query, settings, { vectorAdapter = nul
       sceneContext,
       triggeredCast,
       triggeredPairs,
+      triggeredTopics,
       dossierPeople,
       playerName: playerName || playerSpeaker,
       castingOverrides,

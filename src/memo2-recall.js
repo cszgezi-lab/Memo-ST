@@ -275,6 +275,7 @@ export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = 
   };
   const direct = directTerms(cleanQuery, graph.events ?? []);
   const words = new Set();
+  const titleOnlyTwoCharTerms = new Set();
   if (cleanQuery.length >= 2 && typeof Intl.Segmenter === 'function') {
     const eventList = graph.events ?? [];
     const maxTwoCharDf = Math.max(4, Math.floor(eventList.length * 0.04));
@@ -283,13 +284,19 @@ export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = 
     for (const part of segments) {
       const word = foldName(part.segment);
       if (!part.isWordLike || !keepToken(word) || word.length > 12) continue;
-      if ([...word].length === 2 && !dictEntityTerms.has(word) && !conceptTerms.has(word) && !direct.includes(word)) {
+      if (cleanQuery.length <= 64 && [...word].length === 2 && !dictEntityTerms.has(word) && !conceptTerms.has(word) && !direct.includes(word)) {
         let df = 0;
+        let titleCueDf = 0;
         for (const ev of eventList) {
-          const blob = foldName(`${ev.title ?? ''} ${ev.description ?? ''}`);
-          if (blob.includes(word) && ++df > maxTwoCharDf) break;
+          const titleCueBlob = foldName(`${ev.title ?? ''} ${(ev.searchCues ?? []).join(' ')}`);
+          if (titleCueBlob.includes(word)) titleCueDf++;
+          const blob = `${titleCueBlob} ${foldName(ev.description ?? '')}`;
+          if (blob.includes(word)) df++;
         }
-        if (df > maxTwoCharDf) continue;
+        if (df > maxTwoCharDf) {
+          if (titleCueDf === 0 || titleCueDf > maxTwoCharDf) continue;
+          titleOnlyTwoCharTerms.add(word);
+        }
       }
       words.add(word);
       if (words.size >= 64) break;
@@ -310,6 +317,7 @@ export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = 
     direct,
     grams,
     words,
+    titleOnlyTwoCharTerms,
     dictHit,
   };
 }
@@ -524,8 +532,9 @@ export function buildActiveThreads(cards, activePeopleSet, queryTerms, canonical
 
 function threadOrigins(threads,events,expansion,canonical,compatible) {
   const out=[];
+  const carried = expansion.carriedTerms;
   if (expansion.explicitTitleRoots.length || expansion.ownerConceptPairs.length || expansion.direct.some(t=>!expansion.commonTerms.has(t)) ||
-      expansion.dictEntityTerms.some(t=>t!==expansion.player && !expansion.commonTerms.has(t))) return out;
+      expansion.dictEntityTerms.some(t=>t!==expansion.player && !expansion.commonTerms.has(t) && !carried?.has(t))) return out;
   const used=new Set();
   for (const thread of threads) {
     if (thread.ambiguous || !thread.strong.length) continue;
@@ -542,8 +551,8 @@ function threadOrigins(threads,events,expansion,canonical,compatible) {
             beat.hidden || beat.is_hidden || beat.salience<=2) continue;
         const participants=new Set((beat.participants??[]).map(n=>foldName(canonical(n))));
         const overlap=nonPlayer.filter(n=>participants.has(n)).length;
-        if (!overlap) continue;
         const source=Number.isSafeInteger(origin) && (sourceFloors(beat).includes(origin) || beat.first<=origin && origin<=beat.last);
+        if (!overlap && !(source && expansion.player && participants.has(expansion.player))) continue;
         candidates.push({card,beat,source,overlap,thread:key});
       }
     }
@@ -664,6 +673,7 @@ async function scoreColdAndFocusCandidates({
   }
   const personDf = new Map();
   const termDf = new Map();
+  const titleCueTermDf = new Map();
   const personEntries = (lexicon?.entries ?? []).filter(e => !e.disabled && e.kind === '人物');
   const personNameSet = new Set(personEntries.flatMap(e => [e.name, ...(e.aliases ?? [])]).map(foldName).filter(n => n.length >= 2));
   const dictEntitySet = new Set(expansion.dictEntityTerms ?? []);
@@ -677,12 +687,14 @@ async function scoreColdAndFocusCandidates({
   }
 
   for (const card of coldCards) {
-    const actors = new Set(fields(card).actorList);
+    const {actorList, blob, titleText, cuesText} = fields(card);
+    const actors = new Set(actorList);
     for (const a of actors) personDf.set(a, (personDf.get(a) ?? 0) + 1);
     if (!expansion.rareQueryTerms.length) continue;
-    const {blob} = fields(card);
+    const titleCueBlob = `${titleText} ${cuesText}`;
     for (const t of expansion.rareQueryTerms) {
       if (blob.includes(t)) termDf.set(t, (termDf.get(t) ?? 0) + 1);
+      if (titleCueBlob.includes(t)) titleCueTermDf.set(t, (titleCueTermDf.get(t) ?? 0) + 1);
     }
   }
 
@@ -700,8 +712,33 @@ async function scoreColdAndFocusCandidates({
   };
 
   // Non-person substantive terms from query
+  const carriedSet = expansion.carriedTerms ?? new Set();
   const topicTerms = expansion.rareQueryTerms.filter(t => !personNameSet.has(t));
+  const rawTopicTerms = topicTerms.filter(t => !carriedSet.has(t));
   const queryHasExplicitTopic = topicTerms.length > 0 || expansion.ownerConceptPairs.length > 0 || expansion.conceptTerms.length > 0;
+  const rawQueryHasExplicitTopic = rawTopicTerms.length > 0
+    || expansion.ownerConceptPairs.length > 0
+    || expansion.conceptTerms.some(t => !carriedSet.has(t));
+  const hasStrongQueryIntent = expansion.dictEntityTerms.some(t => !personNameSet.has(t))
+    || expansion.direct.some(t => !personNameSet.has(t))
+    || expansion.explicitTitleRoots.length > 0
+    || expansion.ownerConceptPairs.length > 0
+    || expansion.conceptTerms.length > 0
+    || expansion.associatedTitles.length > 0;
+  const rawHasStrongQueryIntent = expansion.dictEntityTerms.some(t => !personNameSet.has(t) && !carriedSet.has(t))
+    || expansion.direct.some(t => !personNameSet.has(t))
+    || expansion.explicitTitleRoots.length > 0
+    || expansion.ownerConceptPairs.length > 0
+    || expansion.conceptTerms.some(t => !carriedSet.has(t))
+    || expansion.associatedTitles.some(t => !carriedSet.has(t));
+  const weakSegmentedOnly = expansion.cleanQuery.length <= 64
+    && expansion.words.size > 0
+    && !hasStrongQueryIntent;
+  const rawWeakSegmentedOnly = expansion.cleanQuery.length <= 64
+    && expansion.words.size > 0
+    && !rawHasStrongQueryIntent;
+  const coldDirectTarget = expansion.direct.some(t => !expansion.commonTerms?.has(t));
+  expansion.weakCastOnly = weakSegmentedOnly;
   const originMap = graph?.entityOriginFloor ?? new Map();
 
   // Optional online vector / rerank fusion via existing retrieveMemories when available
@@ -833,7 +870,11 @@ async function scoreColdAndFocusCandidates({
       }
 
       if (!isFocus && expansion.commonTerms?.has(term) && !inTitle && !inCue) continue;
-      const df = termDf.get(term) ?? 1;
+      const isTitleOnlyTwoChar = Boolean(expansion.titleOnlyTwoCharTerms?.has(term));
+      if (isTitleOnlyTwoChar && !inTitle && !inCue) continue;
+      const df = (isTitleOnlyTwoChar && (inTitle || inCue))
+        ? (titleCueTermDf.get(term) ?? 1)
+        : (termDf.get(term) ?? 1);
       if (!isFocus && !historyIntent && !expansion.explicitTitleRoots.length && !expansion.ownerConceptPairs.length &&
           !dictEntitySet.has(term) && !personNameSet.has(term) && df>Math.max(1,corpusSize*0.2)) continue;
       const isDictEntity = dictEntitySet.has(term);
@@ -873,7 +914,13 @@ async function scoreColdAndFocusCandidates({
         const originF = originMap.get(term);
         if (originF !== undefined && cardFloor >= 0 && cardFloor === originF) isOriginEvent = true;
       }
-      if (isDictEntity || isConcept || (isRarePerson && (historyIntent || !queryHasExplicitTopic)) || (strongTermHits >= 2) || (strongTermHits >= 1 && (inTitle || inCue || charLen >= 3))) {
+      const isGroundedTitleTerm = (inTitle || inCue) && (titleCueTermDf.get(term) ?? df) <= Math.max(4, Math.floor(corpusSize * 0.04));
+      if (isGroundedTitleTerm && !facets.size && actorList.some(n => (expansion.player && n === expansion.player) || expansion.present?.has(n))) {
+        facets.add(`cue:${term}`);
+        if (!reasons.includes('关键词匹配')) reasons.push('关键词匹配');
+      }
+      const weakBigramOnly = weakSegmentedOnly && expansion.words.has(term) && !isDictEntity && !isConcept && !isRarePerson && !expansion.direct.includes(term) && charLen <= 2 && !isGroundedTitleTerm;
+      if (!weakBigramOnly && (isDictEntity || isConcept || isGroundedTitleTerm || (isRarePerson && (historyIntent || !queryHasExplicitTopic)) || (strongTermHits >= 2) || (strongTermHits >= 1 && (inTitle || inCue || charLen >= 3)))) {
         hasSubstantiveSignal = true;
       }
     }
@@ -955,7 +1002,8 @@ async function scoreColdAndFocusCandidates({
     }
     const bridge = expansion.bridges?.get(card.id);
     const coactor = actorList.some(n=>n!==expansion.player && expansion.present?.has(n));
-    const targeted = !expansion.commonTerms?.size && (queryHasExplicitTopic || expansion.words.size || expansion.explicitTitleRoots.length);
+    const hasColdTargetIntent = !rawWeakSegmentedOnly && (rawQueryHasExplicitTopic || expansion.words.size > 0 || expansion.explicitTitleRoots.length > 0);
+    const targeted = hasColdTargetIntent && (!expansion.commonTerms?.size || coldDirectTarget);
     const queryHit=hasSubstantiveSignal;
     const belief = expansion.epistemic?.get(card.id);
     if (belief) {
@@ -1020,7 +1068,7 @@ async function scoreColdAndFocusCandidates({
   // Ensures multi-topic queries (e.g. Owner+Concept A & Explicit Title B, or Person A & Person B)
   // get balanced coverage across all facets instead of one facet hogging all 8 slots.
   const topLocal = scored.find(hit => !hit.isFocus)?.score ?? 0;
-  const floorScore = expansion.words.size ? topLocal * 0.4 : 0;
+  const floorScore = expansion.words.size ? Math.min(5.5, topLocal * 0.4) : 0;
   const coldPoolScored = scored.filter(hit => !hit.isFocus && (hit.score >= floorScore || hit.facets.includes('epistemic_target') ||
     (hit.facets.length && hit.card.provenance?.linked && hit.card.provenance?.asymmetric && (hit.grounded || hit.card.starred))));
   const protectedHit = hit => hit.card.salience >= 4 || hit.card.provenance?.linked || hit.facets.includes('epistemic_target');
@@ -1152,6 +1200,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   dossierPeople = [],
   triggeredCast = [],
   triggeredPairs = [],
+  triggeredTopics = [],
   playerName = '',
   castingOverrides = {},
   customModules = [],
@@ -1274,13 +1323,113 @@ export async function recallMemoryMemo2(cards, query, settings, {
     }
   }
 
+  // Anchor Hot/Warm/Cold boundaries to latestSummarizedFloor (fixes F942 vs F860 gap!)
+  const storyCards = activeCards.filter(c => !c.isFocusArchive && ['events', 'summaryView'].includes(c.category));
+  const latestSummarizedFloor = storyCards.reduce((f, c) => Math.max(f, cardMaxFloor(c)), 0);
+  const hotSpan = Math.max(10, Number(settings.hotWindowFloors) || 50);   // ~25 rounds
+  const warmSpan = Math.max(hotSpan + 20, Number(settings.warmWindowFloors) || 200); // ~100 rounds
+  const hotCutoff = Math.max(0, latestSummarizedFloor - hotSpan + 1);
+  const warmCutoff = Math.max(0, latestSummarizedFloor - warmSpan + 1);
+
+  // Carry over newly triggered external/Worldbook non-person topics (`triggeredTopics`, zero 1-turn lag!)
+  // and active prior-scene non-person topics (`sceneSignals.sceneTopics`, ONLY when the player's own turn
+  // does not specify a concrete non-person topic, preserving anti-echo-chamber isolation on topic pivots!).
+  const knownPersonFoldSet = new Set(
+    (lexicon.entries ?? [])
+      .filter(e => !e.disabled && e.kind === '人物')
+      .flatMap(e => [e.name, ...(e.aliases ?? [])])
+      .map(foldName)
+      .filter(s => s.length >= 2)
+  );
+  const queryHasOwnConcreteTopic = expansion.explicitTitleRoots.length > 0
+    || expansion.ownerConceptPairs.length > 0
+    || expansion.conceptTerms.length > 0
+    || expansion.dictEntityTerms.some(t => !knownPersonFoldSet.has(t))
+    || expansion.direct.some(t => !knownPersonFoldSet.has(t));
+  const nonPersonEntries = (lexicon.entries ?? []).filter(e => !e.disabled && e.kind !== '人物' && e.name);
+  const isCasualTopicOverlap = tok => {
+    if (casualPeople.has(tok) || excludedCasualTerms.has(tok)) return true;
+    for (const ex of excludedCasualTerms) {
+      if (ex.length >= 2 && (tok.includes(ex) || ex.includes(tok))) return true;
+    }
+    return false;
+  };
+  const supplementalSources = [
+    ...(Array.isArray(triggeredTopics) ? triggeredTopics.slice(0, queryHasOwnConcreteTopic ? 4 : 6).map(topic => ({ topic, source: 'prompt_delta' })) : []),
+    ...(!queryHasOwnConcreteTopic ? (sceneSignals.sceneTopics ?? []).slice(0, 4).map(topic => ({ topic, source: 'scene' })) : []),
+  ];
+  const carriedTopics = [];
+  const carriedTermSet = new Set();
+  if (supplementalSources.length) {
+    const eventMeta = view.eventMeta ??= (graph.events ?? []).map(c => ({
+      maxFloor: cardMaxFloor(c),
+      isFocus: Boolean(c.isFocusArchive || c.isFocusEvent),
+      blob: foldName([c.title, c.location, c.description, ...(c.searchCues ?? [])].join(' ')),
+    }));
+    const coldEventBlobs = eventMeta.filter(m => m.isFocus || m.maxFloor < warmCutoff).map(m => m.blob);
+    const recentEventBlobs = eventMeta.filter(m => !m.isFocus && m.maxFloor >= warmCutoff).map(m => m.blob);
+    const maxColdTopicDf = Math.max(4, Math.floor(coldEventBlobs.length * 0.2));
+    const hasGroundedColdEvidence = (terms, sourceKind) => {
+      if (!coldEventBlobs.length || !terms.length) return false;
+      // Filter out ambient current-setting fixtures already covered in Hot/Warm recent events
+      // so routine daily turns in the current city/house never spam old cold events!
+      const maxRecentAllowed = sourceKind === 'prompt_delta' ? 2 : 0;
+      let recentDf = 0;
+      for (const blob of recentEventBlobs) {
+        if (terms.some(t => blob.includes(t)) && ++recentDf > maxRecentAllowed) return false;
+      }
+      let coldDf = 0;
+      for (const blob of coldEventBlobs) {
+        if (terms.some(t => blob.includes(t)) && ++coldDf > maxColdTopicDf) return false;
+      }
+      return coldDf > 0;
+    };
+    for (const { topic: rawTopic, source: sourceKind } of supplementalSources) {
+      const k = foldName(rawTopic);
+      if ([...k].length < 2 || STOP_QUERY_WORDS.has(k) || knownPersonFoldSet.has(k) || isCasualTopicOverlap(k)) continue;
+      const matchedEntry = nonPersonEntries.find(e => [e.name, ...(e.aliases ?? [])].some(a => foldName(a) === k));
+      const checkTerms = matchedEntry
+        ? [matchedEntry.name, ...(matchedEntry.aliases ?? [])].map(foldName).filter(s => [...s].length >= 2 && !isCasualTopicOverlap(s))
+        : [k];
+      if (!hasGroundedColdEvidence(checkTerms, sourceKind)) continue;
+      if (matchedEntry) {
+        const canonTopic = foldName(matchedEntry.name);
+        if (isCasualTopicOverlap(canonTopic)) continue;
+        if (!expansion.dictEntityTerms.includes(canonTopic)) {
+          expansion.dictEntityTerms.push(canonTopic);
+          carriedTermSet.add(canonTopic);
+        }
+        if (!expansion.rareQueryTerms.includes(canonTopic)) expansion.rareQueryTerms.push(canonTopic);
+        for (const alias of checkTerms) {
+          if (!expansion.conceptTerms.includes(alias)) {
+            expansion.conceptTerms.push(alias);
+            carriedTermSet.add(alias);
+          }
+        }
+        if (!carriedTopics.includes(matchedEntry.name)) carriedTopics.push(matchedEntry.name);
+      } else if (graph.entityOriginFloor.has(k)) {
+        if (!expansion.associatedTitles.includes(k)) {
+          expansion.associatedTitles.push(k);
+          carriedTermSet.add(k);
+        }
+        if (!carriedTopics.includes(rawTopic)) carriedTopics.push(rawTopic);
+      } else if (!expansion.rareQueryTerms.includes(k)) {
+        expansion.rareQueryTerms.push(k);
+        carriedTermSet.add(k);
+        if (!expansion.dictEntityTerms.includes(k)) expansion.dictEntityTerms.push(k);
+        if (!carriedTopics.includes(rawTopic)) carriedTopics.push(rawTopic);
+      }
+    }
+  }
+  expansion.carriedTerms = carriedTermSet;
+
   const commonTerms = new Set();
   if (!historyIntent && !expansion.explicitTitleRoots.length && !expansion.ownerConceptPairs.length && expansion.rareQueryTerms.length) {
     const corpus = view.corpus ??= graph.events.map(c=>foldName([c.title,c.location,c.description,...(c.searchCues??[]),...(c.participants??[])].join(' ')));
     const actors = new Set([...presentPeople,...pendingCast]);
     let concrete = false;
     for (const term of expansion.rareQueryTerms) {
-      if (actors.has(term) || activePeople.has(foldName(canonical(term)))) continue;
+      if (actors.has(term) || activePeople.has(foldName(canonical(term))) || expansion.titleOnlyTwoCharTerms?.has(term)) continue;
       let df=0;
       for (const body of corpus) if (body.includes(term) && ++df>corpus.length*0.05) break;
       if (df>Math.max(1,corpus.length*0.05)) commonTerms.add(term);
@@ -1290,14 +1439,6 @@ export async function recallMemoryMemo2(cards, query, settings, {
   }
   if (expansion.direct.some(t=>!activePeople.has(foldName(canonical(t))) && !commonTerms.has(t))) commonTerms.clear();
   expansion.commonTerms = commonTerms;
-
-  // Anchor Hot/Warm/Cold boundaries to latestSummarizedFloor (fixes F942 vs F860 gap!)
-  const storyCards = activeCards.filter(c => !c.isFocusArchive && ['events', 'summaryView'].includes(c.category));
-  const latestSummarizedFloor = storyCards.reduce((f, c) => Math.max(f, cardMaxFloor(c)), 0);
-  const hotSpan = Math.max(10, Number(settings.hotWindowFloors) || 50);   // ~25 rounds
-  const warmSpan = Math.max(hotSpan + 20, Number(settings.warmWindowFloors) || 200); // ~100 rounds
-  const hotCutoff = Math.max(0, latestSummarizedFloor - hotSpan + 1);
-  const warmCutoff = Math.max(0, latestSummarizedFloor - warmSpan + 1);
 
   const budgets=memo2Budgets(settings,includeDirectory);
   const {focusBudget,recentBudget,activeStateBudget,coldBudget,directoryBudget,envelope}=budgets;
@@ -1572,6 +1713,9 @@ export async function recallMemoryMemo2(cards, query, settings, {
     return [...expansion.direct,...expansion.explicitTitleRoots].some(t=>t!==who && !activePeople.has(t) && !knownPersonKeys.has(t) && !commonTerms.has(t) && text.includes(t));
   };
   let expiredGuards=0;
+  const positiveGuardQuery = foldName(expansion.cleanQuery).replace(/(?:\b(?:do\s+not|don't|never)\s+mention\b|\b(?:ignore|exclude|except|not|without)\b|别提|不提|不要提|不是|无关)/giu, ' ');
+  const positiveGuardTerms = expansion.rareQueryTerms.filter(t => !activePersonForms.has(t) && !commonTerms.has(t)
+    && (!/(?:^|\b)(?:do|not|don't|don|never|mention|ignore|exclude|except|without)(?:\b|$)|^(?:别提|不提|不要提|不是|无关)$/iu.test(t) || positiveGuardQuery.includes(t)));
   const guardFloors = new Map(guardCandidates.map(c=>[c,cardMaxFloor(c)]));
   for (const c of guardCandidates.sort((a,b)=>guardFloors.get(b)-guardFloors.get(a))) {
     const status = String(c.status ?? c.knowledgeStatus ?? '').toLowerCase();
@@ -1597,7 +1741,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     const factFold = foldName(fact);
     if (!isUserConfirmedKnown && event && (event.gap?.resolved || !targets.compatible(event,c))) continue;
     const proof = !isUserConfirmedKnown && targets.match(whoKey,fact,event,c);
-    const contentHit = expansion.rareQueryTerms.some(t => !activePersonForms.has(t) && !commonTerms.has(t) && factFold.includes(t)
+    const contentHit = positiveGuardTerms.some(t => factFold.includes(t)
       && (!expansion.words.has(t) || [...t].length >= 3 || floor >= warmCutoff || expansion.direct.includes(t) || expansion.dictEntityTerms.includes(t)))
       || expansion.associatedTitles.some(t => factFold.includes(t));
     const topicHit = proof && event?.searchCues?.some(cue=>expansion.rareQueryTerms.some(t=>
@@ -2182,7 +2326,9 @@ export async function recallMemoryMemo2(cards, query, settings, {
   }
   expansion.features = view.features ??= new WeakMap();
   expansion.present = presentPeople;
-  const bridgeQuery = commonTerms.size ? {...expansion,dictEntityTerms:expansion.dictEntityTerms.filter(t=>!commonTerms.has(t))} : expansion;
+  const bridgeQuery = (commonTerms.size || carriedTermSet.size)
+    ? {...expansion,dictEntityTerms:expansion.dictEntityTerms.filter(t=>!commonTerms.has(t) && !carriedTermSet.has(t))}
+    : expansion;
   const context = sceneBridges(bridgeQuery, coldEvents, presentPeople, loops, canonical, cleanPlayer, live.recentActors);
   expansion.epistemic = epistemicBridges(coldEvents,targets,chosenGuards,presentPeople,isContradictedLater,cardMaxFloor);
   expansion.bridges = context.bridges;
@@ -2349,11 +2495,12 @@ export async function recallMemoryMemo2(cards, query, settings, {
     card:reunion.card,reunion,score:0,reasons:['reunion_anchor'],facets:['reunion_anchor'],
   }));
   const origins=threadOrigins(chosenThreads,coldEvents,expansion,canonical,targets.compatible);
-  const originBudget=Math.floor(coldBudget*0.35);
+  const hasTopicColdHits = hits.some(h => h.queryHit && !commonTerms.size);
+  const originBudget=Math.floor(coldBudget*(hasTopicColdHits ? 0.35 : 0.5));
   let originUsed=0;
   const firstClaim=[...anchors,...origins.filter(h=>!expansion.reunion.has(h.card.id))];
   const planned=firstClaim.length?[...hits.filter(priorityCold),...firstClaim,...hits.filter(h=>!priorityCold(h))]:hits;
-  const multiTopic = expansion.words.size>0 && hits.length>=4;
+  const multiTopic = !expansion.weakCastOnly && expansion.words.size>0 && hits.length>=4;
   const overflow = toCold.map(card=>({card,score:0,reasons:['RECENT_OVERFLOW'],facets:[],overflow:true}));
   const queue = firstClaim.length ? [...planned,...overflow] :
     [...planned.filter(important),...overflow.filter(important),...overflow.filter(h=>!important(h)),...planned.filter(h=>!important(h))];
@@ -2378,11 +2525,12 @@ export async function recallMemoryMemo2(cards, query, settings, {
     const c = hit.card, keep = important(hit);
     if (covered.has(c.id)) continue;
     if (chosenCold.length>=budgets.coldRecallLimit) break;
+    const isAnchor = Boolean(hit.origin || hit.facets.includes('reunion_anchor'));
     const castOnly=hit.facets.includes('cast_link') && !hit.queryHit && !hit.facets.includes('epistemic_target');
     const missing=castOnly ? firstClaim.filter(a=>a.card.id!==c.id&&!covered.has(a.card.id)).length : 0;
     const reserve=Math.min(missing,Math.max(0,budgets.coldRecallLimit-chosenCold.length-1));
-    coldAllowance=coldBudget-Math.min(slotBudget*reserve,originBudget);
-    if (hit.origin) coldAllowance=Math.min(coldAllowance,coldUsed+originBudget-originUsed);
+    coldAllowance=coldBudget-Math.min(slotBudget*reserve,Math.max(0,originBudget-originUsed));
+    if (isAnchor) coldAllowance=Math.min(coldAllowance,coldUsed+Math.max(0,originBudget-originUsed));
     const remaining = coldAllowance-coldUsed;
     if (remaining<8) continue;
     const share = Math.floor(remaining/Math.max(1,planned.length-index));
@@ -2399,6 +2547,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       continue;
     }
     if (hit.facets.includes('reunion_anchor')) {
+      const before=coldUsed;
       const {beat,quotes}=hit.reunion;
       const proof=quotes.find(q=>hit.reunion.actors.includes(foldName(canonical(q.speaker))))??quotes[0];
       const slot=Math.min(remaining,Math.max(share,slotBudget));
@@ -2407,9 +2556,11 @@ export async function recallMemoryMemo2(cards, query, settings, {
         item.keyDialogues=[proof];
         if (item.body.includes(proof.text)) item.body=item.body.replace(proof.text,'').trim();
       }
-      if (tryCold(item)) continue;
-      if (proof && tryCold({...item,body:''})) continue;
-      if (!proof) tryCold({...item,body:cue(beat,32)});
+      if (!tryCold(item)) {
+        if (proof && tryCold({...item,body:''})) { /* packed quote proof */ }
+        else if (!proof) tryCold({...item,body:cue(beat,32)});
+      }
+      originUsed+=coldUsed-before;
       continue;
     }
     if (hit.overflow && !keep) {
@@ -2446,8 +2597,13 @@ export async function recallMemoryMemo2(cards, query, settings, {
     ...coldIds, ...hotIds, ...warmIds,
   ]);
   const demotedCardIds = new Set(toCold.filter(c => !coldIds.has(c.id)).map(c => c.id));
+  const preDirectoryUsed = focusUsed + recentUsed + activeUsed + coldUsed;
+  const directorySlack = Math.max(0, envelope - preDirectoryUsed - directoryBudget);
+  const directoryLoan = (directoryBudget > 0 && settings.directoryBudgetUnits == null && directorySlack > 64)
+    ? Math.min(directoryBudget, Math.floor(directorySlack * 0.65))
+    : 0;
   const coldDirectory = selectColdDirectoryForRecall(directoryRows, {
-    warmCutoff, excludedCardIds: alreadyExpandedIds, demotedCardIds, budgetUnits: directoryBudget, maxLines: 45,
+    warmCutoff, excludedCardIds: alreadyExpandedIds, demotedCardIds, budgetUnits: directoryBudget + directoryLoan, maxLines: 45,
   });
   const injected = new Set(coldDirectory.renderedIds ?? []);
   const spanInfo = c => ({
@@ -2583,6 +2739,8 @@ export async function recallMemoryMemo2(cards, query, settings, {
       secondaryPeople: sceneSignals.secondaryPeople.map(n=>foldName(canonical(n))),
       commonTermCount: commonTerms.size,
       triggeredCast: [...remote].map(canonical),
+      triggeredTopics: [...(triggeredTopics ?? [])],
+      carriedTopics,
       live: { delivered, tick: live.tick, asOf: live.asOf, pending: live.pending.size, closed: live.closed.size,
         overrides: live.facts.map(f => f.field), keepsakes: live.keepsakes?.length ?? 0 },
       activeRejected,
@@ -2626,7 +2784,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
         ownerConceptPairs: expansion.ownerConceptPairs.map(p => `${p.rawOwner}+${p.rawConcept}`),
       },
       budget: {
-        focusLoan,originBudget,originUsed,historyBudget,historyUsed,historyCount,
+        focusLoan,directoryLoan,originBudget,originUsed,historyBudget,historyUsed,historyCount,
         ...budgets,
         usedUnits,
         focusUsed,

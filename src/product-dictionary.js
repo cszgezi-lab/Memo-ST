@@ -7,6 +7,7 @@ const generic = /^(我|你|他|她|它|的|地|得|了|是|有|在|和|与|及|�
 export const termKinds = Object.freeze(['人物','地点','组织','物品','术语']);
 export const validTerm = v => clean(v).length >= 1 && clean(v).length <= 80 && /\p{L}/u.test(clean(v)) && !generic.test(clean(v));
 const roleLabel = /(?:门卫(?:大叔)?|守卫|看守|警卫|守门人|卫兵|哨兵|侍卫|保安|守军|值守雇员|全体学生|师生|学生及家长|小队|人员|组织|外联课|办事处|情报档案组|一系|^guards?)$/iu;
+const genericLocationTerm = /^(?:[一二三四五六七八九十百零东西南北上下前后内外左右中主侧偏底顶]+(?:楼|层|侧|翼|区|段|排|号|门|院|房|厅|室|间)?)*(?:客厅|卧室|寝室|书房|厨房|浴室|盥洗室|房间|单间|套间|包间|厢房|客房|柴房|库房|仓库|教室|讲堂|办公室|会议室|休息室|地下室|阁楼|走廊|长廊|回廊|楼梯|院子|小院|庭院|后院|前院|中庭|前庭|门厅|大厅|正厅|侧厅|偏厅|大堂|礼堂|宴会厅|餐厅|食堂|马厩|车库|车厢|船舱|甲板|帐篷|营帐|营地|山洞|洞穴|树林|森林|密林|草地|草坪|空地|广场|操场|街道|街口|巷口|巷子|胡同|门口|大门|正门|侧门|后门|窗边|河边|海边|湖边|山坡|山顶|山脚|山道|官道|小路|荒野|郊外|城外|城内|屋内|屋外|室内|室外)$/u;
 export function isScenePerson(entry) {
   return entry?.kind === '人物' && !entry.disabled && Boolean(entry.name) &&
     (Boolean(entry.personId || entry.profileId || entry.manual) || (validTerm(entry.name) && !roleLabel.test(clean(entry.name))));
@@ -142,6 +143,7 @@ export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}
     c.from,c.to,c.subject,c.speaker,
   ].filter(v=>typeof v==='string'&&validTerm(v)&&v!=='公开')))];
   const index=personIndex(names);
+  const personKeySet=new Set(names.map(key));
   for(const raw of cards){
     const evidence=[raw.description,raw.text,...(Array.isArray(raw.keyDialogues)?raw.keyDialogues:[]).flatMap(q=>typeof q==='string'?[q]:[q?.text,q?.to,q?.speaker])].filter(Boolean).join('\n');
     const card=enrichRetrievalMetadata(raw,evidence,names,index);
@@ -174,9 +176,30 @@ export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}
         words.set(id,prev);
       }
     }
+    const fullEvidence=[raw.title,raw.location,...(Array.isArray(raw.searchCues)?raw.searchCues:[]),evidence].filter(Boolean).join('\n');
     const projected=typeof card.location==='string'?clean(card.location):'';
-    if(projected&&projected.length<=24&&!/[。！？；（）()「」]/.test(projected)&&validTerm(projected)&&evidence.includes(projected)&&!card.entities.some(t=>key(t.name)===key(projected))){
-      card.entities=[...card.entities,{name:projected,kind:'地点',aliases:[],indexWords:[]}];
+    if(projected){
+      const locParts=projected
+        .replace(/[（(][^）)]*[）)]/gu,'、')
+        .split(/[、，,/\n]|(?:\s*(?:→|->|—|--)\s*)/gu)
+        .map(clean)
+        .filter(seg=>[...seg].length>=2&&seg.length<=24&&!/[。！？；（）()「」『』《》【】]/.test(seg)&&validTerm(seg)&&!roleLabel.test(seg)&&!genericLocationTerm.test(seg));
+      for(const seg of locParts){
+        const segKey=key(seg);
+        if(!personKeySet.has(segKey)&&fullEvidence.includes(seg)&&!card.entities.some(t=>key(t.name)===segKey)){
+          card.entities=[...card.entities,{name:seg,kind:'地点',aliases:[],indexWords:[]}];
+        }
+      }
+    }
+    if(automatic&&Array.isArray(raw.searchCues)){
+      for(const rawCue of raw.searchCues.slice(0,12)){
+        const cue=clean(String(rawCue??'')).replace(/^[《【「『"']|[》】」』"']$/gu,'').trim();
+        if([...cue].length<3||cue.length>24||/[，,。！？；：:\n（）()]/.test(cue)||!validTerm(cue)||roleLabel.test(cue)||genericLocationTerm.test(cue))continue;
+        const cueKey=key(cue);
+        if(personKeySet.has(cueKey)||rolePeople.some(p=>key(p)===cueKey)||card.entities.some(t=>key(t.name)===cueKey))continue;
+        if(!fullEvidence.includes(cue))continue;
+        card.entities=[...card.entities,{name:cue,kind:'术语',aliases:[],indexWords:[]}];
+      }
     }
     if(automatic)for(const term of normalizeTerms(card.entities)){
       const id=key(term.name),previous=words.get(id)??{...term,aliases:[],sources:[],manual:false,disabled:false};
