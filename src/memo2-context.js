@@ -153,7 +153,7 @@ export function verifiedLiveThread(record, live) {
 }
 
 const GAP_HEADER = /[（(]信息差[）)]\s*[:：]/u;
-const UNKNOWN = /不知|未知|未(?:曾)?得知|未察觉|未认出|不清楚|毫不知情|一无所知|未能探明|并不清楚|未能确认|误以为|误认|误判|误信|误把|误将|误解|误会|错以为|错认|以为|认定|深信|坚信|确信|认为|轻信|怀疑|疑心|猜疑|猜测|猜想|推测|推断|隐约觉得|\b(?:unaware|unknown|mistaken|not\s+aware|(?:does|did|do)\s+not\s+(?:know|reali[sz]e)|(?:does|did|do)n['’]t\s+know|suspects?|suspected|suspicious|unsure|thinks?|thought|misbelieves?|believes?|believed|assumes?|assumed|mistook|mistakes?|misunderstands?|misunderstood|doubts?)\b/iu;
+const UNKNOWN = /不知(?:道)?|未知|未(?:曾)?得知|未察觉|未认出|不清楚|毫不知情|一无所知|未能探明|并不清楚|未能确认|误以为|误认|误判|误信|误把|误将|误解|误会|错以为|错认|以为|认定|深信|坚信|确信|认为|轻信|怀疑|疑心|猜疑|猜测|猜想|推测|推断|隐约觉得|\b(?:unaware|unknown|mistaken|not\s+aware|(?:does|did|do)\s+not\s+(?:know|reali[sz]e)|(?:does|did|do)n['’]t\s+know|suspects?|suspected|suspicious|unsure|thinks?|thought|misbelieves?|believes?|believed|assumes?|assumed|mistook|mistakes?|misunderstands?|misunderstood|doubts?)\b/iu;
 const KNOWN = /确知|仅知|只知|已知|知道|得知|知晓|知情|知悉|察觉|了解|确认|不再怀疑|并未怀疑|没有怀疑|\b(?:knows?|knew|aware|learned|learnt|confirmed|no\s+longer\s+(?:suspects?|believes?))\b/iu;
 const MODIFIER = /(?:同时|而后|随后|已经|后来|刚刚|目前|至今|对此|依旧|仍然|完全|一直|始终|暂时|全然|现已|高度|强烈|暗中|隐约|暗自|错误地|错误|甚至|只是|似乎|可能|一度|其实|仍|还|尚|并|均|都|却|也|皆|虽|但|更|亦|已|则|对|仅|又|只|[:：]|\b(?:is|was|are|were|remains?|both|all|still|also|only|strongly|deeply|mistakenly|incorrectly|wrongly|falsely|firmly|now|already))$/iu;
 const GROUP_SUFFIX = /(?:兄妹|兄弟|姐妹|姐弟|姐弟俩|兄妹俩|兄弟俩|姐妹俩|父子|母子|父女|母女|夫妻|夫妇|一家|一行(?:人)?|等(?:人)?|二人|两人|众人|一方|们|\s+(?:and\s+(?:family|siblings)|et\s+al))$/iu;
@@ -320,14 +320,14 @@ export function pairGuardClues(guards,threads,people,events,cards,canonical,lexi
   const key=n=>foldName(canonical(text(n)));
   const forms=cache.forms ??= new Map();
   if (!forms.size) {
-    for (const e of lexicon.entries ?? []) {
+    for (const e of lexicon?.entries ?? []) {
       if (e.disabled || !e.name) continue;
       const id=foldName(e.name);
       const conflict=new Set(list(e.ambiguous).map(foldName));
       for (const word of [id,...list(e.aliases).map(foldName)]) {
-        if (!word || word.length<2) continue;
-        for(const token of [word,...word.split(/[\s.\u00b7\u30fb-]+/u)]){
-          if(token.length<2)continue;
+        if (!word || [...word].length<2) continue;
+        for (const token of [word,...word.split(/[\s.\u00b7\u30fb-]+/u)]) {
+          if ([...token].length<2) continue;
           forms.set(token,conflict.has(word)||conflict.has(token)||forms.has(token)&&forms.get(token)!==id ? null : id);
         }
       }
@@ -335,14 +335,9 @@ export function pairGuardClues(guards,threads,people,events,cards,canonical,lexi
   }
   const resolve=n=>{
     const word=foldName(text(n));
-    return forms.has(word)?forms.get(word):key(n);
+    return forms.has(word) && forms.get(word) ? forms.get(word) : key(n);
   };
   const source=cache.sources ??= new Map(cards.map(c=>[c.id,c]));
-  const includes=(s,word)=>{
-    if (!word) return false;
-    for(let i=s.indexOf(word);i>=0;i=s.indexOf(word,i+word.length)) if(nameMentionAt(s,word,i))return true;
-    return false;
-  };
   const observers=new Set(guards.filter(g=>!g.isUserConfirmed).map(g=>g.whoKey));
   for (const t of threads) {
     const r=t.record;
@@ -365,7 +360,9 @@ export function pairGuardClues(guards,threads,people,events,cards,canonical,lexi
   const priority=new Map();
   const participants=new Map();
   const known=new Map();
+  const beats=events.flatMap(e=>e.beats?.length ? e.beats : [e]);
   for (const g of guards) {
+    delete g.clue;
     if (g.isUserConfirmed) continue;
     const who=g.whoKey;
     if (!participants.has(who)) {
@@ -380,81 +377,45 @@ export function pairGuardClues(guards,threads,people,events,cards,canonical,lexi
         const people=latest?list(latest.knownBy):list(t.record.knownBy).length?t.record.knownBy:t.participants;
         return people.some(n=>resolve(n)===who);
       }));
-      known.set(who,events.filter(e=>!denied.has(e.id)&&list(e.knownBy).some(n=>resolve(n)===who)).sort((a,b)=>b.last-a.last));
+      known.set(who,beats.filter(beat=>!denied.has(beat.id) && list(beat.knownBy).some(n=>resolve(n)===who))
+        .sort((a,b)=>b.last-a.last));
     }
     const valid=r=>r && visible(r) && !r.ambiguous && !r.revoked && !r.expired && compatible(g.card,r)
       && (r.knownBy==null || Array.isArray(r.knownBy) && (!r.knownBy.length || r.knownBy.some(n=>resolve(n)===who)))
       && !list(r.awareness).some(a=>resolve(a.person??a.subject)===who && ['explicitly_unaware','mistaken'].includes(a.status??a.knowledgeStatus));
     const parent=g.event;
-    const ids=new Set([g.card.thread_id,...list(g.card.thread_ids),...list(parent?.provenance?.threads)].filter(Boolean));
-    const declared=g.target || g.card.target || parent?.gap?.target || parent?.target;
-    const parentId=parent?.id ?? g.card.eventRef;
-    const shared=r=>!!parentId && (r.eventRef===parentId || list(r.eventRefs).includes(parentId) || list(r.proof_refs).some(p=>refKey(p)===parentId));
-    const targets=new Set();
-    const target=resolve(declared);
-    if (target && target!==who) targets.add(target);
-    if (!text(declared)) {
-      const claim=foldName(g.text);
-      for (const [word,id] of forms) if (id && id!==who && includes(claim,word)) targets.add(id);
-      if (!targets.size) {
-        for (const n of [parent?.subject,parent?.object,...list(parent?.participants)]) {
-          const id=resolve(n);
-          if (id && id!==who && (n===parent?.subject || n===parent?.object || includes(foldName(parent?.title),foldName(n)))) targets.add(id);
-        }
-      }
-      if (!targets.size && parent) {
-        const body=foldName([parent.title,parent.description].filter(Boolean).join(' '));
-        const mentioned=new Set();
-        for (const [word,id] of forms) if (id && id!==who && includes(body,word)) mentioned.add(id);
-        if (mentioned.size===1) targets.add([...mentioned][0]);
-      }
-    }
-    const words=new Set(targets);
-    if (targets.size) for(const [word,id] of forms) if(targets.has(id))words.add(word);
-    const matches=s=>{
-      const value=foldName(text(s));
-      for(const word of words)if(includes(value,word))return true;
-      return false;
-    };
-    const clause=s=>{
-      const value=text(s);
-      return value.split(/(?<=[.!?;\u3002\uff01\uff1f\uff1b])|\n/u).find(matches)?.trim();
-    };
+    const parentBeat=parent?.beats?.length ? parent.beats.find(b=>b.id===g.card.eventRef) ?? (parent.beats.length===1 ? parent.beats[0] : null) : parent;
+    const threadRefs=r=>[r?.thread_id,...list(r?.thread_ids)].filter(Boolean);
+    const eventRefs=r=>[r?.eventRef,...list(r?.eventRefs),...list(r?.proof_refs)].map(refKey).filter(Boolean);
+    const ids=new Set([...threadRefs(g.card),...threadRefs(parentBeat ?? parent),...list(parentBeat?.provenance?.threads)].filter(Boolean));
+    const refs=new Set([parentBeat?.id ?? parent?.id,...eventRefs(g.card),...eventRefs(parentBeat ?? parent)].filter(Boolean));
+    const shared=r=>threadRefs(r).some(id=>ids.has(id)) || eventRefs(r).some(id=>refs.has(id));
+    const claims=g.text.split('）：').at(-1).split('；').map(part=>claimContent(part,who)).filter(Boolean);
     const use=(kind,id,proof)=>{
-      if (!id || !text(proof)) return;
+      const content=claimContent(proof,who);
+      if (!id || !content || claims.some(c=>content.includes(c) || c.includes(content))) return false;
       g.clue={kind,id,proof};
+      return true;
     };
     for (const t of participants.get(who)) {
       const r=t.record;
-      if (!valid(r) || !open(r)) continue;
-      const explicit=ids.has(identity(r)) || shared(r);
-      if(g.clue && !explicit)continue;
-      const proof=clause(t.content) || clause(t.title) || clause(r.content);
-      if (!explicit && !proof && !targets.has(resolve(r.target)) && !t.participants.some(n=>targets.has(resolve(n)))) continue;
-      use('thread',t.id,proof || t.progress || t.content || t.title);
-      if (explicit) break;
+      if (!valid(r) || !open(r) || !(ids.has(identity(r)) || shared(r))) continue;
+      if (use('thread',t.id,t.progress || t.content || t.title)) break;
     }
     if (g.clue) {
       if (!priority.has(g.clue.id)) priority.set(g.clue.id,priority.size);
       continue;
     }
-    for (const f of people.find(p=>key(p.subject)===who)?.facts ?? []) {
+    for (const f of people.find(p=>resolve(p.subject)===who)?.facts ?? []) {
       const r=source.get(f.source_ref);
       if (f.historical || !valid(r) || (f.holder||r.holder) && resolve(f.holder||r.holder)!==who) continue;
-      const proof=clause(f.value);
-      if (!proof && !ids.has(f.thread_ref) && !shared(r) && ![r.target,r.from,r.giver].some(n=>targets.has(resolve(n)))) continue;
-      use('fact',f.source_ref,proof || f.value);
-      break;
+      if ((ids.has(f.thread_ref) || shared(r)) && use('fact',f.source_ref,f.value)) break;
     }
-    if (g.clue || (!targets.size && !ids.size)) continue;
-    for (const e of known.get(who)) {
-      if (!valid(e) || e.id===parent?.id || e.id===g.card.eventRef ||
-          e.claim_id && e.claim_id===g.card.claim_id || scopedGap(e.infoGap,canonical(who))) continue;
-      const proof=clause(e.description) || clause(e.title) ||
-        (list(e.thread_ids).some(id=>ids.has(id)) ? text(e.title) : '');
-      if (!proof) continue;
-      use('event',e.id,proof);
-      break;
+    if (g.clue) continue;
+    for (const beat of known.get(who)) {
+      if (beat.id===parent?.id || beat.id===parentBeat?.id || beat.id===g.card.eventRef || !valid(beat) || !shared(beat) ||
+          beat.claim_id && beat.claim_id===g.card.claim_id || scopedGap(beat.infoGap,canonical(who))) continue;
+      if (use('event',beat.id,text(beat.description) || text(beat.title))) break;
     }
   }
   if (priority.size) {
@@ -732,7 +693,7 @@ export function annotateProvenance(events, foldedThreads) {
   return events;
 }
 
-export function reunionAnchors(events,recent,{present,pending,remote,pairs,player,canonical,starred}) {
+export function reunionAnchors(events,recent,{present,pending,remote,pairs,player,canonical,starred,warmCutoff=Infinity}) {
   const key=n=>foldName(canonical(n));
   const actors=beat=>unique([...list(beat.participants),...list(beat.actors)].map(key));
   const returning=new Set([...remote,...pending,...present]);
@@ -751,24 +712,31 @@ export function reunionAnchors(events,recent,{present,pending,remote,pairs,playe
   for (const card of events) {
     if (!visible(card)||card.ambiguous) continue;
     for (const beat of card.beats?.length?card.beats:[card]) {
-      if (!visible(beat)||beat.ambiguous||beat.salience!=null && Number(beat.salience)<=2) continue;
+      if (!visible(beat)||beat.ambiguous) continue;
       const cast=actors(beat);
       const returningCast=cast.filter(a=>returning.has(a)&&cast.some(b=>companion(a,b)));
-      if (!returningCast.length) continue;
+      const observers=unique([...list(beat.participants),...list(beat.knownBy)].map(key));
+      const subjects=beat.salience>=3 || beat.importance>=7
+        ? list(beat.subjects).map(key).filter(a=>returning.has(a) && observers.some(b=>a!==b && (b===player || present.has(b))))
+        : [];
+      if (!returningCast.length && !subjects.length) continue;
       const quotes=list(beat.keyDialogues).filter(verified);
       const linked=!!beat.provenance?.linked,star=!!starred(beat);
       const who=returningCast.filter(a=>linked || !scopedGap(beat.infoGap,canonical(a)) ||
         list(beat.knownBy).some(n=>key(n)===a) || quotes.some(q=>q.speaker && list(beat.knownBy).some(n=>key(n)===key(q.speaker))));
-      if (!who.length) continue;
       const weight=Math.max((Number(beat.salience)||0)/5,(Number(beat.importance)||0)/10);
-      if (weight<0.8 && !linked && !star && !quotes.length) continue;
-      const support=cast.filter(b=>who.some(a=>companion(a,b))).length;
-      candidates.push({card,beat,who,quotes,linked,star,weight,support});
+      const direct=(beat.salience==null || beat.salience>2) && (weight>=0.8 || linked || star || quotes.length);
+      const eligible=unique([...(direct ? who : []),...subjects]);
+      if (!eligible.length) continue;
+      const warm=beat.last>=warmCutoff && (beat.salience>=3 || beat.importance>=7);
+      const support=cast.filter(b=>eligible.some(a=>companion(a,b))).length;
+      candidates.push({card,beat,who:eligible,quotes,linked,star,weight,warm,support});
     }
   }
-  candidates.sort((a,b)=>Number(b.quotes.length>0)-Number(a.quotes.length>0) ||
+  candidates.sort((a,b)=>Number(b.warm)-Number(a.warm) ||
+    Number(b.quotes.length>0)-Number(a.quotes.length>0) ||
     b.weight-a.weight || Number(b.star)-Number(a.star) || Number(b.linked)-Number(a.linked) ||
-    b.support-a.support || b.beat.last-a.beat.last);
+    b.beat.last-a.beat.last || b.support-a.support);
   const perActor=new Map();
   for (const row of candidates) for (const actor of row.who) {
     const selected=perActor.get(actor)??[];
@@ -790,7 +758,8 @@ export function sceneBridges(expansion, events, people, loops, canonical, player
   const threads = list(loops).map(l => l.record ?? l).filter(t => open(t) && identity(t));
   if (events.some(c=>!c.provenance)) annotateProvenance(events,threads);
   const prefixes = new Map();
-  for (const c of events) for (const n of list(c.participants)) {
+  const indexedPeople = c => [...list(c.participants ?? c.actors), ...list(c.subjects)];
+  for (const c of events) for (const n of indexedPeople(c)) {
     const full = foldName(canonical(n));
     const first = foldName(String(n).split(/[·・]/u)[0]);
     if (first.length < 3 || first === full) continue;
@@ -808,7 +777,7 @@ export function sceneBridges(expansion, events, people, loops, canonical, player
   const keys = a => unique(a.map(canon));
   const actorDF = new Map();
   const mapped = events.map(card => {
-    const actors = keys(list(card.participants ?? card.actors));
+    const actors = keys(indexedPeople(card));
     for (const a of actors) actorDF.set(a,(actorDF.get(a) ?? 0)+1);
     return {card,actors};
   });
@@ -841,7 +810,7 @@ export function sceneBridges(expansion, events, people, loops, canonical, player
     const high = shared.filter(n=>actorDF.get(n)>Math.max(1,events.length*0.25));
     const known = keys(list(card.knownBy));
     const scoped = shared.some(n => {
-      const alias = list(card.participants).find(a=>canon(a)===n) ?? n;
+      const alias = indexedPeople(card).find(a=>canon(a)===n) ?? n;
       const short = String(alias).split(/[·・]/u)[0];
       return !!scopedGap(card.infoGap,alias) || short!==alias && canon(short)===n && !!scopedGap(card.infoGap,short) ||
         card.gap && !card.gap.resolved && canon(card.gap.actor ?? card.gap.who)===n && p.asymmetric;

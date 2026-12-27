@@ -53,6 +53,7 @@ function threadOrigins(threads,events,expansion,canonical,compatible) {
 
 export async function scoreColdAndFocusCandidates({
   coldCards,
+  warmCutoff,
   focusCards,
   expansion,
   graph,
@@ -81,10 +82,11 @@ export async function scoreColdAndFocusCandidates({
     const raw = card.description || card.recallSummary || '';
     const bodyText = foldName(card.aftermath ? raw + ' ' + card.aftermath : raw);
     const plain = !card.aftermath && raw === card.description ? bodyText : foldName(card.description ?? '');
-    const actorList = (card.participants ?? []).map(foldName);
-    const blob = foldName([card.title, ...(card.searchCues ?? card.tags ?? []), card.location, card.description].join(' '));
+    const subjects = (card.subjects ?? []).map(foldName);
+    const actorList = [...(card.participants ?? []).map(foldName), ...subjects];
+    const blob = foldName([card.title, ...(card.searchCues ?? card.tags ?? []), ...subjects, card.location, card.description].join(' '));
     const fullText = [titleText,cuesText,locText,bodyText,...actorList].join(' ');
-    const value = {cuesText,titleText,locText,bodyText,plain,actorList,blob,fullText};
+    const value = {cuesText,titleText,locText,bodyText,plain,actorList,subjects,blob,fullText};
     features.set(card,value);
     return value;
   }
@@ -94,6 +96,8 @@ export async function scoreColdAndFocusCandidates({
   const personEntries = (lexicon?.entries ?? []).filter(e => !e.disabled && e.kind === '人物');
   const personNameSet = new Set(personEntries.flatMap(e => [e.name, ...(e.aliases ?? [])]).map(foldName).filter(n => n.length >= 2));
   const dictEntitySet = new Set(expansion.dictEntityTerms ?? []);
+  const named = new Set((expansion.dictHit?.terms ?? []).map(t=>foldName(t.name)));
+  const warmOnStageActors = new Set(coldCards.filter(c=>c.isWarmCandidate).flatMap(c=>(c.participants ?? []).map(foldName)));
   const conceptTermSet = new Set(expansion.conceptTerms ?? []);
   const casualTermSet = new Set();
   for (const e of personEntries) {
@@ -206,7 +210,7 @@ export async function scoreColdAndFocusCandidates({
   const scored = [];
   for (const card of allSearchable) {
     const isFocus = Boolean(card.isFocusArchive);
-    const {cuesText,titleText,locText,bodyText,actorList,fullText} = fields(card);
+    const {cuesText,titleText,locText,bodyText,actorList,subjects,fullText} = fields(card);
     const cardFloor = cardMinFloor(card);
 
     let score = 0;
@@ -273,7 +277,7 @@ export async function scoreColdAndFocusCandidates({
       const localCue = cuesText.includes(term) && (card.beats ?? [card]).some(b =>
         (b.searchCues ?? []).some(cue => foldName(cue).includes(term)) &&
         foldName([b.title,b.description,b.location].join(' ')).includes(term));
-      const inCue = localCue;
+      const inCue = localCue || subjects.includes(term);
       const inTitle = titleText.includes(term);
       const inLoc = locText.includes(term);
       const inBody = bodyText.includes(term);
@@ -419,6 +423,21 @@ export async function scoreColdAndFocusCandidates({
     }
     const bridge = expansion.bridges?.get(card.id);
     const coactor = actorList.some(n=>n!==expansion.player && expansion.present?.has(n));
+    const warmSubject = Boolean(card.isWarmCandidate && (Number(card.salience)>=3 || Number(card.importance)>=7) &&
+      (coactor || actorList.includes(expansion.player)));
+    // An explicit question or recent warm revelation about an off-stage subject outranks passing mentions.
+    const subjectIndex = subjects.findIndex(n => n !== expansion.player && !casualPeople.has(n) && (
+      foldName(expansion.cleanQuery) === n ||
+      named.has(n) && (historyIntent || !hasStrongQueryIntent || warmSubject) ||
+      warmSubject && expansion.present?.has(n) && !warmOnStageActors.has(n)
+    ));
+    if (subjectIndex >= 0) {
+      score = Math.max(score, minThreshold);
+      hasSubstantiveSignal = true;
+      strongTermHits++;
+      facets.add('entity:' + subjects[subjectIndex]);
+      reasons.push('涉及人物:' + card.subjects[subjectIndex]);
+    }
     const hasColdTargetIntent = !rawWeakSegmentedOnly && (rawQueryHasExplicitTopic || expansion.words.size > 0 || expansion.explicitTitleRoots.length > 0);
     const targeted = hasColdTargetIntent && (!expansion.commonTerms?.size || coldDirectTarget);
     const queryHit=hasSubstantiveSignal;
@@ -449,6 +468,7 @@ export async function scoreColdAndFocusCandidates({
       if (origin?.linked) reasons.push('thread_ref');
     }
     if (!isFocus && !hasSubstantiveSignal) continue;
+    if (!isFocus && card.category === 'events' && cardMaxFloor(card) >= warmCutoff) score *= 1.3;
     const corroborated = coactor || bridge || (titleOrCueTermHits && expansion.direct.some(t=>fullText.includes(t)));
     if (!isFocus && card.category==='events' && expansion.words.size && !coactor && !facets.size &&
         !Number.isFinite(vec) && !Number.isFinite(rr)) {
@@ -594,11 +614,15 @@ export async function scoreAndPackFocus({
   sectionUnits,
 }) {
   if (!view.cold || view.cutoff !== warmCutoff) {
-    view.cold = consolidateEvolvingEvents(older, { includeFocus: false, lazySummary:true });
+    view.cold = consolidateEvolvingEvents(older, { includeFocus: false, lazySummary:true, lexicon });
     view.cutoff = warmCutoff;
   }
+  // Hot membership varies with the turn's budget and guards, even on a cache hit.
+  const warm = consolidateEvolvingEvents(recent.filter(c => !hotIds.has(c.id)), { includeFocus: false, lazySummary: true, lexicon });
+  for (const card of warm) card.isWarmCandidate = true;
   const coldPool = [
     ...view.cold,
+    ...warm,
     // Also allow searching archived/completed threads if queried directly
     ...activeCards.filter(c => c.category === 'commitmentChanges' && isTerminalThreadState(c.state) && cardMaxFloor(c) < warmCutoff),
     // Also allow searching legacy standalone awareness records ONLY when explicitly topic-matched and not already covered by Hot/Warm events.
@@ -629,10 +653,11 @@ export async function scoreAndPackFocus({
   const context = sceneBridges(bridgeQuery, coldEvents, presentPeople, loops, canonical, cleanPlayer, live.recentActors);
   expansion.epistemic = epistemicBridges(coldEvents,targets,chosenGuards,presentPeople,isContradictedLater,cardMaxFloor);
   expansion.bridges = context.bridges;
-  expansion.reunion = reunionAnchors(coldEvents,recent,{present:presentPeople,pending:pendingCast,remote,
-    pairs:triggeredPairs,player:expansion.player,canonical,starred:c=>isCardStarred(c,starredFloorSet)});
+  expansion.reunion = reunionAnchors(coldEvents,recent.filter(c=>hotIds.has(c.id)),{present:presentPeople,pending:pendingCast,remote,
+    pairs:triggeredPairs,player:expansion.player,canonical,starred:c=>isCardStarred(c,starredFloorSet),warmCutoff});
   const { focusHits, coldHits, trace: onlineTrace } = await scoreColdAndFocusCandidates({
     coldCards: coldPool,
+    warmCutoff,
     focusCards,
     expansion,
     graph,
@@ -664,6 +689,7 @@ export async function scoreAndPackFocus({
       time: cardTimeText(c),
       location: String(c.location ?? '').trim(),
       participants: c.participants ?? [],
+      subjects: c.subjects,
       evolutionSteps: evo,
       body: clipNarrative(rawFocusBody, 900, { beats: c.beats }),
       keyDialogues: dialogues,
@@ -733,7 +759,7 @@ export function packColdAndDirectory({
   directoryBudget,
   envelope,
   focusUsed,
-  recentUsed,
+  pruneWarmMembers,
   activeUsed,
   settings,
   sectionUnits,
@@ -754,7 +780,7 @@ export function packColdAndDirectory({
     }
     for (const q of item.keyDialogues??[]) coldQuotes.add(dialogueKey(q));
     chosenCold.push(item);
-    covered.add(item.id);
+    for (const id of item.card.memberIds ?? [item.id]) covered.add(id);
     coldUsed+=amount;
     return true;
   };
@@ -793,7 +819,7 @@ export function packColdAndDirectory({
   };
   for (const [index,hit] of queue.entries()) {
     const c = hit.card, keep = important(hit);
-    if (covered.has(c.id)) continue;
+    if ((c.memberIds ?? [c.id]).some(id=>covered.has(id))) continue;
     if (chosenCold.length>=budgets.coldRecallLimit) break;
     const isAnchor = Boolean(hit.origin || hit.facets.includes('reunion_anchor'));
     const castOnly=hit.facets.includes('cast_link') && !hit.queryHit && !hit.facets.includes('epistemic_target');
@@ -820,8 +846,10 @@ export function packColdAndDirectory({
       const before=coldUsed;
       const {beat,quotes}=hit.reunion;
       const proof=quotes.find(q=>hit.reunion.actors.includes(foldName(canonical(q.speaker))))??quotes[0];
-      const slot=Math.min(remaining,Math.max(share,slotBudget));
-      const item={...eventItem(beat,slot,true),...base,id:c.id,card:c,evolutionSteps:[]};
+      const warmBeat=beat.last>=warmCutoff;
+      const slot=Math.min(remaining,warmBeat?Math.max(share,slotBudget,560):Math.max(share,slotBudget));
+      const item={...eventItem(beat,slot,true),...base,id:c.id,card:c,...(warmBeat?{}:{evolutionSteps:[]})};
+      if (warmBeat && item.evolutionSteps.length) fitSteps(item,Math.max(96,Math.floor(slot/3)));
       if (proof) {
         item.keyDialogues=[proof];
         if (item.body.includes(proof.text)) item.body=item.body.replace(proof.text,'').trim();
@@ -836,7 +864,7 @@ export function packColdAndDirectory({
     if (hit.overflow && !keep) {
       const body = cue(c,32);
       if (body) tryCold({...base,id:c.id,card:c,title:clipNarrative(recordTitle(c),28),body,
-        knownBy:extractKnownBy(c),infoGap:visibleGap(c)});
+        participants:c.participants,subjects:c.subjects,knownBy:extractKnownBy(c),infoGap:visibleGap(c)});
       continue;
     }
     const room = Math.min(remaining,multiTopic?share:Math.max(950,share));
@@ -862,6 +890,7 @@ export function packColdAndDirectory({
   chosenCold.sort((a,b)=>rankCold(b)-rankCold(a)||b.score-a.score);
   if (chosenCold.length) coldUsed=sectionUnits({coldItems:chosenCold});
   const coldIds = new Set(chosenCold.flatMap(x => x.card.memberIds ?? [x.id]));
+  const recentUsed = pruneWarmMembers(coldIds);
   const alreadyExpandedIds = new Set([
     ...chosenFocus.flatMap(x => x.card.memberIds ?? [x.id]),
     ...coldIds, ...hotIds, ...warmIds,
@@ -893,6 +922,7 @@ export function packColdAndDirectory({
   };
   return {
     chosenCold,
+    recentUsed,
     coldUsed,
     originBudget,
     originUsed,

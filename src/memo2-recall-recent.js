@@ -48,7 +48,7 @@ export function packRecentHotAndWarm({
     return {
       id:c.id, card:c, title:recordTitle(c),
       status:c.eventStatus || '', time:c.updatesEventId ? extractLatestPointTime(cardTimeText(c)) : cardTimeText(c),
-      location:String(c.location ?? '').trim(), participants:c.participants ?? [],
+      location:String(c.location ?? '').trim(), participants:c.participants ?? [], subjects:c.subjects,
       evolutionSteps:novelEvolutionSteps(rawSteps, excerpt.body),
       ...excerpt,
       knownBy:extractKnownBy(c), infoGap:visibleGap(c),
@@ -121,7 +121,7 @@ export function packRecentHotAndWarm({
   };
   const upgraded = new Set(), warmExtra = new Map();
   const dialoguesOf = c => distinctDialogues(sanitizeKeyDialogues([...(c.keyDialogues??[]),...(c.focusDialogues??[])]));
-  const renderWarm = members => {
+  const renderWarm = (members, promotedIds) => {
     const groups = [];
     for (const c of [...members].sort((a, b) => a.first - b.first || a.last - b.last)) {
       let g = groups.at(-1);
@@ -130,10 +130,11 @@ export function packRecentHotAndWarm({
         groups.push(g);
       }
       g.end = Math.max(g.end, c.last);
-      g.beats.push(c);
+      // A promoted beat still connects its batch, without contributing text or coverage.
+      if (!promotedIds?.has(c.id)) g.beats.push(c);
     }
     const seen=new Set();
-    return groups.map(({ batchId, beats }) => {
+    return groups.filter(g=>g.beats.length).map(({ batchId, beats }) => {
       const last = [...beats].sort(newest)[0];
       const time = extractLatestPointTime(cardTimeText(last));
       const summary = beats.map(c => [cue(c, upgraded.has(c.id)?96:32),warmExtra.get(c.id)?.body].filter(Boolean).join('\n')).join('\n');
@@ -241,18 +242,35 @@ export function packRecentHotAndWarm({
   }
   const warmIds = new Set(warmMembers.map(c=>c.id));
   const toCold = recent.filter(c=>!hotIds.has(c.id) && !warmIds.has(c.id)).sort(protectedFirst);
+  const pruneWarmMembers = promotedIds => {
+    for (const id of promotedIds) warmIds.delete(id);
+    if (warmIds.size === warmMembers.length) return recentUsed;
+    chosenWarm.splice(0,chosenWarm.length,...renderWarm(warmMembers,promotedIds));
+    warmMembers.splice(0,warmMembers.length,...warmMembers.filter(c=>warmIds.has(c.id)));
+    recentUsed=recentCost(chosenHot,chosenWarm);
+    // Removing a batch's last beat can reveal a longer story time.
+    while (recentUsed>recentBudget && warmMembers.length) {
+      const removed=warmMembers.pop();
+      warmIds.delete(removed.id);
+      toCold.push(removed);
+      chosenWarm.splice(0,chosenWarm.length,...renderWarm(warmMembers));
+      recentUsed=recentCost(chosenHot,chosenWarm);
+    }
+    return recentUsed;
+  };
   return {
     recent,
     older,
     hotCandidates,
     warmCandidates,
     warmMembers,
+    pruneWarmMembers,
     chosenHot,
     chosenWarm,
     hotIds,
     warmIds,
     toCold,
-    recentUsed,
+    get recentUsed() { return recentUsed; },
     protect,
     visibleGap,
     eventItem,

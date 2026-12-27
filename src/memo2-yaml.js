@@ -65,6 +65,7 @@ const EVENT_FIELD_ALIASES = new Map([
   ['时间', 'time'], ['故事时间', 'time'], ['time', 'time'],
   ['地点', 'location'], ['location', 'location'],
   ['参与人', 'participants'], ['参与人物', 'participants'], ['人物', 'participants'], ['participants', 'participants'],
+  ['涉及人物', 'subjects'], ['关联人物', 'subjects'], ['提及人物', 'subjects'], ['subjects', 'subjects'],
   ['检索线索', 'searchCues'], ['线索', 'searchCues'], ['标签', 'searchCues'], ['关键词', 'searchCues'], ['searchCues', 'searchCues'],
   ['演变', 'evolution'], ['演变过程', 'evolution'], ['经过要点', 'evolution'], ['前后经过', 'evolution'], ['脉络', 'evolution'], ['时间轴', 'evolution'], ['evolution', 'evolution'],
   ['经过', 'body'], ['完整经过', 'body'], ['详情', 'body'], ['内容', 'body'], ['概述', 'body'], ['现状', 'body'], ['body', 'body'],
@@ -141,7 +142,7 @@ const DIALOGUE_SUBFIELD_ALIASES = new Map([
   ['楼层', 'floors'], ['依据楼层', 'floors'], ['floors', 'floors'],
 ]);
 
-const LIST_FIELDS = new Set(['participants', 'searchCues', 'knownBy', 'pair', 'keyDialogues', 'evolution', 'thread_ids', 'source_spans', 'source_refs', 'quote_refs', 'proof_refs']);
+const LIST_FIELDS = new Set(['participants', 'subjects', 'searchCues', 'knownBy', 'pair', 'keyDialogues', 'evolution', 'thread_ids', 'source_spans', 'source_refs', 'quote_refs', 'proof_refs']);
 
 export function validThreadId(raw) {
   return typeof raw === 'string' && /^[\p{L}\p{N}_.:/-]{1,192}$/u.test(raw) ? raw : '';
@@ -942,6 +943,7 @@ export function renderRecallYaml({
         ['时间', item.time],
         ['地点', item.location],
         ['参与人', item.participants],
+        ['涉及人物', item.subjects],
         ['经过要点', novelEvolutionSteps(item.evolutionSteps, item.body)],
         ['经过', item.body],
         ['关键原话', item.keyDialogues],
@@ -988,6 +990,7 @@ export function renderRecallYaml({
           ['时间', micro.time],
           ['地点', micro.location],
           ['参与人', micro.participants],
+          ['涉及人物', micro.subjects],
           ['经过要点', novelEvolutionSteps(micro.evolutionSteps, micro.body)],
           ['经过', micro.body],
           ['关键原话', micro.keyDialogues],
@@ -1012,19 +1015,23 @@ export function renderRecallYaml({
     blocks.push(lines.join('\n'));
   }
 
+  let guardBlock;
   if (relationships.length || diyItems.length || characterFacts.length || epistemicGuards.length) {
     const lines = ['人物与关系:'];
     if (relationships.length) {
       lines.push('  关系演变:');
       for (const rel of relationships) {
-        lines.push(`    - 双方: ${yamlInlineList(rel.pair)}`);
+        lines.push(`    - 双方: ${yamlInlineList(rel.pair.map(stripProvenanceFloors))}`);
         if (rel.chain) {
           const rendered = yamlField('前后经过', rel.chain, 6);
           if (rendered) lines.push(rendered);
         }
-        if (rel.latest) {
-          const rendered = yamlField('最新阶段', rel.latest, 6);
-          if (rendered) lines.push(rendered);
+        const latest = stripProvenanceFloors(rel.latest);
+        const time = stripProvenanceFloors(rel.latestTime);
+        const stale = rel.isPreWarm ? '（早先记录，此后未再更新）' : '';
+        if (latest) lines.push(yamlField('最新阶段', time ? latest : latest + stale, 6));
+        if (time && (rel.isPreWarm || !latest.includes(time))) {
+          lines.push(yamlField('记录时间', time + stale, 6));
         }
         if (rel.knownBy?.length) {
           const rendered = yamlField('知情', rel.knownBy, 6);
@@ -1069,9 +1076,7 @@ export function renderRecallYaml({
     if (past) lines.push(past);
     if (epistemicGuards.length) {
       lines.push('  在场人物未知事项:');
-      for (const g of epistemicGuards) {
-        lines.push(`    - ${stripProvenanceFloors(g.text)}`);
-      }
+      guardBlock = blocks.length;
     }
     blocks.push(lines.join('\n'));
   }
@@ -1119,6 +1124,7 @@ export function renderRecallYaml({
         ['时间', item.time],
         ['地点', item.location],
         ['参与人', item.participants],
+        ['涉及人物', item.subjects],
         ['经过要点', novelEvolutionSteps(item.evolutionSteps, item.body)],
         ['经过', item.body],
         ['关键原话', item.keyDialogues],
@@ -1170,6 +1176,17 @@ export function renderRecallYaml({
     blocks.push(`当前状态参照: ${stripProvenanceFloors(externalState)}`);
   }
 
+  if (epistemicGuards.length) {
+    const guards = epistemicGuards.map(g => stripProvenanceFloors(g.text));
+    const rendered = [...blocks, ...guards].join('\n').replace(/\s+/gu, ' ');
+    const seen = new Set();
+    for (const [i, g] of epistemicGuards.entries()) {
+      const proof = stripProvenanceFloors(g.clue?.proof).replace(/\s+/gu, ' ');
+      const append = proof && !seen.has(proof) && !rendered.includes(proof);
+      blocks[guardBlock] += `\n    - ${guards[i]}${append ? `（其已知表象：${proof}）` : ''}`;
+      if (append) seen.add(proof);
+    }
+  }
   const rawOutput = blocks.filter(Boolean).join('\n\n');
   return cleanMemo2RenderedBlock(rawOutput, { enabled: proseCleanEnabled !== false });
 }
@@ -1201,6 +1218,7 @@ export function renderSummaryStateSnapshot({
       if (ev.status) lines.push(`    状态: ${ev.status}`);
       if (ev.time) lines.push(`    时间: ${ev.time}`);
       if (ev.participants?.length) lines.push(`    参与人: ${yamlInlineList(ev.participants)}`);
+      if (ev.subjects?.length) lines.push(`    涉及人物: ${yamlInlineList(ev.subjects)}`);
       if (ev.knownBy?.length) lines.push(`    知情人: ${yamlInlineList(ev.knownBy)}`);
       if (ev.summary) {
         const sLine = yamlField('现状概要', ev.summary, 4, { stripFloors: false });

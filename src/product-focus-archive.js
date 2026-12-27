@@ -7,6 +7,7 @@
 import { makeId, clone } from './utils.js';
 import { memo2ResponseContent } from './summary-armor.js';
 import { parseCompleteMemo2Yaml, parseInlineList, priorityValue, threadIds } from './memo2-yaml.js';
+import { eventSubjects } from './memo2-schema.js';
 import { MEMO2_FOCUS_SYSTEM_PROMPT, extractCleanNarrativeText } from './memo2-summary.js';
 import { cleanMemo2Prose } from './memo2-prose-cleaner.js';
 import { foldName } from './persona-identity.js';
@@ -49,6 +50,7 @@ export function normalizeFocusArchive(input = {}) {
     time: String(input.time ?? '').trim(),
     location: String(input.location ?? '').trim(),
     participants,
+    ...(input.subjects != null ? { subjects: eventSubjects(parseInlineList(input.subjects), participants) } : {}),
     searchCues,
     evolutionSteps,
     body,
@@ -87,6 +89,7 @@ export function projectFocusArchiveCards(archives = []) {
       item.time,
       item.location,
       item.participants.join(' '),
+      item.subjects?.join(' '),
       item.searchCues.join(' '),
       fullDesc,
       item.infoGap,
@@ -114,6 +117,7 @@ export function projectFocusArchiveCards(archives = []) {
       searchText,
       localSearchText: searchText,
       participants: clone(item.participants),
+      ...(item.subjects ? { subjects: item.subjects } : {}),
       location: item.location || undefined,
       temporal: item.time ? { occurredAt: item.time } : undefined,
       tags: clone(item.searchCues),
@@ -250,6 +254,7 @@ export function parseFocusSummaryResponse(rawText, { startIndex = null, endIndex
     time: src.time || '',
     location: Array.isArray(src.location) ? src.location.join('、') : (src.location || ''),
     participants: src.participants ?? targetMeta?.participants ?? [],
+    subjects: src.subjects,
     searchCues: src.searchCues ?? [],
     evolutionSteps,
     body: clean(src.body || src.summary || ''),

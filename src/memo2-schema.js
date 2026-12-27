@@ -11,6 +11,8 @@ import { scopedGap } from './memo2-context.js';
 import { clipNarrative, clipItemList } from './memo2-render.js';
 import { sourceFloors, narrativeText, recordTitle } from './product-narrative.js';
 import { factKey, factValue } from './product-person-profiles.js';
+import { nameMentionAt } from './name-fold.js';
+import { isScenePerson } from './product-dictionary.js';
 import { foldName } from './persona-identity.js';
 import { hasSpeechEvidence } from './memory-evidence.js';
 
@@ -73,6 +75,49 @@ function lastObserved(row) {
 
 function unique(values) {
   return [...new Set(values.filter(Boolean))];
+}
+
+export function eventSubjects(values, participants, names = new Map()) {
+  const canonical = n => names.get(foldName(n)) ?? n;
+  const seen = new Set(participants.map(n => foldName(canonical(n))));
+  return values.map(canonical).filter(n => {
+    const key = foldName(n);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+// Build once per projection. Null marks a spelling shared by multiple owners.
+function subjectNames(lexicon) {
+  const names = new Map();
+  for (const e of (lexicon?.entries ?? []).filter(isScenePerson)) {
+    const ambiguous = new Set((e.ambiguous ?? []).map(foldName));
+    for (const form of [e.name, ...(e.aliases ?? [])]) {
+      const word = foldName(form);
+      if ([...word].length < 2) continue;
+      for (const token of [word, ...word.split(/[\s.\u00b7\u30fb-]+/u)]) {
+        if ([...token].length < 2) continue;
+        const conflict = ambiguous.has(word) || ambiguous.has(token) || names.has(token) && names.get(token) !== e.name;
+        names.set(token, conflict ? null : e.name);
+      }
+    }
+  }
+  return names;
+}
+
+function mentionedSubjects(beat, names) {
+  const fields = [beat.title, ...(beat.searchCues ?? []), ...(beat.evolutionSteps ?? [])].filter(Boolean).map(foldName);
+  const found = [];
+  for (const [word, name] of names) {
+    if (name && fields.some(s => {
+      for (let i=s.indexOf(word); i>=0; i=s.indexOf(word,i+word.length)) {
+        if (nameMentionAt(s,word,i)) return true;
+      }
+      return false;
+    })) found.push(name);
+  }
+  return found;
 }
 
 const noDelta = value => !value || /^(?:null|undefined|unknown|none|n\/a|no[-_ ]?(?:op|change)|unchanged|same as before|未知|无|空|未变|无变化|无变动|不变|同上|维持原状|[|>][+-]?|\[\]|\{\})$/iu.test(value);
@@ -662,6 +707,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
       description: body || evolutionSteps.join('\n') || title,
       recallSummary: recallSummaryText,
       participants: effectiveParticipants,
+      ...(rawEv.subjects != null ? { subjects: eventSubjects(parseInlineList(rawEv.subjects), effectiveParticipants) } : {}),
       location: location || undefined,
       temporal: time ? { occurredAt: time } : undefined,
       tags: searchCues,
@@ -1373,7 +1419,7 @@ export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, as
  * immutable per-batch records intact for lossless batch rollback/deletion.
  * 100% backward-compatible with legacy Memo 1.x / 2.0 event archives.
  */
-export function consolidateEvolvingEvents(cards = [], { includeFocus = true, lazySummary = false } = {}) {
+export function consolidateEvolvingEvents(cards = [], { includeFocus = true, lazySummary = false, lexicon } = {}) {
   const rawEvents = (Array.isArray(cards) ? cards : []).filter(c =>
     c &&
     c.category === 'events' &&
@@ -1383,6 +1429,7 @@ export function consolidateEvolvingEvents(cards = [], { includeFocus = true, laz
   ).flatMap(c => c.beats?.length ? c.beats : [c]);
   if (!rawEvents.length) return [];
 
+  const names = subjectNames(lexicon);
   const floorMemo = new WeakMap();
   const floorsOf = c => {
     let fl = floorMemo.get(c);
@@ -1466,6 +1513,9 @@ export function consolidateEvolvingEvents(cards = [], { includeFocus = true, laz
       chosenBody = cumulative ? text : [chosenBody, text].filter(Boolean).join('\n');
       return {
         ...m, sourceFloors: floorsOf(m), beat_id: m.beat_id ?? m.id, description,
+        ...(m.subjects != null || names.size ? {
+          subjects: eventSubjects(m.subjects ?? mentionedSubjects(m, names), m.participants ?? [], names),
+        } : {}),
         ...(cumulative ? { rawDescription: text } : {}),
         focusDialogues: sanitizeKeyDialogues(m.focusDialogues),
         keyDialogues: sanitizeKeyDialogues(m.keyDialogues),
@@ -1501,6 +1551,7 @@ export function consolidateEvolvingEvents(cards = [], { includeFocus = true, laz
       keyDialogues: sanitizeKeyDialogues(sorted.flatMap(m => m.keyDialogues)),
       recallSummary: lazySummary ? undefined : summary(),
       participants,
+      subjects: eventSubjects(sorted.flatMap(m => m.subjects ?? []), participants, names),
       searchCues,
       tags: searchCues,
       knownBy,

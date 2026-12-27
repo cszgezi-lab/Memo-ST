@@ -183,6 +183,8 @@ export const MEMO2_SUMMARY_SYSTEM_PROMPT = `请把这几楼的故事记下来，
 
 把「参与人」和「知情人」分开想。一个人在场，也可能只听到了最后半句。沿着消息传来的顺序，写清他当时到底听到了哪一层。传闻保留来处，猜测也留着猜测的口气。确实公开的事，知情人写 [公开]。两边还没通消息，就各写各的经过。
 
+有人在对话或来信里说起另一位不在场人物的近况与经历时，「经过」别只记一句「两人在屋里聊了一下午」，要把信里或口中交代的具体事实和转折写实；不在场但被重点谈及的人物放进事件的「涉及人物」。只要消息来源可靠，那位不在场人物已经发生的变化同样写进「人物更新」，两人关系因此改变的也照常写进「关系演变」，「时间」写那段变化发生或传到时的故事时间，「知情人」按实际知道这件事的人填写。
+
 这一段结束时，还有谁蒙在鼓里？把还没解开的误会和仍未传到的消息写进「信息差」。每小句都从具体人名写起，接着说这个人不知道什么，或误以为什么。怀疑也写清是谁在怀疑。小句之间用中文分号「；」隔开。已经说清的部分写回「经过」，把得知实情的人列进「知情人」。没有信息差就留空。
 
 「关键原话」挑 1 到 3 句能听出当时意思的话，注明说话人。引号里的字照原文抄，连停顿用的标点和原来的换行也留着。原话里有冒号或换行时，照例子把原文缩进写在下一行。竖线跟在栏名的冒号后面，下面紧接正文。没有原话就省去这一栏，不留空段或单独的竖线。
@@ -297,6 +299,8 @@ thread_ids 里只放跟这件事直接相关的未了伏笔编号，照抄已有
 「关键原话」选 2 到 6 句能听出人物立场或心情的话，注明说话人。把引号里的原话逐字抄下，冒号和换行也保留。只有一句就用这一句。用了竖线，就把它写在栏名的冒号后面，下一行缩进写原文。没有原话就省去整栏，不留空段或单独的竖线。
 
 看看每个人是从哪里听说这件事的。「知情人」写实际知道的人，已经公开的写 [公开]。有人只听到半句话，就在「经过」里写清他听到了哪一半。「信息差」留给还没弄清的部分。每小句从具体人名写起，写出这个人不知道什么，或误以为什么。若只是怀疑，就明说是怀疑。各句用中文分号「；」隔开，已经澄清的事移回「经过」。没有信息差就留空。
+
+若是对话或来信里谈起另一位不在场人物的经历与变化，把交代出的具体事实写进「经过」，并把那位不在场人物放进「涉及人物」，但「知情人」仍只写实际知晓这件事的人。
 
 下面假定已有事件 E1 写的是合唱团排练，T1 是先征得试唱者同意的约定。换成眼前这段故事时，名字和编号都以这次给出的为准。
 
@@ -451,6 +455,7 @@ function snapshotSignals(records, sourceMessages, dictionary, cast) {
       } else {
         for (const r of row.beats?.length ? [row, ...row.beats] : [row]) {
           for (const p of r.participants ?? []) actors.add(p);
+          for (const p of r.subjects ?? []) actors.add(p);
           register(cues(r));
         }
       }
@@ -474,7 +479,7 @@ function snapshotSignals(records, sourceMessages, dictionary, cast) {
     hits.add(alias);
     if (person) names.add(foldName(alias));
   }
-  const actorHits = r => (r.participants ?? []).reduce((n, p) => n + Number(names.has(foldName(p))), 0);
+  const actorHits = r => [...(r.participants ?? []), ...(r.subjects ?? [])].reduce((n, p) => n + Number(names.has(foldName(p))), 0);
   return { names, actorHits, cue: r => any(cues(r)) };
 }
 
@@ -495,14 +500,14 @@ function snapshotIndex(items) {
   return { items, byCode, byTitle };
 }
 
-function snapshotEvents(records, before) {
+function snapshotEvents(records, before, lexicon) {
   return consolidateEvolvingEvents((records.events ?? []).filter(e => snapshotVisible(e, before))
-    .map(e => e.category === 'events' ? e : { ...e, category: 'events' }), { includeFocus: true, lazySummary: true });
+    .map(e => e.category === 'events' ? e : { ...e, category: 'events' }), { includeFocus: true, lazySummary: true, lexicon });
 }
 
 export function buildExistingEventIndex(records = {}, sourceMessages = [], dictionary = null, { limit = Infinity, maxFloorExclusive = Infinity, preparedEvents, cast, signals } = {}) {
   const { actorHits, cue } = signals ?? snapshotSignals(records, sourceMessages, dictionary, cast);
-  const consolidated = preparedEvents ?? snapshotEvents(records, maxFloorExclusive);
+  const consolidated = preparedEvents ?? snapshotEvents(records, maxFloorExclusive, dictionary);
   const scored = [];
   for (const ev of consolidated) {
     const maxF = Math.max(-1, ...(ev.sourceFloors ?? []));
@@ -525,6 +530,7 @@ export function buildExistingEventIndex(records = {}, sourceMessages = [], dicti
       status: ev.eventStatus || '进行中',
       time: narrativeText(ev.temporal?.occurredAt ?? ev.temporal) || '',
       participants: ev.participants ?? [],
+      subjects: ev.subjects,
       knownBy: ev.knownBy ?? [],
       get summary() { return summary ??= summaryExcerpt(ev); },
       required, maxF,
@@ -681,7 +687,7 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
   }
 
   // 5. Existing character core attributes for mentioned actors (prioritized by 5-tier role weight!)
-  const preparedEvents = snapshotEvents(records, Infinity);
+  const preparedEvents = snapshotEvents(records, Infinity, dictionary);
   annotateProvenance(preparedEvents, folded.filter(t => !isTerminalThreadState(t.state)));
   const roleAnalysis = analyzeCharacterAutoRoles(records, { dictionary, castingOverrides, preparedEvents });
   const rawCharFacts = Array.isArray(records.entityFactChanges) ? records.entityFactChanges : [];
@@ -767,7 +773,7 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
     });
     state.existingEvents = requiredEvents.map((e, i) => i < richEvents ? e : {
       code: e.code, id: e.id, eventKey: e.eventKey, title: e.title, status: e.status, compact: true,
-      participants: e.participants, knownBy: e.knownBy, maxF: e.maxF,
+      participants: e.participants, subjects: e.subjects, knownBy: e.knownBy, maxF: e.maxF,
     }).concat(otherEvents.slice(0, left));
     if (!existingEventIndex) {
       state.existingEvents.sort((a, b) => a.maxF - b.maxF);

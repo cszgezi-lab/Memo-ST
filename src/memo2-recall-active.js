@@ -27,12 +27,13 @@ import {
   foldThreads,
   renderThreadParts,
   extractKnownBy,
+  extractLatestPointTime,
   isTerminalThreadState,
   threadStateLabel,
 } from './memo2-schema.js';
 import { cleanClauseLine } from './memo2-render.js';
 import { analyzeCharacterAutoRoles } from './character-role-analyzer.js';
-import { cardMaxFloor } from './memo2-recall-graph.js';
+import { cardMaxFloor, cardTimeText } from './memo2-recall-graph.js';
 
 const LEGACY_REL_PREFIX_RE = /^(?:[^：:\n]{1,40}[：:]\s*)?(?:相处边界|双方确认|单方表达|对方回应|共同经历|关系变化|单向试探|已确认|待确认)\s*(?:[\n：:]\s*)?/u;
 
@@ -75,7 +76,7 @@ function cleanRelLatest(row) {
   return cleanClauseLine(raw,260) || raw;
 }
 
-function buildRelationshipChains(cards, activePeopleSet, canonical, roleWeightOf = () => 3, retainedIds) {
+function buildRelationshipChains(cards, activePeopleSet, canonical, roleWeightOf = () => 3, retainedIds, warmCutoff) {
   const relCards = (cards ?? []).filter(c => c.category === 'relationshipChanges' && !['retracted', 'superseded'].includes(c.lifecycleState));
   const groups = new Map();
   for (const r of relCards) {
@@ -101,6 +102,7 @@ function buildRelationshipChains(cards, activePeopleSet, canonical, roleWeightOf
       const label = durable(row) && row.description?.trim() ? relationshipStep(row,row.description) : cleanRelMilestone(row);
       if (label && chainParts.at(-1) !== label) chainParts.push(label);
     }
+    const lastFloor = cardMaxFloor(latestRow);
     const latestStage = relationshipStep(latestRow, latestRow.stage);
     const latestBody = cleanRelLatest(latestRow);
     const latestDesc = latestStage && latestBody && !latestBody.includes(latestStage)
@@ -116,7 +118,9 @@ function buildRelationshipChains(cards, activePeopleSet, canonical, roleWeightOf
       knownBy: knownBy.length ? knownBy : [...g.pair],
       relevance,
       rolePriority,
-      lastFloor: cardMaxFloor(latestRow),
+      lastFloor,
+      latestTime: extractLatestPointTime(cardTimeText(latestRow)),
+      isPreWarm: Boolean(warmCutoff > 0 && lastFloor > 0 && lastFloor < warmCutoff),
       cardIds: ordered.map(r => r.id),
       latestCard: latestRow,
     });
@@ -582,7 +586,7 @@ export function packActiveStateLanes({
     return false;
   };
   const relevant = k => k !== expansion.player && (eligible.has(k) || mentioned(sceneFold,k) || expansion.rareQueryTerms.includes(k));
-  const relations = buildRelationshipChains(activeCards, eligible, canonical, roleWeightOf, retainedIds);
+  const relations = buildRelationshipChains(activeCards, eligible, canonical, roleWeightOf, retainedIds, warmCutoff);
   const completePair=relations.some(r=>r.relevance===2);
   const allRelChains = relations.filter(r=>{
     if (r.cardIds.some(id=>retainedIds.has(id))) return true;
@@ -775,7 +779,7 @@ export function packActiveStateLanes({
   const lanes = [
     ['guards',guardRows,chosenGuards,1,g=>g.text],
     ['threads',threadRows.length?threadRows:allActiveThreads,chosenThreads,1,t=>[t.title,t.content,...t.participants,...t.knownBy].join(' ')],
-    ['relationships',allRelChains,chosenRels,1,r=>[...r.pair,r.chain,r.latest,...r.knownBy].join(' ')],
+    ['relationships',allRelChains,chosenRels,1],
     ['facts',settings.personaEnabled===false?[]:factRows,chosenFacts,factor,row=>row.subject+' '+row.facts[0].label+' '+row.facts[0].value],
     ['diy',allDiyItems,chosenDiy,1,d=>[d.subject,d.label,d.value].join(' ')]
   ];
@@ -783,7 +787,7 @@ export function packActiveStateLanes({
     const overhead = kind==='guards'?2:kind==='facts'?7:16;
     const queue = rows.map(item=>{
       if (kind==='relationships') {
-        const versions=relationshipVersions(item).map(v=>({item:v,cost:estimateUnits(format(v))+overhead}));
+        const versions=relationshipVersions(item).map(v=>({item:v,cost:sectionUnits({relationships:[v]})}));
         return {item,cost:Math.min(...versions.map(v=>v.cost)),versions};
       }
       const fullCost = estimateUnits(format(item))+overhead;

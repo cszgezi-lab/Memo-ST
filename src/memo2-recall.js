@@ -173,15 +173,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       const guards = outside.map(g=>({actor:canonical(g.whoKey),epistemicGuard:stripProvenanceFloors(g.text)}));
       core+='\n\ntriggeredCast: '+JSON.stringify(guards);
     }
-    const clues = new Map();
-    for (const {whoKey,clue} of args.epistemicGuards) {
-      if (!clue) continue;
-      if (clue.kind==='fact' && args.characterFacts.some(p=>p.facts.some(f=>f.source_ref===clue.id))) continue;
-      const evidence=stripProvenanceFloors(clue.proof);
-      if (!evidence || core.includes(evidence)) continue;
-      clues.set(JSON.stringify([whoKey,evidence]),{actor:canonical(whoKey),evidence});
-    }
-    return clues.size ? core+'\n\npartialClues: '+JSON.stringify([...clues.values()]) : core;
+    return core;
   };
   const sectionUnits = args => {
     const yaml = render({ ...args, proseCleanEnabled: settings.proseCleanEnabled !== false });
@@ -191,7 +183,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const live = liveProjection(liveChat, latestSummarizedFloor, cleanPlayer);
   const folded = view.folded ??= foldThreads(activeCards.filter(c => c.category === 'commitmentChanges'));
   const openThreads = folded.filter(t => !isTerminalThreadState(t.state) && !verifiedLiveThread(t,live).closed);
-  const consolidatedEvents = view.events ??= consolidateEvolvingEvents(activeCards, { includeFocus: true, lazySummary:true });
+  const consolidatedEvents = view.events ??= consolidateEvolvingEvents(activeCards, { includeFocus: true, lazySummary:true, lexicon });
   const focusCards = consolidatedEvents.filter(c => c.isFocusEvent || c.isFocusArchive || c.priorityTier === 'focus');
   const nativeMacros = activeCards.filter(c => c.category === 'summaryView' && c.summaryTier === 'macro');
   const reusable = view.open?.length === openThreads.length && openThreads.every((t,i)=>t===view.open[i]);
@@ -276,7 +268,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     hotIds,
     warmIds,
     toCold,
-    recentUsed,
+    pruneWarmMembers,
     protect,
     visibleGap,
     eventItem,
@@ -376,6 +368,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
 
   const {
     chosenCold,
+    recentUsed,
     coldUsed,
     originBudget,
     originUsed,
@@ -409,7 +402,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     directoryBudget,
     envelope,
     focusUsed,
-    recentUsed,
+    pruneWarmMembers,
     activeUsed,
     settings,
     sectionUnits,
