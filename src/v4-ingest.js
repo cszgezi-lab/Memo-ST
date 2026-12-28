@@ -140,7 +140,10 @@ export function deltaRecords(records, messages, dictionary, evidence = localEvid
   }
   delta.events = events.filter(row => selected.has(row));
   const threads = records.commitmentChanges ?? [];
-  const threadIds = new Set(threads.filter(relevant).map(row => row.thread_id ?? row.threadTitle ?? row.id));
+  const threadIds = new Set();
+  for (const row of threads.filter(relevant)) {
+    for (const k of [row.thread_id, foldName(row.threadTitle || row.title || ''), row.id]) if (k) threadIds.add(k);
+  }
   delta.matchedThreadIds = threadIds;
   delta.commitmentChanges = threads;
   for (const key of ['entityFactChanges','relationshipChanges','personaChanges','awarenessChanges','summaryView']) {

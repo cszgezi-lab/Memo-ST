@@ -29,22 +29,76 @@ export const DIY_UPDATE_MODE_LABELS = Object.freeze({
 const THREAD_STATE_MAP = new Map([
   ['新增', 'accepted'],
   ['建立', 'accepted'],
+  ['进行', 'accepted'],
   ['进行中', 'accepted'],
   ['推进', 'accepted'],
+  ['推进中', 'accepted'],
   ['延续', 'accepted'],
+  ['更新', 'accepted'],
+  ['未完结', 'accepted'],
   ['完结', 'completed'],
+  ['已完结', 'completed'],
   ['完成', 'completed'],
+  ['已完成', 'completed'],
+  ['兑现', 'completed'],
   ['已兑现', 'completed'],
+  ['解决', 'completed'],
   ['已解决', 'completed'],
+  ['达成', 'completed'],
+  ['已达成', 'completed'],
+  ['实现', 'completed'],
+  ['已实现', 'completed'],
+  ['了结', 'completed'],
+  ['已了结', 'completed'],
+  ['收尾', 'completed'],
+  ['已收尾', 'completed'],
+  ['结束', 'completed'],
+  ['已结束', 'completed'],
   ['取消', 'canceled'],
+  ['已取消', 'canceled'],
   ['作废', 'canceled'],
+  ['已作废', 'canceled'],
   ['放弃', 'canceled'],
+  ['已放弃', 'canceled'],
+  ['作罢', 'canceled'],
+  ['已作罢', 'canceled'],
+  ['终止', 'canceled'],
+  ['已终止', 'canceled'],
+  ['中止', 'canceled'],
+  ['已中止', 'canceled'],
+  ['失效', 'canceled'],
+  ['已失效', 'canceled'],
+  ['拒绝', 'declined'],
+  ['已拒绝', 'declined'],
   ['accepted', 'accepted'],
   ['in_progress', 'accepted'],
   ['completed', 'completed'],
+  ['resolved', 'completed'],
+  ['fulfilled', 'completed'],
   ['canceled', 'canceled'],
+  ['cancelled', 'canceled'],
   ['declined', 'declined'],
+  ['proposed', 'proposed'],
 ]);
+
+export function resolveThreadState(rawStatus, op = '') {
+  const action = String(op ?? '').trim().toUpperCase();
+  if (['RESOLVE', 'COMPLETE', 'CLOSE'].includes(action)) return 'completed';
+  if (['CANCEL', 'REVOKE', 'CLEAR', 'ABORT'].includes(action)) return 'canceled';
+  if (['DECLINE', 'REJECT'].includes(action)) return 'declined';
+  if (action === 'REOPEN') return 'accepted';
+  const s = String(rawStatus ?? '').trim();
+  if (!s) return 'accepted';
+  const direct = THREAD_STATE_MAP.get(s) ?? THREAD_STATE_MAP.get(s.toLowerCase());
+  if (direct) return direct;
+  if (/^(?:已)?(?:完结|完成|兑现|解决|达成|实现|了结|收尾|结束|揭晓|查明|还清|归还|履约|落定|办妥|闭合)(?:$|[（(·：:\s,，/])/iu.test(s)
+    || /^(?:completed|resolved|fulfilled|done|closed|finished)$/iu.test(s)) return 'completed';
+  if (/^(?:已)?(?:取消|作废|放弃|作罢|终止|中止|失效|告吹|废止|撤销)(?:$|[（(·：:\s,，/])/iu.test(s)
+    || /^(?:canceled|cancelled|revoked|aborted|dropped)$/iu.test(s)) return 'canceled';
+  if (/^(?:已)?(?:拒绝|回绝|驳回)(?:$|[（(·：:\s,，/])/iu.test(s) || /^(?:declined|rejected)$/iu.test(s)) return 'declined';
+  if (/^(?:待确认|提议|待定|proposed|pending)$/iu.test(s)) return 'proposed';
+  return 'accepted';
+}
 
 export function threadStateLabel(state) {
   return ({
@@ -134,7 +188,7 @@ function proofMetadata(row) {
 }
 
 export function foldThreads(rows = [], { asOf = Infinity } = {}) {
-  const byTitle = new Map(), byId = new Map(), byRef = new Map(), chains = [];
+  const byTitle = new Map(), byId = new Map(), activeById = new Map(), byRef = new Map(), chains = [];
   const skipped = new WeakMap();
   const ordered = rows.filter(r => r && !['retracted', 'superseded'].includes(r.lifecycleState))
     .map(row => ({ row, tick: lastObserved(row), scope: scopeOf(row) }))
@@ -142,37 +196,46 @@ export function foldThreads(rows = [], { asOf = Infinity } = {}) {
     .sort((a, b) => a.tick - b.tick || (a.row.commit_seq ?? 0) - (b.row.commit_seq ?? 0));
   for (const { row, tick, scope } of ordered) {
     const title = String(row.threadTitle || row.title || recordTitle(row) || '').trim();
+    const foldedTitle = foldName(title);
     const ref = row.id ?? stableRecordId('thread-row', [scope, tick, title, row.content]);
-    const key = JSON.stringify([scope, foldName(title) || ref]);
+    const key = JSON.stringify([scope, foldedTitle || ref]);
     const refKey = JSON.stringify([scope, ref]);
     if (byRef.has(refKey)) continue;
     const group = byTitle.get(key) ?? [];
     const actors = unique(row.participants ?? []);
     const op = String(row.op ?? '').toUpperCase();
     const prev = row.prev_ref ? byRef.get(JSON.stringify([scope, row.prev_ref])) : null;
-    if (row.prev_ref && (!prev || (prev.history.at(-1).ref !== row.prev_ref && skipped.get(prev) !== row.prev_ref))) continue;
+    if (prev && row.thread_id && row.thread_id !== prev.thread_id) continue;
+    const directActive = row.thread_id && op !== 'REOPEN' ? activeById.get(JSON.stringify([scope, row.thread_id])) : null;
+    if (row.prev_ref && !directActive && (!prev || (prev.history.at(-1).ref !== row.prev_ref && skipped.get(prev) !== row.prev_ref))) continue;
     const id = row.thread_id || prev?.thread_id;
-    if (prev && id !== prev.thread_id) continue;
-    const epoch = Number(row.epoch) || (op === 'REOPEN' ? (prev?.epoch ?? 1) + 1 : prev?.epoch ?? 1);
+    const epoch = Number(row.epoch) || (op === 'REOPEN' ? (prev?.epoch ?? 1) + 1 : (directActive?.epoch ?? prev?.epoch ?? 1));
     const idKey = JSON.stringify([scope, id, epoch]);
-    let chain = id ? byId.get(idKey) : null;
+    let chain = id ? (byId.get(idKey) ?? directActive) : null;
     if (op === 'REOPEN' && (!prev || !isTerminalThreadState(prev.state) || epoch !== prev.epoch + 1)) continue;
-    if (op !== 'REOPEN' && prev && chain !== prev) continue;
+    if (op !== 'REOPEN' && prev && chain && chain !== prev) continue;
     const declared = typeof row.immutable_anchor === 'string' ? { origin_text: row.immutable_anchor } : row.immutable_anchor;
     const anchor = deltaText(declared?.origin_text);
+    const delta = typeof row.mutable_progress === 'string' ? { delta: row.mutable_progress } : row.mutable_progress;
+    const rowState = resolveThreadState(row.rawStatus || delta?.status || row.state || '', op);
     if (!id && op !== 'CREATE') {
       const matches = group.filter(g => !isTerminalThreadState(g.state)
         && (!actors.length || !g.participants.size || actors.some(p => g.participants.has(foldName(p))))
         && (!anchor || anchor === g.immutable_anchor.origin_text));
       if (matches.length === 1) chain = matches[0];
-      if (!matches.length && group.length && group.every(g => isTerminalThreadState(g.state))) continue;
+      else if (!matches.length && (isTerminalThreadState(rowState) || row.threadStatus || op === 'UPDATE') && foldedTitle.length >= 4) {
+        const fuzzy = chains.filter(g => g.scope === scope && !isTerminalThreadState(g.state)
+          && (!actors.length || !g.participants.size || actors.some(p => g.participants.has(foldName(p))))
+          && g.foldedTitle.length >= 4 && (g.foldedTitle.includes(foldedTitle) || foldedTitle.includes(g.foldedTitle)));
+        if (fuzzy.length === 1) chain = fuzzy[0];
+      }
+      if (!chain && !matches.length && group.length && group.every(g => isTerminalThreadState(g.state))) continue;
     }
     if (chain && isTerminalThreadState(chain.state)) continue;
-    const delta = typeof row.mutable_progress === 'string' ? { delta: row.mutable_progress } : row.mutable_progress;
     const text = deltaText(delta?.delta ?? row.content ?? row.description ?? row.body);
     const body = op === 'NOOP' || op === 'UNCHANGED' || (chain && text === title) ? '' : text;
-    const status = String(delta?.status || row.state || chain?.state || 'accepted').toLowerCase();
-    const closing = isTerminalThreadState(status) || ['CANCEL', 'RESOLVE', 'REVOKE', 'CLEAR'].includes(op);
+    const status = resolveThreadState(row.rawStatus || delta?.status || row.state || chain?.state || 'accepted', op);
+    const closing = isTerminalThreadState(status);
     const trigger = deltaText(delta?.next_trigger);
     if (!body && !closing && !trigger && (chain || !anchor)) {
       if (chain) {
@@ -188,7 +251,7 @@ export function foldThreads(rows = [], { asOf = Infinity } = {}) {
         ...declared, origin_ref: incomplete ? null : ref, origin_tick: incomplete ? null : tick,
         origin_text: anchor || (incomplete ? '' : body),
       };
-      chain = { thread_id, epoch, immutable_anchor, history: [], participants: new Map(), ambiguous: Boolean(!id && group.length) };
+      chain = { scope, foldedTitle, originTitle: title, thread_id, epoch, immutable_anchor, history: [], participants: new Map(), ambiguous: Boolean(!id && group.length) };
       if (chain.ambiguous) for (const peer of group) peer.ambiguous = true;
       group.push(chain);
       byTitle.set(key, group);
@@ -197,8 +260,10 @@ export function foldThreads(rows = [], { asOf = Infinity } = {}) {
     }
     for (const p of actors) chain.participants.set(foldName(p), p);
     skipped.delete(chain);
-    chain.state = op === 'RESOLVE' || status === 'resolved' ? 'completed'
-      : ['CANCEL', 'REVOKE', 'CLEAR'].includes(op) || status === 'cancelled' ? 'canceled' : status;
+    chain.state = status;
+    const activeKey = JSON.stringify([scope, chain.thread_id]);
+    if (isTerminalThreadState(chain.state)) activeById.delete(activeKey);
+    else activeById.set(activeKey, chain);
     chain.mutable_progress = {
       ...chain.mutable_progress, ...delta, ref, tick, status: chain.state,
       ...(trigger || chain.mutable_progress?.next_trigger ? { next_trigger: trigger || chain.mutable_progress.next_trigger } : {}),
@@ -209,12 +274,14 @@ export function foldThreads(rows = [], { asOf = Infinity } = {}) {
     chain.latest = row;
     byRef.set(refKey, chain);
   }
-  return chains.map(({ latest, participants, ...chain }) => {
+  return chains.map(({ latest, participants, scope: _scope, foldedTitle: _foldedTitle, originTitle, ...chain }) => {
     const { immutable_anchor: a, history } = chain;
     const pins = [a.naming_constraints, a.triggers, a.terms].flat().filter(x => typeof x === 'string');
     const content = unique([a.origin_text, ...pins, ...history.map(h => h.body)]).join('\n');
+    const canonicalTitle = originTitle || latest.threadTitle || latest.title || '';
     return {
-      ...latest, ...chain, content, participants: [...participants.values()],
+      ...latest, ...chain, ...(canonicalTitle ? { title: canonicalTitle, threadTitle: canonicalTitle } : {}),
+      content, participants: [...participants.values()],
       historyCount: history.length - 1, historyIds: history.slice(0, -1).map(h => h.ref),
     };
   });
@@ -433,6 +500,43 @@ function resolveTargetEvent(targetSpec, existingEventIndex) {
   return null;
 }
 
+function resolveTargetThread(thread, existingThreadIndex, { allowTitleMatch = false, participants = [] } = {}) {
+  if (!thread || !existingThreadIndex) return null;
+  for (const spec of [thread.targetThread, thread.thread_id, thread.prev_ref]) {
+    const raw = String(spec ?? '').trim();
+    if (!raw) continue;
+    const upper = raw.toUpperCase();
+    if (existingThreadIndex.byCode?.has(upper)) return existingThreadIndex.byCode.get(upper);
+    const codeHit = /^\[?(T\d+)\]?$/iu.exec(raw) ?? (spec === thread.targetThread ? /\b(T\d+)\b/iu.exec(raw) : null);
+    if (codeHit && existingThreadIndex.byCode?.has(codeHit[1].toUpperCase())) {
+      return existingThreadIndex.byCode.get(codeHit[1].toUpperCase());
+    }
+    if (existingThreadIndex.byId?.has(raw)) return existingThreadIndex.byId.get(raw);
+  }
+  if (!allowTitleMatch) return null;
+  const titleCand = String(thread.title || thread.targetThread || '').trim();
+  const folded = foldName(titleCand);
+  if (!folded) return null;
+  if (existingThreadIndex.byTitle?.get(folded)) return existingThreadIndex.byTitle.get(folded);
+  if (folded.length < 4) return null;
+  const actorFolds = new Set(participants.map(foldName).filter(Boolean));
+  const hits = (existingThreadIndex.items ?? []).filter(item => {
+    const itemFold = foldName(item.title);
+    if (itemFold.length < 4 || (!itemFold.includes(folded) && !folded.includes(itemFold))) return false;
+    if (!actorFolds.size || !item.participants?.length) return true;
+    return item.participants.some(p => actorFolds.has(foldName(p)));
+  });
+  return hits.length === 1 ? hits[0] : null;
+}
+
+function resolveThreadLinks(rawLinks, existingThreadIndex) {
+  return [...new Set(threadIds(rawLinks).map(id => {
+    const upper = id.toUpperCase();
+    const hit = existingThreadIndex?.byCode?.get(upper) ?? existingThreadIndex?.byId?.get(id);
+    return hit?.thread_id || id;
+  }).filter(Boolean))];
+}
+
 function stripOuterQuotes(s) {
   let text = String(s ?? '').trim();
   while (
@@ -631,7 +735,7 @@ function compactAnchorRefs(refs, sourceMessages, {
  * Convert parsed Memo 3.0 Event-Centric YAML into a valid standard DraftBundle
  * compatible with MemoryRepository, validateDraftBundle, batch management & archives.
  */
-export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = localEvidence(sourceMessages), bridgeMessages = [], customModules = [], starredFloors = [], existingEventIndex = null, existingFacts = [], proseCleanEnabled = true } = {}) {
+export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = localEvidence(sourceMessages), bridgeMessages = [], customModules = [], starredFloors = [], existingEventIndex = null, existingThreadIndex = null, existingFacts = [], proseCleanEnabled = true } = {}) {
 
   const resolveQuotes = quoteResolver(evidence);
   parsed = {...parsed};
@@ -707,7 +811,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
     const salience = priorityValue(rawEv.salience);
     const importance = priorityValue(rawEv.importance, 10);
     const level = priorityValue(rawEv.importanceLevel);
-    const links = threadIds(rawEv.thread_ids);
+    const links = resolveThreadLinks(rawEv.thread_ids, existingThreadIndex);
     const sourceSpans = [...new Set([rawEv.source_spans].flat().flatMap(parseFloorSpan).filter(n => refFloors.includes(n)))];
     const quoteRefs = threadIds(rawEv.quote_refs).filter(id => dialogueRefs.some(r => r.sourceId === id));
     const sourceIds = threadIds(rawEv.source_refs).filter(id => refs.some(r => r.sourceId === id));
@@ -902,23 +1006,34 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
 
   // 4. 长期伏笔 -> commitmentChanges
   for (const [idx, thread] of (parsed?.longThreads ?? []).entries()) {
-    const title = String(thread.title ?? '').trim();
+    const rawTitle = String(thread.title ?? '').trim();
     const initial = typeof thread.immutable_anchor === 'string'
       ? { origin_text: thread.immutable_anchor } : thread.immutable_anchor;
     const progress = typeof thread.mutable_progress === 'string'
       ? { delta: thread.mutable_progress } : thread.mutable_progress;
-    const rawThreadStatus = String(thread.status ?? '新增').trim();
+    const hasExplicitRef = Boolean(thread.targetThread || validThreadId(thread.thread_id) || validThreadId(thread.prev_ref));
+    const rawThreadStatus = String(thread.status ?? (hasExplicitRef ? '推进' : '新增')).trim();
     const op = String(thread.op ?? '').toUpperCase();
-    const state = op === 'RESOLVE' ? 'completed' : ['CANCEL', 'REVOKE', 'CLEAR'].includes(op)
-      ? 'canceled' : THREAD_STATE_MAP.get(rawThreadStatus) ?? 'accepted';
-    const isProgressing = /^(?:推进|推进中|延续|in_progress)$/i.test(rawThreadStatus) || op === 'UPDATE' || validThreadId(thread.prev_ref);
+    const state = resolveThreadState(rawThreadStatus, op);
+    const rawParticipants = parseInlineList(thread.participants);
+    const isProgressing = !isTerminalThreadState(state)
+      && (/^(?:推进|推进中|进行|进行中|延续|更新|in_progress)$/iu.test(rawThreadStatus) || op === 'UPDATE' || hasExplicitRef);
+    const targetMeta = op === 'CREATE' ? null : resolveTargetThread(thread, existingThreadIndex, {
+      allowTitleMatch: isProgressing || isTerminalThreadState(state) || hasExplicitRef,
+      participants: rawParticipants,
+    });
+    const title = rawTitle || targetMeta?.title || '';
     const origin = deltaText(initial?.origin_text);
     const text = deltaText(progress?.delta ?? thread.content);
-    const content = (isProgressing && text === title) || op === 'NOOP' || op === 'UNCHANGED' ? ''
-      : text || (!isProgressing ? origin : '');
+    const fallbackClosure = isTerminalThreadState(state)
+      ? (state === 'completed' ? '本批已兑现完结。' : state === 'declined' ? '本批已明确回绝。' : '本批已作罢取消。')
+      : '';
+    const content = ((isProgressing || Boolean(targetMeta)) && text === title) || op === 'NOOP' || op === 'UNCHANGED' ? fallbackClosure
+      : text || (!isProgressing && !targetMeta ? origin : '') || fallbackClosure;
     if (!content && (!title || !isTerminalThreadState(state))) continue;
-    const participants = parseInlineList(thread.participants);
+    const participants = rawParticipants.length ? rawParticipants : [...(targetMeta?.participants ?? [])];
     const knownBy = parseInlineList(thread.knownBy);
+    const effectiveKnownBy = knownBy.length ? knownBy : [...(targetMeta?.knownBy?.length ? targetMeta.knownBy : participants)];
     const rawRefs = matchSourceRefs(thread.floors, sourceMessages);
     const threadCompact = compactAnchorRefs(rawRefs, sourceMessages, {
       mustMatchTerms: participants,
@@ -926,24 +1041,33 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
       maxRefs: 4,
     });
     const time = String(thread.time ?? '').trim();
+    const rawThreadId = validThreadId(thread.thread_id);
+    const resolvedThreadId = validThreadId(targetMeta?.thread_id) || (/^T\d+$/iu.test(rawThreadId) ? '' : rawThreadId);
+    const rawPrevRef = validThreadId(thread.prev_ref);
+    const resolvedPrevRef = validThreadId(targetMeta?.prev_ref) || (/^T\d+$/iu.test(rawPrevRef) ? '' : rawPrevRef);
+    const resolvedEpoch = Number.isSafeInteger(Number(thread.epoch)) && Number(thread.epoch) > 0
+      ? Number(thread.epoch)
+      : (Number.isSafeInteger(targetMeta?.epoch) && targetMeta.epoch > 0 ? targetMeta.epoch : 0);
+    const finalTitle = title || content.slice(0, 28);
     commitmentChanges.push({
-      id: stableRecordId('m2-thread', [minFloor, maxFloor, idx, title, state, rawThreadStatus]),
+      id: stableRecordId('m2-thread', [minFloor, maxFloor, idx, resolvedThreadId || finalTitle, state, rawThreadStatus]),
       memo2Version: 2,
-      title: title || content.slice(0, 28),
-      threadTitle: title || content.slice(0, 28),
+      title: finalTitle,
+      threadTitle: finalTitle,
+      rawStatus: rawThreadStatus,
       ...proofMetadata(thread),
-      ...(validThreadId(thread.thread_id) ? { thread_id: thread.thread_id } : {}),
-      ...(validThreadId(thread.prev_ref) ? { prev_ref: thread.prev_ref } : {}),
-      ...(Number.isSafeInteger(Number(thread.epoch)) && Number(thread.epoch) > 0 ? { epoch: Number(thread.epoch) } : {}),
+      ...(resolvedThreadId ? { thread_id: resolvedThreadId } : {}),
+      ...(resolvedPrevRef ? { prev_ref: resolvedPrevRef } : {}),
+      ...(resolvedEpoch > 0 ? { epoch: resolvedEpoch } : {}),
       ...(thread.op ? { op: String(thread.op).toUpperCase() } : {}),
-      ...(!isProgressing && !isTerminalThreadState(state)
+      ...(!isProgressing && !targetMeta && !isTerminalThreadState(state)
         ? { immutable_anchor: { ...initial, origin_text: origin || content } } : {}),
       mutable_progress: { ...progress, delta: content, status: state },
       ...(isProgressing ? { threadStatus: '推进中' } : {}),
-      content: content || title,
+      content: content || finalTitle,
       participants,
       state,
-      knownBy: knownBy.length ? knownBy : [...participants],
+      knownBy: effectiveKnownBy,
       temporal: time ? { occurredAt: time } : undefined,
       ...(threadCompact.floorSpans ? { floorSpans: threadCompact.floorSpans } : {}),
       epistemicStatus: 'observed',

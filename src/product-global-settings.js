@@ -6,15 +6,17 @@ import {memoStorageLock} from './memo-storage-lock.js';
 
 export const GLOBAL_SETTINGS_ADDRESS = Object.freeze({namespace:'shiyi-product-global',key:'settings-v1'});
 export const DEFAULTS_MIGRATION_ID = '0.21.87-ready-defaults';
-const PREVIOUS_RECALL_MIGRATION = '1.0.77-balanced-recall';
-export const RECALL_DEFAULTS_MIGRATION_ID = '3.0-proportional-recall';
+export const RECALL_DEFAULTS_MIGRATION_ID = '3.0.1-v4-defaults';
 export const DEFAULTS_ARCHIVE_ADDRESS = Object.freeze({namespace:'shiyi-product-global',key:'settings-before-defaults-0.21.87'});
 const LEGACY_RECALL_DEFAULTS = Object.freeze({
   retrievalLimit: [40, 16],
   retrievalCandidateLimit: [24],
-  retrievalBudgetUnits: [10000, 5500, 7500],
-  rerankMaxCandidates: [20],
+  retrievalBudgetUnits: [20000, 10000, 5500, 7500],
+  rerankMaxCandidates: [20, 24],
   tagCandidateLimit: [4],
+  inputBudgetUnits: [120000, 24000],
+  outputBudgetUnits: [40960, 8192, 16384],
+  summaryStreaming: [false],
 });
 const previousTiers = {recentBudgetUnits:6000,activeStateBudgetUnits:3000,coldRecallBudgetUnits:3500,directoryBudgetUnits:1200,coldRecallLimit:8};
 function recallSettings(settings) {
@@ -28,12 +30,11 @@ function recallSettings(settings) {
   }
   return next;
 }
-function upgradeUntouchedRecallDefaults(settings,prior) {
+function upgradeUntouchedRecallDefaults(settings) {
   const defaults = persistedProductSettings();
   const next = { ...settings, ...recallSettings(settings) };
   let changed = false;
   for (const [key, oldDefaults] of Object.entries(LEGACY_RECALL_DEFAULTS)) {
-    if (prior===PREVIOUS_RECALL_MIGRATION) continue;
     if (oldDefaults.includes(next[key]) && defaults[key] !== next[key]) {
       next[key] = defaults[key];
       changed = true;

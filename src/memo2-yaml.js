@@ -105,6 +105,7 @@ const SECTION_FIELD_ALIASES = Object.freeze({
   longThreads: new Map([
     ['salience','salience'], ['proof_refs','proof_refs'],
     ...['immutable_anchor', 'mutable_progress', 'thread_id', 'thread_ids', 'prev_ref', 'epoch', 'op'].map(k => [k, k]),
+    ['目标伏笔', 'targetThread'], ['对应伏笔', 'targetThread'], ['伏笔编号', 'targetThread'], ['编号', 'targetThread'], ['目标', 'targetThread'], ['targetThread', 'targetThread'],
     ['原始约定', 'immutable_anchor'], ['原始原话', 'immutable_anchor'], ['原约定', 'immutable_anchor'], ['原委', 'immutable_anchor'],
     ['最新动向', 'mutable_progress'], ['最新进展', 'mutable_progress'], ['动向', 'mutable_progress'],
     ['标题', 'title'], ['线索', 'title'], ['约定', 'title'], ['title', 'title'],
@@ -1222,12 +1223,13 @@ export function renderSummaryStateSnapshot({
     let watching = false;
     for (const t of activeThreads) {
       if (t.compact) {
-        if (!watching) lines.push('待留意的伏笔（编号 | 相关人 | 当初的约定或触发条件 | 上次进展编号 | 轮次）:');
+        if (!watching) lines.push('待留意的伏笔（编号 | 标题 | 相关人 | 当初的约定或触发条件 | thread_id）:');
         watching = true;
-        lines.push('  - ' + [t.thread_id, t.participants.join('、'), String(t.trigger).replace(/\s+/gu,' ').slice(0,96), t.prev_ref, t.epoch].join(' | '));
+        lines.push('  - ' + [t.code || t.thread_id, t.title, t.participants.join('、'), String(t.trigger).replace(/\s+/gu,' ').slice(0,96), t.thread_id].filter(Boolean).join(' | '));
         continue;
       }
-      lines.push(`  - 标题: ${t.title}`);
+      if (t.code) lines.push(`  - 编号: ${t.code}`);
+      lines.push(`${t.code ? '    ' : '  - '}标题: ${t.title}`);
       if (t.knownBy?.length) lines.push("    知情人: " + yamlInlineList(t.knownBy));
       if (validThreadId(t.thread_id)) lines.push('    thread_id: ' + t.thread_id);
       if (Number.isSafeInteger(t.epoch) && t.epoch > 0) lines.push('    epoch: ' + t.epoch);
@@ -1362,7 +1364,7 @@ function completeMemo2Text(input) {
         has('status') && has('salience') && has('thread_ids') && !has('floors')) fail();
     if (section === 'characterUpdates' && (!has('name') || !has('attributes','personaShift','innerLife','keyDialogues','role'))) fail();
     if (section === 'relationshipShifts' && (!has('pair') || !has('change','stage'))) fail();
-    if (section === 'longThreads' && (!has('title') || !has('immutable_anchor','mutable_progress','content'))) fail();
+    if (section === 'longThreads' && (!has('title','targetThread','thread_id','prev_ref') || (!has('immutable_anchor','mutable_progress','content') && !(has('status','op') && has('floors'))))) fail();
     if (section === 'diyUpdates' && !has('value')) fail();
     if (section === 'macroSummary' && !has('summary')) fail();
     row = null;
@@ -1432,13 +1434,13 @@ function completeMemo2Text(input) {
     if (!kv && !dash && !(depth > lastDepth && ['body','summary','content','immutable_anchor','mutable_progress','text','infoGap','personaShift','innerLife','change','title','context','value','attributes','stage'].includes(lastField))) fail('unexpected_continuation');
     if (!val || /^#(?:\s|$)/.test(val) || BLOCK_HEADER.test(val)) {
       const isLiteralHeader = BLOCK_HEADER.test(val);
-      const mustHaveValue = isLiteralHeader || ['body','title','text','summary','name','targetEvent','pair','immutable_anchor','mutable_progress','content'].includes(key);
+      const mustHaveValue = isLiteralHeader || ['body','title','text','summary','name','targetEvent','targetThread','pair','immutable_anchor','mutable_progress','content'].includes(key);
       if (!isLiteralHeader && !mustHaveValue) continue;
       pending = { indent: depth, list: Boolean(top || LIST_FIELDS.has(key)) };
       if (isLiteralHeader) literal = depth;
     } else if (!closedMemo2Scalar(val)) fail('unclosed_scalar');
     else if (key === 'floors' && /[-,~、，]\s*$/.test(val)) fail();
-    else if (['body','title','text','summary','name','targetEvent'].includes(key) && /^(?:""|'')$/.test(val)) fail();
+    else if (['body','title','text','summary','name','targetEvent','targetThread'].includes(key) && /^(?:""|'')$/.test(val)) fail();
   }
   if (pending || !section) fail();
   finish();

@@ -200,7 +200,10 @@ export function defaultProductSettings() {
 
 /** Read stored recipe bytes without compiling them; new edits remain strict. */
 export function validateStoredProductPatch(patch){
-  if (isPlainObject(patch)) patch = Object.fromEntries(Object.entries(patch).filter(([key]) => !/^(?:vector|embedding|focusSummary|focusBudgetUnits$)/i.test(key)));
+  if (isPlainObject(patch)) {
+    patch = Object.fromEntries(Object.entries(patch).filter(([key]) => !/^(?:vector|embedding|focusSummary|focusBudgetUnits$)/i.test(key)));
+    if (patch.summaryRequestMode === 'legacy-json') patch.summaryRequestMode = 'chat-stream';
+  }
   if(!isPlainObject(patch)||!Object.hasOwn(patch,'narrativeExtraction'))return validateProductPatch(patch);
   const recipe=patch.narrativeExtraction,def=PRODUCT_SETTING_REGISTRY.narrativeExtraction;
   if(typeof recipe!=='string'||recipe.length>def.maxLength)throw new Error(`${def.label}格式或长度不正确`);

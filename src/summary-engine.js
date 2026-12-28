@@ -320,6 +320,7 @@ export class SummaryEngine {
           snapshotView = snapshotPlan.initial;
         }
         const existingEventIndex = snapshotView?.existingEventIndex ?? { items: [], byCode: new Map(), byTitle: new Map() };
+        const existingThreadIndex = snapshotView?.existingThreadIndex ?? { items: [], byCode: new Map(), byId: new Map(), byTitle: new Map() };
         const stateSnapshot = currentOnly
           ? '这次只记下面这段。'
           : snapshotView.text;
@@ -333,7 +334,7 @@ export class SummaryEngine {
           customRuleText && !customRuleText.startsWith('保存有来源的事实和细节') ? `补充记录偏好：${customRuleText}` : '',
         ].filter(Boolean).join('\n\n');
         snapshotParts = [
-          '## 前情（接着上次的事写进「事件更新」，新发生的事写进「新增事件」）',
+          '## 前情（旧事进展写进「事件更新」，旧伏笔推进或完结写进「长期伏笔」，新事写进「新增事件」）',
           stateSnapshot,
           '## 这次的正文',
           sourceText,
@@ -343,7 +344,7 @@ export class SummaryEngine {
         ].filter(Boolean);
         if(visibleBridge.length) snapshotParts.splice(2,0,'前面几句只帮你认清谁在说话，不用再记一遍。',visibleBridge.map(m=>m.text.slice(-600)).join('\n'));
         const user = snapshotParts.join('\n\n');
-        return { system, user, sourceText, existingEventIndex };
+        return { system, user, sourceText, existingEventIndex, existingThreadIndex };
       })(),
       scope: clone(child.scope),
       operationId: child.operationId,
@@ -386,6 +387,7 @@ export class SummaryEngine {
           snapshotParts[1] = snapshotView.text;
           request.memo2Payload.user = snapshotParts.join('\n\n');
           request.memo2Payload.existingEventIndex = snapshotView.existingEventIndex;
+          request.memo2Payload.existingThreadIndex = snapshotView.existingThreadIndex;
           return wireUnits();
         };
         let low = 0, high = previous;
@@ -614,6 +616,7 @@ export class SummaryEngine {
             sourceMessages: part.sourceMessages, evidence:preparedPart.request.localEvidence, bridgeMessages: part.bridgeMessages,
             customModules: this.customModules, starredFloors: this.starredFloors,
             existingEventIndex: preparedPart.request.memo2Payload?.existingEventIndex ?? null,
+            existingThreadIndex: preparedPart.request.memo2Payload?.existingThreadIndex ?? null,
             existingFacts: preparedPart.context.authoritativeRecords?.entityFactChanges ?? [], proseCleanEnabled: this.proseCleanEnabled,
           });
         },
