@@ -235,7 +235,6 @@ export function createProductShellController({
       persistence: 'not_checked',
       summary: 'not_started',
       localRecall: 'available',
-      vectorRecall: 'disabled_no_adapter',
       rerank: 'disabled_no_adapter',
       distributed: 'registered_no_transport',
     },
@@ -254,6 +253,11 @@ export function createProductShellController({
     const tags = String(state.settings.excludedTags ?? '').split(/[,，]/).map(s=>s.trim()).filter(s=>/^[A-Za-z][\w-]*$/.test(s));
     return messages.map(message=>{let body=message.text;for(const tag of tags)body=body.replace(new RegExp(`<${tag}(?:\\s[^>]*)?>[\\s\\S]*?<\\/${tag}>`,'gi'),'');return {...message,text:body};});
   }
+  async function readBridge(session, startIndex) {
+    if (!(startIndex > 0)) return [];
+    const range = await readProductHostRange(session, {startIndex:Math.max(0,startIndex-2),endIndex:startIndex-1,maxMessages});
+    return cleanMessages(range.messages).map(message => ({...message,contextOnly:true}));
+  }
   function tokenValid(token, session = state.session) { return !destroyed && token === generation && session && state.session === session; }
   function bindingValid(token,session=state.session){return !destroyed&&token===bindingGeneration&&session&&state.session===session&&state.status!==PRODUCT_SHELL_STATUS.INVALIDATED;}
 
@@ -267,8 +271,13 @@ export function createProductShellController({
     return failures.length;
   }
 
-  const sourceEvidence=new Map();let sourceEvidenceCount=null;
-  function clearSourceEvidence(){sourceEvidence.clear();sourceEvidenceCount=null;}
+  const sourceEvidence=new Map(),sourceKeysByFloor=new Map();
+  let sourceEvidenceCount=null,sourceEpoch=0;
+  function forgetFloor(floor){
+    for(const key of sourceKeysByFloor.get(floor)??[])sourceEvidence.delete(key);
+    sourceKeysByFloor.delete(floor);
+  }
+  function clearSourceEvidence(){sourceEpoch++;sourceEvidence.clear();sourceKeysByFloor.clear();sourceEvidenceCount=null;}
   function invalidate(reason = 'MESSAGE_UPDATED', code = 'SOURCE_INVALIDATED') {
     clearSourceEvidence();
     generation += 1;
@@ -335,7 +344,7 @@ export function createProductShellController({
   function sourceSplitUnits(){
     // Legacy-safe planning seeds, not paid request boundaries. New jobs pack
     // these using the complete wire payload; old frozen jobs retain this quota.
-    const declared=Math.max(256,Number(state.settings.inputBudgetUnits)||24000);
+    const declared=Math.max(256,Number(state.settings.inputBudgetUnits)||250000);
     const safe=declared;
     const planned=Math.floor((safe-estimateUnits(JSON.stringify(SUMMARY_OUTPUT_CONTRACT))-estimateUnits(state.settings.recordingRules)-2000)/2.5);
     return Math.max(256,Math.min(SUMMARY_SOURCE_SAFETY_UNITS,planned));
@@ -369,6 +378,7 @@ export function createProductShellController({
             operationId: guard.operationId,
             expectedRevision: bundle.expectedRevision,
             messages: cleanMessages(current.messages),
+            bridgeMessages: await readBridge(session,current.requestedRange.startIndex),
             requestedRange: current.requestedRange,
           });
           // First prove the entire frozen parent is unchanged. Then return only
@@ -421,7 +431,6 @@ export function createProductShellController({
         let session = await captureProductHostSession(adapterInstance, { accountId: options.accountId ?? accountId, branchId: options.branchId ?? branchId });
         if(!matchesExpected(session.ref))throw Object.assign(new Error('聊天已切换'),{code:'CHAT_CHANGED'});
         if(adapterInstance.getStore)session=await resolveArchiveSession(session,await adapterInstance.getStore({scope:'extension'}));
-        if(!session.archive)await adapterInstance.prepareLegacyMemory?.(session,{signal:options.signal,check:options.check});
         if(!matchesExpected(session.ref))throw Object.assign(new Error('聊天已切换'),{code:'CHAT_CHANGED'});
         state.session = session;
         state.scope = clone(session.scope);
@@ -483,6 +492,7 @@ export function createProductShellController({
         operationId: 'preview-range',
         expectedRevision: repository ? await repository.getCommittedRevision(session.scope) : 0,
         messages: cleanMessages(range.messages),
+        bridgeMessages: await readBridge(session,range.requestedRange.startIndex),
         requestedRange: range.requestedRange,
         inputBudget: state.settings.inputBudgetUnits,
         outputBudget: state.settings.outputBudgetUnits,
@@ -568,6 +578,7 @@ export function createProductShellController({
       operationId,
       expectedRevision,
       messages: cleanMessages(state.sourceMessages),
+      bridgeMessages: await readBridge(session,state.range.startIndex),
       requestedRange: { startIndex: state.range.startIndex, endIndex: state.range.endIndex },
       focusSpec,
       configVersion: String(PRODUCT_SETTINGS_VERSION),
@@ -636,7 +647,7 @@ export function createProductShellController({
     summaryRepository.listRecords=async scope=>(await repository.readScope(scope,{includeOperations:[operationId],excludeOperations,includeHistory:false})).records;
     if(repository.readSummaryContext)summaryRepository.readSummaryContext=(scope,options={})=>repository.readSummaryContext(scope,{...options,includeOperations:[operationId],excludeOperations});
     try {
-      engine = new SummaryEngine({ repository: summaryRepository, model: summaryModel, supplementModel:supplementModelFactory?.()??null, autoStripRpgBlocks:state.settings.autoStripRpgBlocks!==false, proseCleanEnabled:state.settings.proseCleanEnabled!==false, excludedTags:state.settings.excludedTags, customModules:customModulesProvider(), starredFloors:starredFloorsProvider(), dictionary:dictionaryProvider(), castingOverrides:castingOverridesProvider(), isolateIds:true, packRequests:state.job.requestPlanning==='wire-v1', maxInputUnits: state.settings.inputBudgetUnits, maxSourceUnits: state.job.splitUnits, stageCrossBatchMerges:batch.rules?.summaryCurrentOnly!==true, recoveryEnabled:true, outputReserveUnits: 0, now });
+      engine = new SummaryEngine({ repository: summaryRepository, model: summaryModel, supplementModel:supplementModelFactory?.()??null, autoStripRpgBlocks:state.settings.autoStripRpgBlocks!==false, stripBilingual:state.settings.stripBilingual!==false, proseCleanEnabled:state.settings.proseCleanEnabled!==false, excludedTags:state.settings.excludedTags, customModules:customModulesProvider(), starredFloors:starredFloorsProvider(), dictionary:dictionaryProvider(), castingOverrides:castingOverridesProvider(), isolateIds:true, packRequests:state.job.requestPlanning==='wire-v1', maxInputUnits: state.settings.inputBudgetUnits, maxSourceUnits: state.job.splitUnits, stageCrossBatchMerges:batch.rules?.summaryCurrentOnly!==true, recoveryEnabled:true, outputReserveUnits: 0, now });
       const result = await engine.process(batch, { signal: preflightAbort.signal, onDiagnostic, onSourcePlan:plan=>{
         if(!tokenValid(token,session)||preflightAbort.signal.aborted||activeTask!==operationId||abortController!==preflightAbort)throw Object.assign(new Error('任务已停止'),{code:'CANCELED'});
         if(plan.operationId!==operationId||plan.sourceRevision!==batch.sourceRevision||stableStringify(plan.scope)!==stableStringify(session.scope))throw Object.assign(new Error('总结来源计划不一致'),{code:'SOURCE_INVALIDATED'});
@@ -714,9 +725,7 @@ export function createProductShellController({
       query: text(query),
       limit: options.limit ?? state.settings.retrievalLimit,
       budgetUnits: options.budgetUnits ?? state.settings.retrievalBudgetUnits,
-      vectorAdapter: null,
       reranker: null,
-      vectorOptions: { rankConstant: state.settings.fusionRankConstant, localWeight: state.settings.fusionLocalWeight, vectorWeight: state.settings.vectorWeight },
     });
     state.lastPreview = {
       status: 'preview',
@@ -728,7 +737,7 @@ export function createProductShellController({
       omittedCount: result.omitted.length,
       usedUnits: result.usedUnits,
       remainingUnits: result.remainingUnits,
-      trace: { ...result.trace, vector: { status: state.settings.vectorEnabled ? 'unavailable_no_adapter' : 'disabled' }, rerank: { status: state.settings.rerankEnabled ? 'unavailable_no_adapter' : 'disabled', calls: 0 } },
+      trace: { ...result.trace, rerank: { status: state.settings.rerankEnabled ? 'unavailable_no_adapter' : 'disabled', calls: 0 } },
       units: clone(result.units),
     };
     return clone(state.lastPreview);
@@ -903,12 +912,19 @@ export function createProductShellController({
     if (!state.session) throw new Error('聊天未打开');
     const session = state.session, token = currentToken();
     if(!reuseVerified)clearSourceEvidence();
+    const epoch=sourceEpoch;
     const refs=[...new Map(Object.values(records??{}).filter(Array.isArray).flatMap(rows=>rows.flatMap(r=>r?.sourceRefs??[])).map(r=>[sourceKey(r),r])).values()];
     const pending=refs.filter(r=>!sourceEvidence.has(sourceKey(r))),cachedSources=refs.length-pending.length;
     const fresh=await verifyProductSources(session.handle.history,{pending:[{sourceRefs:pending}]},()=>{if(!tokenValid(token,session))throw new Error('聊天已变化');},{includeMessages:true,pageLimit:cachedSources?Math.max(32,pending.length):500});
+    if(epoch!==sourceEpoch)throw Object.assign(new Error('SOURCE_INVALIDATED'),{code:'SOURCE_INVALIDATED'});
     if(fresh.totalCount!==null)sourceEvidenceCount=fresh.totalCount;
     const messages=new Map(fresh.messages.map(m=>[sourceKey({sourceId:m.id,hash:m.hash,version:m.version}),m]));
-    for(const key of fresh.validKeys)sourceEvidence.set(key,messages.get(key)??null);
+    for(const key of fresh.validKeys){
+      const m=messages.get(key)??null,f=m?.index??-1;
+      sourceEvidence.set(key,m);
+      if(!sourceKeysByFloor.has(f))sourceKeysByFloor.set(f,new Set());
+      sourceKeysByFloor.get(f).add(key);
+    }
     const validKeys=refs.map(sourceKey).filter(key=>sourceEvidence.has(key));
     return {...fresh,validKeys,totalCount:sourceEvidenceCount,readStats:{...fresh.readStats,cachedSources},messages:includeMessages?validKeys.map(k=>sourceEvidence.get(k)).filter(Boolean).map(clone):undefined};
   }
@@ -933,9 +949,8 @@ export function createProductShellController({
     async exportMemoryArchive({check:callerCheck=()=>{}}={}){
       if(!state.session||activeTask)throw new Error('请先打开聊天并等待任务结束');const session=state.session,token=currentToken();
       const check=async()=>{callerCheck();if(!tokenValid(token,session)||stableStringify(await adapterInstance.currentRef())!==session.refKey)throw Object.assign(new Error('聊天已变化'),{code:'CHAT_CHANGED'});};
-      const profile=productApiProfile(state.settings,'embedding'),vectorKeys=[];
-      if(profile.endpoint&&profile.model){const normalized=normalizeProviderProfile(profile);vectorKeys.push('vectors-'+sha256({endpoint:normalized.url,model:normalized.model}).slice(0,20));}
-      return exportMemoryArchive({session,store:sessionStore,cleanMessages,check,vectorKeys});
+
+      return exportMemoryArchive({session,store:sessionStore,cleanMessages,check});
     },
     async previewMemoryArchive(archive,{check:callerCheck=()=>{}}={}){
       if(!state.session||activeTask)throw new Error('请先打开聊天并等待任务结束');const session=state.session,token=currentToken();
@@ -985,6 +1000,17 @@ export function createProductShellController({
     },
     get state() { return cloneState(state); },
     readViewState() { return cloneState(state,true); },
+    dropSourceEvidence({changed,removed}){
+      sourceEpoch++;
+      forgetFloor(-1);
+      for(const f of changed)forgetFloor(f);
+      for(const f of removed)forgetFloor(f);
+      if(removed.length){
+        const from=Math.min(...removed);
+        if(from<(sourceEvidenceCount??Infinity)-removed.length)for(const f of sourceKeysByFloor.keys())if(f>=from)forgetFloor(f);
+      }
+      sourceEvidenceCount=null;
+    },
     get sourceEndIndex() { return Math.max(state.range?.endIndex??-1,summarySourceGuard?.range?.endIndex??-1); },
     get settings() { return clone(state.settings); },
     get legacyApiSettings() { return clone(legacyApiSettings); },

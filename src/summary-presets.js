@@ -18,7 +18,7 @@ export const SUMMARY_PRESET_RULES = Object.freeze({});
 export function defaultSummaryPreset() {
   return {
     id: 'default',
-    name: '推荐 · Memo 2.0 固定 YAML 记忆',
+    name: '推荐 · Memo 3.0 固定 YAML 记忆',
     instructions: MEMO2_SUMMARY_SYSTEM_PROMPT,
     memo2Instructions: MEMO2_SUMMARY_SYSTEM_PROMPT,
     rules: {},
@@ -34,7 +34,7 @@ export function validateSummaryPreset(value) {
   if (typeof out.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(out.id)) throw new Error('预设编号无效');
   if (typeof out.name !== 'string' || !out.name.trim() || out.name.length > 80) throw new Error('请填写 1–80 字的预设名称');
   if (out.memo2Instructions !== undefined && (typeof out.memo2Instructions !== 'string' || out.memo2Instructions.length > 24000)) {
-    throw new Error('Memo 2.0 YAML 提示词格式或长度无效');
+    throw new Error('Memo 3.0 YAML 提示词格式或长度无效');
   }
   if (out.instructions !== undefined && (typeof out.instructions !== 'string' || out.instructions.length > 24000)) {
     throw new Error('总提示词长度无效，最多 24000 字');
@@ -70,7 +70,7 @@ export function readSummaryPresets(text = '') {
 export function activeSummaryPreset(text = '') {
   const library = readSummaryPresets(text);
   const preset = library.items.find(p => p.id === library.activeId);
-  // In Memo 2.0 only memo2Instructions drives summarization. Returning null
+  // In Memo 3.0 only memo2Instructions drives summarization. Returning null
   // whenever memo2Instructions matches the built-in default keeps rulesVersion
   // and in-flight checkpoint bindings 100% stable across old saved libraries.
   const memo2Same = (preset.memo2Instructions ?? MEMO2_SUMMARY_SYSTEM_PROMPT) === MEMO2_SUMMARY_SYSTEM_PROMPT;
@@ -100,7 +100,7 @@ export function applySummaryPreset(contract, _preset) {
 export function summaryPresetPreview(preset) {
   const checked = validateSummaryPreset(preset);
   return {
-    format: 'memo2-yaml-v2',
+    format: 'memo-yaml-v3',
     system: checked.memo2Instructions || MEMO2_SUMMARY_SYSTEM_PROMPT,
   };
 }

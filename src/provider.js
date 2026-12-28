@@ -15,7 +15,6 @@ export function scheduleProviderRequests(fetchImpl,scheduler){schedulers.set(fet
 
 export const PROVIDER_RESOURCES = Object.freeze({
   chat: '/chat/completions',
-  embeddings: '/embeddings',
   models: '/models',
   rerank: '/rerank',
 });
@@ -143,7 +142,7 @@ export function resolveProviderEndpoint(profile = {}, resource = 'chat', payload
   const googleBase = new URL(GOOGLE_AI_STUDIO_API_BASE);
   if (url.origin === googleBase.origin && !url.username && !url.password && !url.search && !url.hash &&
       (existing === '' || existing === '/v1beta') &&
-      [PROVIDER_RESOURCES.chat, PROVIDER_RESOURCES.models, PROVIDER_RESOURCES.embeddings].includes(path)) {
+      [PROVIDER_RESOURCES.chat, PROVIDER_RESOURCES.models].includes(path)) {
     existing = googleBase.pathname;
   }
   if (existing === path || existing.endsWith(path)) return url.toString().replace(/\/$/u, '');
@@ -271,7 +270,7 @@ async function readErrorBody(response,onBody,signal){
   finally{closed=true;clearTimeout(timer);controller.abort();signal?.removeEventListener('abort',relay);}
 }
 
-export async function parseProviderJson(response, { requireStatus = true, onMetadata=()=>{},onBody=()=>{},onResponseText=()=>{},allowStream=false,allowUnmarkedJson=false,gemini=false,chat,signal } = {}) {
+export async function parseProviderJson(response, { requireStatus = true, onMetadata=()=>{},onBody=()=>{},onResponseText=()=>{},allowStream=false,allowUnmarkedJson=false,summary=false,gemini=false,chat,signal } = {}) {
   const status = Number(response?.status ?? response?.statusCode ?? 200);
   const headerValue=key=>response?.headers?.get?.(key)??Object.entries(response?.headers??{}).find(([k])=>k.toLowerCase()===key)?.[1];
   const mime=headerValue('content-type')??'';
@@ -289,7 +288,7 @@ export async function parseProviderJson(response, { requireStatus = true, onMeta
   checkOutputEnvelope(response);
   let text;
   if(chat!==false&&(allowStream||/event-stream/i.test(mime))){
-    const parser=gemini?createGeminiEventStreamParser():createChatEventStreamParser({allowUnmarkedJson}),json=[],declaredStream=/event-stream/i.test(mime),prefixes=['data:','event:','id:','retry:'];let mode=null,probe='';
+    const parser=gemini?createGeminiEventStreamParser({summary}):createChatEventStreamParser({allowUnmarkedJson,summary}),json=[],declaredStream=/event-stream/i.test(mime),prefixes=['data:','event:','id:','retry:'];let mode=null,probe='';
     await readBody(response,onBody,signal,{collect:false,onText:chunk=>{
       onResponseText(chunk);
       if(mode==='sse'){parser.push(chunk);return;}
@@ -323,7 +322,7 @@ export async function parseProviderJson(response, { requireStatus = true, onMeta
   return value;
 }
 
-/** Shared transport for connection tests and real summary/vector/rerank work. */
+/** Shared transport for connection tests and real summary/rerank work. */
 export class ProviderClient {
   constructor(profile, { fetchImpl, recordRequests = true,modelRole } = {}) {
     this.profile = normalizeProviderProfile(profile);
@@ -345,6 +344,15 @@ export class ProviderClient {
       try{return await this.requestOnce(resource,nativeRequest(this.profile,current),options);}
       catch(error){
         if(options.signal?.aborted||attempt>=3)throw error;
+        const limitKey = ['max_tokens','max_completion_tokens','max_output_tokens'].find(key => Number.isFinite(current[key]));
+        const details = error.details ?? {};
+        if (options.purpose === 'summary' && [400,422].includes(Number(details.status)) &&
+            details.upstreamHint === 'output_limit' && limitKey) {
+          const lower = [32768,16384].find(value => value < current[limitKey]);
+          if (!lower) throw error;
+          current = {...current, [limitKey]:lower};
+          continue;
+        }
         const next=retryChatPayload(current,error,protocol,switched);
         if(!next)throw error;
         switched||=!!current.stream!==!!next.stream;
@@ -353,9 +361,9 @@ export class ProviderClient {
     }
   }
 
-  async requestOnce(resource, payload, { signal, timeoutMs, headers = {}, method = 'POST', requestId=diagnosticRequestId(), purpose, onDiagnostic, rpmLimit=0, minIntervalMs=0,bypassForeground=false,allowUnmarkedJson=false } = {}) {
+  async requestOnce(resource, payload, { signal, timeoutMs, headers = {}, method = 'POST', requestId=diagnosticRequestId(), purpose, onDiagnostic, rpmLimit=0, minIntervalMs=0,bypassForeground=false,windowGroup,allowUnmarkedJson=false } = {}) {
     const started=Date.now(),observer=onDiagnostic??observers.get(this.fetch);let finished=false;
-    const emit=(phase,details={},level='info')=>{if(finished)return;try{observer?.({phase,level,details:{requestId,purpose:purpose??resource,modelRole:this.modelRole,elapsedMs:Date.now()-started,...details}});}catch{/* diagnostics never fail a request */}};
+    const emit=(phase,details={},level='info')=>{if(finished||purpose==='summary'&&level==='info'&&phase!=='request')return;try{observer?.({phase,level,details:{requestId,purpose:purpose??resource,modelRole:this.modelRole,elapsedMs:Date.now()-started,...details}});}catch{/* diagnostics never fail a request */}};
     const serialized=JSON.stringify(payload??{});
     const url=resolveProviderEndpoint(this.profile,resource,payload);
     const requestMeta={requestFingerprint:sha256(serialized),...(resource==='chat'?{streaming:payload?.stream===true,jsonMode:Boolean(payload?.response_format),messageCount:payload?.messages?.length??0}:{}),providerFingerprint:sha256({url,model:payload?.model??this.profile.model}),requestChars:serialized.length,requestBytes:new TextEncoder().encode(serialized).length};
@@ -364,17 +372,17 @@ export class ProviderClient {
       const scheduler=resource==='chat'?schedulers.get(this.fetch):null;
       if(scheduler){
         const limits=[Number(rpmLimit),...(this.modelRole==='personaReview'?[5]:[])].filter(value=>Number.isFinite(value)&&value>0);
-        lease=await scheduler.acquire(providerQueueScope(url,buildProviderHeaders(this.profile,headers)),{signal,onWait:details=>emit('queued',details),rpmLimit:limits.length?Math.min(...limits):0,minIntervalMs,bypassForeground,...(this.modelRole==='personaReview'?{priority:-1}:{})});
+        lease=await scheduler.acquire(providerQueueScope(url,buildProviderHeaders(this.profile,headers)),{signal,onWait:details=>emit('queued',details),rpmLimit:limits.length?Math.min(...limits):0,minIntervalMs,bypassForeground,windowGroup,...(this.modelRole==='personaReview'?{priority:-1}:{})});
       }
       networkStarted=Date.now();
-      emit('request',{stage:'request',...requestMeta,queueWaitMs:lease?.queueWaitMs??0,maxTokens:payload?.max_tokens??payload?.max_completion_tokens??payload?.max_output_tokens??0,timeoutMs:timeoutMs??this.profile.timeoutMs});
-      return await this.performRequest(resource,payload,{url,signal,timeoutMs,headers,method,emit,allowUnmarkedJson});
+      emit('request',{streaming:payload?.stream===true,stage:'request',...requestMeta,queueWaitMs:lease?.queueWaitMs??0,maxTokens:payload?.max_tokens??payload?.max_completion_tokens??payload?.max_output_tokens??0,timeoutMs:timeoutMs??this.profile.timeoutMs});
+      return await this.performRequest(resource,payload,{url,signal,timeoutMs,headers,method,emit,purpose,allowUnmarkedJson});
     }
     catch(thrown){const error=thrown instanceof Error?thrown:new ShiyiError('provider threw a non-Error value','PROVIDER_REQUEST_FAILED');error.details={stage:'prepare',...requestMeta,...error.details,...lease?.finish(error),queueWaitMs:lease?.queueWaitMs??(networkStarted===undefined?Math.max(0,Date.now()-started):0),requestElapsedMs:networkStarted===undefined?0:Math.max(0,Date.now()-networkStarted),requestId,purpose:purpose??resource};emit(error.code==='CANCELED'?'canceled':'failed',errorDiagnostics(error),error.code==='CANCELED'?'warning':'error');throw error;}
     finally{lease?.finish();finished=true;}
   }
 
-  async performRequest(resource, payload, { url, signal, timeoutMs, headers, method, emit,allowUnmarkedJson }) {
+  async performRequest(resource, payload, { url, signal, timeoutMs, headers, method, emit,purpose,allowUnmarkedJson }) {
     const receivingStarted=Date.now(),receiveMeta={};
     const excerpt=createResponseExcerpt({secrets:[this.profile.apiKey]});
     const onBody=buffered=>{
@@ -434,10 +442,10 @@ export class ProviderClient {
         if(directGemini&&resource==='chat')init.body=JSON.stringify(buildGeminiChatRequestBody(payload));
         const response=gemini&&!directGemini?await this.fetch.gemini(this.profile,resource,payload,init):await this.fetch(url,init);
         if(controller.signal.aborted){discardResponseBody(response);throw new ShiyiError('request canceled','CANCELED');}
-        return parseProviderJson(response,{chat:resource==='chat',allowStream:resource==='chat',allowUnmarkedJson,gemini:gemini&&resource==='chat',onResponseText:text=>{if(text)armIdleTimer();excerpt.push(text);},signal:controller.signal,onBody:buffered=>{armIdleTimer();onBody(buffered);},onMetadata:details=>{armIdleTimer();receiveMeta.responseHeadersMs=Date.now()-receivingStarted;emit('response',{...details,...receiveMeta,stage:'read_body'});}});
+        return parseProviderJson(response,{summary:purpose==='summary',chat:resource==='chat',allowStream:resource==='chat',allowUnmarkedJson,gemini:gemini&&resource==='chat',onResponseText:text=>{if(text)armIdleTimer();excerpt.push(text);},signal:controller.signal,onBody:buffered=>{armIdleTimer();onBody(buffered);},onMetadata:details=>{armIdleTimer();receiveMeta.responseHeadersMs=Date.now()-receivingStarted;emit('response',{...details,...receiveMeta,stage:'read_body'});}});
       })(), canceled]);
       const message=result?.choices?.[0]?.message;
-      emit('complete',{stage:'parse_envelope',...receiveMeta,...result?._shiyiStream,contentType:contentType(message?.content??result),responseChars:typeof message?.content==='string'?message.content.length:undefined,choicesCount:Array.isArray(result?.choices)?result.choices.length:undefined,toolCallsCount:message?.tool_calls?.length,finishReason:result?.choices?.[0]?.finish_reason,promptTokens:result?.usage?.prompt_tokens,completionTokens:result?.usage?.completion_tokens,totalTokens:result?.usage?.total_tokens},'success');
+      emit('complete',{streaming:payload?.stream===true||!!result?._shiyiStream,stage:'parse_envelope',...receiveMeta,...result?._shiyiStream,contentType:contentType(message?.content??result),responseChars:typeof message?.content==='string'?message.content.length:undefined,choicesCount:Array.isArray(result?.choices)?result.choices.length:undefined,toolCallsCount:message?.tool_calls?.length,finishReason:result?.choices?.[0]?.finish_reason,promptTokens:result?.usage?.prompt_tokens,completionTokens:result?.usage?.completion_tokens,totalTokens:result?.usage?.total_tokens},'success');
       return result;
     } catch (error) {
       const sample=excerpt.snapshot(error?.details);
@@ -459,15 +467,12 @@ export class ProviderClient {
   }
 
   async chatCompletions(payload, options = {}) { return this.request('chat', payload, options); }
-  async embeddings(payload, options = {}) { return this.request('embeddings', payload, options); }
   async rerank(payload, options = {}) { return this.request('rerank', payload, options); }
   async models(payload = {}, options = {}) { return this.request('models', payload, { ...options, method: options.method ?? 'GET' }); }
 
   /** Uses the exact same task adapter as the eventual operation. */
   async testConnection({ task = 'chat', payload = {}, ...options } = {}) {
-    const method = task === 'embedding' || task === 'embeddings'
-      ? this.embeddings.bind(this)
-      : task === 'rerank'
+    const method = task === 'rerank'
         ? this.rerank.bind(this)
         : task === 'models'
           ? this.models.bind(this)

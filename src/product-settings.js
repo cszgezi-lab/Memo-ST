@@ -15,13 +15,13 @@ export const PRODUCT_SETTINGS_VERSION = 1;
 const DEFINITIONS = [
   {key:'memo2Enabled',label:'启用事件式记忆整理',defaultValue:true,type:'boolean',consumers:['SummaryEngine','recallMemory','ProductApplication']},
   {key:'memo2YamlOutput',label:'结构化记忆注入',defaultValue:true,type:'boolean',consumers:['recallMemory']},
-  {key:'autoStripRpgBlocks',label:'自动过滤非正文标签',defaultValue:true,type:'boolean',consumers:['SummaryEngine','recallMemory','FocusArchive']},
+  {key:'stripBilingual',label:'过滤重复的双语译文',defaultValue:true,type:'boolean',consumers:['SummaryEngine','recallMemory']},
+  {key:'autoStripRpgBlocks',label:'自动过滤非正文标签',defaultValue:true,type:'boolean',consumers:['SummaryEngine','recallMemory']},
   {key:'hotWindowFloors',label:'近期细节窗口（楼数）',defaultValue:50,type:'integer',min:10,max:200,consumers:['recallMemoryMemo2']},
   {key:'warmWindowFloors',label:'近期概况窗口（楼数）',defaultValue:200,type:'integer',min:40,max:600,consumers:['recallMemoryMemo2']},
   {key:'recentBudgetUnits',label:'近期事件预算',defaultValue:null,auto:true,type:'integer',min:0,max:30000,consumers:['recallMemoryMemo2']},
   {key:'activeStateBudgetUnits',label:'关系与长期伏笔预算',defaultValue:null,auto:true,type:'integer',min:0,max:20000,consumers:['recallMemoryMemo2']},
   {key:'coldRecallBudgetUnits',label:'远期关联召回预算',defaultValue:null,auto:true,type:'integer',min:0,max:25000,consumers:['recallMemoryMemo2']},
-  {key:'focusBudgetUnits',label:'重点事件优先预算',defaultValue:null,auto:true,type:'integer',min:0,max:15000,consumers:['recallMemoryMemo2']},
   {key:'coldRecallLimit',label:'远期召回条数上限',defaultValue:null,auto:true,type:'integer',min:0,max:24,consumers:['recallMemoryMemo2']},
   {key:'starButtonEnabled',label:'楼层重点标记',defaultValue:true,type:'boolean',consumers:['FloorStarButtons']},
   {key:'starRenderTailCount',label:'楼层标记挂载最近楼数',defaultValue:12,type:'integer',min:5,max:40,consumers:['FloorStarButtons']},
@@ -29,13 +29,6 @@ const DEFINITIONS = [
   {key:'rawDetailSniperEnabled',label:'往期原文补漏',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2']},
   {key:'proseCleanEnabled',label:'记忆与人设去八股',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2','memo2ToDraftBundle','buildPersonaInjection']},
   {key:'directoryBudgetUnits',label:'远期速查预算',defaultValue:null,auto:true,type:'integer',min:0,max:4000,consumers:['recallMemoryMemo2']},
-  {key:'focusSummaryFollowSummary',label:'重点沿用日常总结连接',defaultValue:true,type:'boolean',consumers:['ProductApplication.focusSummary']},
-  {key:'focusSummaryEndpoint',label:'重点 API 地址',defaultValue:'',type:'string',maxLength:2048,consumers:['ProductApplication.focusSummary']},
-  {key:'focusSummaryModel',label:'重点模型',defaultValue:'',type:'string',maxLength:240,consumers:['ProductApplication.focusSummary']},
-  {key:'focusSummaryEndpointMode',label:'重点地址模式',defaultValue:'base',type:'enum',values:['base','exact','gemini','anthropic','responses'],consumers:['ProductApplication.focusSummary']},
-  {key:'focusSummaryAuthMode',label:'重点认证方式',defaultValue:'bearer',type:'enum',values:['none','bearer','api-key'],consumers:['ProductApplication.focusSummary']},
-  {key:'focusSummaryOutputTokens',label:'重点回复上限（Token，0为不限）',defaultValue:8192,type:'integer',min:0,max:131072,consumers:['ProductApplication.focusSummary']},
-  {key:'focusSummaryDeadlineMs',label:'重点超时（毫秒）',defaultValue:300000,type:'integer',min:1000,max:600000,consumers:['ProductApplication.focusSummary']},
   {key:'summaryCurrentOnly',label:'仅总结本批正文（不发送旧资料）',defaultValue:false,type:'boolean',consumers:['ProductShellController.createBatch','SummaryEngine']},
   {key:'skillEvidenceEnabled',label:'启用习得依据与能力约束',defaultValue:false,type:'boolean',consumers:['ProductShellController.createBatch','ProductApplication.preview','recallMemory']},
   {key:'personaReviewEnabled',label:'启用按角色辅助精修（额外调用，默认关闭）',defaultValue:false,type:'boolean',consumers:['PersonaRefinement']},
@@ -81,12 +74,12 @@ const DEFINITIONS = [
   { key: 'qualityBatchRecords', label: '每次校对条数', defaultValue: 6, type: 'integer', min: 1, max: 100, consumers: ['ProductApplication.processQuality','planQuality'] },
   { key: 'messageCount', label: '最近消息数', defaultValue: 10, type: 'integer', min: 1, max: 200, consumers: ['ProductShellController.readRange'] },
   { key: 'autoMergeEnabled', label: '总结后自动核对合并', defaultValue: false, type: 'boolean', consumers: ['ProductApplication.processMergeQueue'] },
-  { key: 'inputBudgetUnits', label: '总结输入预算', defaultValue: 120000, type: 'integer', min: 256, max: 1000000, consumers: ['ProductShellController.createBatch', 'SummaryEngine'] },
-  { key: 'outputBudgetUnits', label: '总结回复上限（Token）', defaultValue: 40960, type: 'integer', min: 0, max: 131072, consumers: ['ProductShellController.createBatch', 'SummaryEngine'] },
+  { key: 'inputBudgetUnits', label: '总结输入预算', defaultValue: 250000, type: 'integer', min: 256, max: 1000000, consumers: ['ProductShellController.createBatch', 'SummaryEngine'] },
+  { key: 'outputBudgetUnits', label: '总结回复上限（Token）', defaultValue: 65536, type: 'integer', min: 0, max: 131072, consumers: ['ProductShellController.createBatch', 'SummaryEngine'] },
   { key: 'deadlineMs', label: '请求截止时间', defaultValue: 120000, type: 'integer', min: 100, max: 600000, consumers: ['ProductShellController.transport', 'ProviderClient'] },
   { key: 'summaryDeadlineMs', label: '后台总结与复核超时', defaultValue: 600000, type: 'integer', min: 1000, max: 1200000, consumers: ['ProductShellController.transport', 'ProductApplication.summary', 'ProductApplication.supplement'] },
-  { key:'summaryStreaming', label:'总结流式接收', defaultValue:false, type:'boolean', consumers:['SummaryEngine','ProviderClient'] },
-  { key:'summaryRequestMode', label:'总结请求方式', defaultValue:'chat-stream', type:'enum', values:['chat-stream','chat-buffered','legacy-json'], consumers:['SummaryEngine','ProviderClient'] },
+  { key:'summaryStreaming', label:'总结流式接收', defaultValue:true, type:'boolean', consumers:['SummaryEngine','ProviderClient'] },
+  { key:'summaryRequestMode', label:'总结请求方式', defaultValue:'chat-stream', type:'enum', values:['chat-stream','chat-buffered'], consumers:['SummaryEngine','ProviderClient'] },
   { key:'chatRequestsPerMinute', label:'同一接口每分钟聊天请求上限', defaultValue:0, type:'integer', min:0, max:6000, consumers:['ProviderScheduler'] },
   { key: 'focusMode', label: '侧重点确认方式', defaultValue: 'ask_manual', type: 'enum', values: ['inherit', 'ask_manual', 'ask_every'], consumers: ['ProductShellController.startSummary', 'SummaryEngine'] },
 
@@ -95,10 +88,7 @@ const DEFINITIONS = [
   { key: 'retrievalLimit', label: '历史记忆召回数量（不含人物当前记录）', defaultValue: 22, type: 'integer', min: 1, max: 100, consumers: ['ProductShellController.previewRecall', 'retrieveAndPack'] },
   { key: 'retrievalCandidateLimit', label: '检索候选数量', defaultValue: 28, type: 'integer', min: 1, max: 200, consumers: ['ProductApplication.recall', 'retrieveMemories'] },
   { key: 'retrievalTimeoutMs', label: '在线总超时保护（毫秒，0 沿用各接口时限）', defaultValue: 0, type: 'integer', min: 0, max: 60000, consumers: ['ProductApplication.recall', 'retrieveMemories'] },
-  { key: 'retrievalBudgetUnits', label: '历史记忆长度上限（不含人物当前记录）', defaultValue: 20000, type: 'integer', min: 0, max: 60000, consumers: ['ProductShellController.previewRecall', 'retrieveAndPack', 'recallMemoryMemo2'] },
-  { key: 'vectorEnabled', label: '向量召回', defaultValue: false, type: 'boolean', consumers: ['ProductShellController.previewRecall'] },
-  { key: 'vectorAutoUpdate', label: '后台更新向量索引', defaultValue: false, type: 'boolean', consumers: ['ProductApplication.scheduleVectorUpdate'] },
-  { key: 'vectorWeight', label: '向量融合权重', defaultValue: 1, type: 'number', min: 0, max: 100, consumers: ['ProductShellController.previewRecall', 'retrieveAndPack'] },
+  { key: 'retrievalBudgetUnits', label: '记忆注入目标（含人物当前记录）', defaultValue: 10000, type: 'integer', min: 0, max: 60000, consumers: ['ProductShellController.previewRecall', 'retrieveAndPack', 'recallMemoryMemo2'] },
   { key: 'fusionRankConstant', label: '融合 rank constant', defaultValue: 60, type: 'number', min: 1, max: 10000, consumers: ['ProductShellController.previewRecall', 'retrieveAndPack'] },
   { key: 'fusionLocalWeight', label: '本地融合权重', defaultValue: 1, type: 'number', min: 0, max: 100, consumers: ['ProductShellController.previewRecall', 'retrieveAndPack'] },
   { key: 'rerankEnabled', label: '重排', defaultValue: true, type: 'boolean', consumers: ['ProductShellController.previewRecall'] },
@@ -111,8 +101,6 @@ const DEFINITIONS = [
   { key: 'providerEndpointMode', label: 'Provider 地址模式', defaultValue: 'base', type: 'enum', values:['base','exact','gemini','anthropic','responses'], consumers: ['ProductShellController.transport', 'resolveProviderEndpoint'] },
   { key: 'providerModel', label: '总结模型', defaultValue: '', type: 'string', maxLength: 240, consumers: ['ProductShellController.transport', 'SummaryEngine'] },
   { key: 'providerAuthMode', label: '认证模式', defaultValue: 'bearer', type: 'enum', values: ['none', 'bearer', 'api-key'], consumers: ['ProductShellController.transport', 'ProviderClient'] },
-  { key: 'embeddingEndpoint', label: 'Embedding 地址', defaultValue: '', type: 'string', maxLength: 2048, consumers: ['ProductApplication.vector'] },
-  { key: 'embeddingModel', label: 'Embedding 模型', defaultValue: '', type: 'string', maxLength: 240, consumers: ['ProductApplication.vector'] },
   { key: 'rerankEndpoint', label: 'Rerank 地址', defaultValue: '', type: 'string', maxLength: 2048, consumers: ['ProductApplication.rerank'] },
   { key: 'rerankModel', label: 'Rerank 模型', defaultValue: '', type: 'string', maxLength: 240, consumers: ['ProductApplication.rerank'] },
 
@@ -146,12 +134,9 @@ const DEFINITIONS = [
   { key: 'tagCandidateLimit', label: '每个标签的候选数', defaultValue: 3, type: 'integer', min: 1, max: 20, consumers: ['ProductApplication.recall'] },
   { key: 'externalStatePaths', label: '只读外部状态路径（每行一项）', defaultValue: '', type: 'string', maxLength: 4000, consumers: ['ProductApplication.externalState'] },
   { key: 'excludedTags', label: '总结忽略的标签（逗号分隔）', defaultValue: 'think,thinking', type: 'string', maxLength: 1000, consumers: ['ProductApplication.summarize'] },
-  { key: 'embeddingEndpointMode', label: '向量地址模式', defaultValue: 'base', type: 'enum', values: ['base', 'exact'], consumers: ['ProductApplication.vector'] },
-  { key: 'embeddingAuthMode', label: '向量认证方式', defaultValue: 'bearer', type: 'enum', values: ['none', 'bearer', 'api-key'], consumers: ['ProductApplication.vector'] },
-  { key: 'vectorTimeoutMs', label: '在线向量等待上限（毫秒）', defaultValue: 4000, type: 'integer', min: 100, max: 60000, consumers: ['ProductApplication.vector'] },
   { key: 'rerankEndpointMode', label: '重排地址模式', defaultValue: 'base', type: 'enum', values: ['base', 'exact'], consumers: ['ProductApplication.rerank'] },
   { key: 'rerankAuthMode', label: '重排认证方式', defaultValue: 'bearer', type: 'enum', values: ['none', 'bearer', 'api-key'], consumers: ['ProductApplication.rerank'] },
-  { key: 'rerankMaxCandidates', label: '重排候选上限', defaultValue: 24, type: 'integer', min: 1, max: 100, consumers: ['ProductApplication.rerank'] },
+  { key: 'rerankMaxCandidates', label: '重排候选上限', defaultValue: 60, type: 'integer', min: 1, max: 100, consumers: ['ProductApplication.rerank'] },
   // This key is deliberately not part of persisted settings.  It documents
   // the shared field and keeps the session-only boundary visible to callers.
   { key: 'providerApiKey', label: '会话密钥', defaultValue: '', type: 'session-secret', consumers: ['ProductShellController.transport'], persisted: false },
@@ -215,6 +200,7 @@ export function defaultProductSettings() {
 
 /** Read stored recipe bytes without compiling them; new edits remain strict. */
 export function validateStoredProductPatch(patch){
+  if (isPlainObject(patch)) patch = Object.fromEntries(Object.entries(patch).filter(([key]) => !/^(?:vector|embedding|focusSummary|focusBudgetUnits$)/i.test(key)));
   if(!isPlainObject(patch)||!Object.hasOwn(patch,'narrativeExtraction'))return validateProductPatch(patch);
   const recipe=patch.narrativeExtraction,def=PRODUCT_SETTING_REGISTRY.narrativeExtraction;
   if(typeof recipe!=='string'||recipe.length>def.maxLength)throw new Error(`${def.label}格式或长度不正确`);
@@ -282,7 +268,7 @@ export function productSettingConsumers(input = {}) {
       ? 'session_only'
       : definition.key === 'injectionEnabled'
         ? 'disabled_no_safe_host_hook'
-        : definition.key.startsWith('vector') || definition.key.startsWith('rerank') || definition.key.startsWith('embedding') || definition.key.startsWith('distributed')
+        : definition.key.startsWith('rerank') || definition.key.startsWith('distributed')
           ? 'registered_no_active_adapter'
           : 'consumed',
   }));
@@ -293,8 +279,7 @@ export const PRODUCT_PERSISTED_SETTING_KEYS = PERSISTED_KEYS;
 // Connection settings belong to this TT installation, not a story or chat.
 // Credentials remain runtime-only and are deliberately absent from this list.
 export const PRODUCT_API_SETTING_KEYS = Object.freeze([
-  ...['provider','focusSummary','assistant','supplement','embedding','rerank','dynamicPersona','personaReview','knowledge'].flatMap(prefix => ['Endpoint','EndpointMode','Model','AuthMode'].map(suffix => prefix + suffix)),
-  'focusSummaryFollowSummary','focusSummaryOutputTokens','focusSummaryDeadlineMs',
+  ...['provider','assistant','supplement','rerank','dynamicPersona','personaReview','knowledge'].flatMap(prefix => ['Endpoint','EndpointMode','Model','AuthMode'].map(suffix => prefix + suffix)),
   'knowledgeFollowAssistant','knowledgeOutputTokens',
   'assistantFollowSummary','supplementFollowSummary','deadlineMs','summaryDeadlineMs','summaryStreaming','summaryRequestMode','chatRequestsPerMinute','assistantBudgetUnits','assistantOutputTokens',
 ]);

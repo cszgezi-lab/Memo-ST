@@ -40,7 +40,7 @@ function oversizedRenderInput(record, remainingUnits) {
 export function skillEvidencePacket({ playerName = '', query = '', candidates = [], currentAttributes = [], aliases = [], render, budgetUnits = MAX_UNITS, injection = false } = {}) {
   const requested = typeof budgetUnits === 'number' && Number.isFinite(budgetUnits) ? Math.floor(budgetUnits) : MAX_UNITS;
   const budget = Math.max(0, Math.min(MAX_UNITS, requested));
-  const trace = { mode: 'existing_candidates', budgetUnits: budget, units: 0, candidatesExamined: 0, currentAttributesExamined: 0, selectedCount: 0, selectedIds: [], omittedBudget: 0, rejectedOwner: 0, rejectedSource: 0, rejectedTopic: 0, rejectedCategory: 0, rejectedVisibility: 0, renderFailed: 0, budgetInsufficient: false, extraModelCalls: 0, extraVectorCalls: 0, extraIndexQueries: 0 };
+  const trace = { mode: 'existing_candidates', budgetUnits: budget, units: 0, candidatesExamined: 0, currentAttributesExamined: 0, selectedCount: 0, selectedIds: [], omittedBudget: 0, rejectedOwner: 0, rejectedSource: 0, rejectedTopic: 0, rejectedCategory: 0, rejectedVisibility: 0, renderFailed: 0, budgetInsufficient: false, extraModelCalls: 0, extraIndexQueries: 0 };
   const records = [];
   let text = '';
   const guidance=injection?`[习得记录${typeof playerName==='string'&&playerName.trim()?' · '+playerName.trim():''}]`:SKILL_EVIDENCE_GUIDANCE;

@@ -51,7 +51,7 @@ function publishRetrospectiveView(){
     appScope.state.records=projectRetrospectiveRecords(base,retrospectiveEntries(appScope.retrospectiveSaved),appScope.state.memoryControls,{dictionary});
     appScope.state.memoryRetrospective=retrospectiveState(appScope.retrospectiveSaved,{records:base,controls:appScope.state.memoryControls,dictionary});
     appScope.state.cards=projectMergedCards(appScope.modules.cards(memoryCards(appScope.state.records,{hidden:appScope.state.hidden,includeAwareness:true})),appScope.state.records,appScope.mergeDecisions).filter(c=>!appScope.state.hidden.includes(c.id));
-    appScope.recallChanged({vectors:true});appScope.committedRecall=appScope.captureRecallSnapshot();appScope.notify();
+    appScope.recallChanged({});appScope.committedRecall=appScope.captureRecallSnapshot();appScope.notify();
   }
 
 async function reviewMemoryConsistency(){
@@ -134,7 +134,7 @@ async function saveQualityRecord(id,{fields={},expected}={}){
     const patch=manualQualityFields(record,fields),view=await appScope.core.readMemoryView();appScope.assertCurrent(token);
     await appScope.core.updateMemoryControls({edits:{[id]:{...view.controls?.edits?.[id],...patch}}});appScope.assertCurrent(token);
     appScope.preparedQuality=null;appScope.state.qualityPlan=null;await appScope.refresh();
-    await appScope.refreshVectorStatus({schedule:true});appScope.setMessage('人工校对已保存；原总结与批次保留，只更新受影响的检索内容');
+    appScope.setMessage('人工校对已保存；原总结与批次保留，只更新受影响的检索内容');
   }
 
 async function processQuality(op,{recordIds=null,automatic=false,planId=null}={}){

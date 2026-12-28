@@ -7,7 +7,7 @@ import {memoStorageLock} from './memo-storage-lock.js';
 export const GLOBAL_SETTINGS_ADDRESS = Object.freeze({namespace:'shiyi-product-global',key:'settings-v1'});
 export const DEFAULTS_MIGRATION_ID = '0.21.87-ready-defaults';
 const PREVIOUS_RECALL_MIGRATION = '1.0.77-balanced-recall';
-export const RECALL_DEFAULTS_MIGRATION_ID = '2.5.29-proportional-recall';
+export const RECALL_DEFAULTS_MIGRATION_ID = '3.0-proportional-recall';
 export const DEFAULTS_ARCHIVE_ADDRESS = Object.freeze({namespace:'shiyi-product-global',key:'settings-before-defaults-0.21.87'});
 const LEGACY_RECALL_DEFAULTS = Object.freeze({
   retrievalLimit: [40, 16],
@@ -16,7 +16,7 @@ const LEGACY_RECALL_DEFAULTS = Object.freeze({
   rerankMaxCandidates: [20],
   tagCandidateLimit: [4],
 });
-const previousTiers = {recentBudgetUnits:6000,activeStateBudgetUnits:3000,coldRecallBudgetUnits:3500,focusBudgetUnits:2500,directoryBudgetUnits:1200,coldRecallLimit:8};
+const previousTiers = {recentBudgetUnits:6000,activeStateBudgetUnits:3000,coldRecallBudgetUnits:3500,directoryBudgetUnits:1200,coldRecallLimit:8};
 function recallSettings(settings) {
   const next={};
   for (const [key,value] of Object.entries(previousTiers)) {
@@ -41,7 +41,7 @@ function upgradeUntouchedRecallDefaults(settings,prior) {
   }
   return { next, changed };
 }
-const connectionKeys=new Set(['provider','assistant','supplement','embedding','rerank','dynamicPersona','personaReview','knowledge'].flatMap(prefix=>['Endpoint','Model','EndpointMode','AuthMode'].map(suffix=>prefix+suffix)));
+const connectionKeys=new Set(['provider','assistant','supplement','rerank','dynamicPersona','personaReview','knowledge'].flatMap(prefix=>['Endpoint','Model','EndpointMode','AuthMode'].map(suffix=>prefix+suffix)));
 const connections=settings=>Object.fromEntries(Object.entries(settings).filter(([key])=>connectionKeys.has(key)));
 // Loading old recipes must leave the editor reachable. Execute/compile them
 // only for selected source requests or explicit preview; new saves stay strict.

@@ -1,19 +1,36 @@
 import { tokenizeChinese } from './retrieval.js';
 
-// Only narrative is speech evidence. Planning and variable patches may quote
-// things that were never said, or contain a character's private thoughts.
-export function evidenceWithoutPlanning(value) {
-  let text=String(value??'');
-  text=text.replace(/<(?:think|thinking|analysis|konatan_planning~)>[\s\S]*?<\/(?:think|thinking|analysis|konatan_planning~)>/gi,'');
-  const orphan=/<\/(?:think|thinking|konatan_planning~)>/i.exec(text);
-  if(orphan)text=text.slice(orphan.index+orphan[0].length);
-  return text;
+export function stripNonStoryRpgBlocks(value, { extraExcludedTags = [], autoStripRpgBlocks = true, stripBilingual = true } = {}) {
+  const tags = String(extraExcludedTags).split(/[,，\s]+/u).filter(tag => /^[\p{L}_][\p{L}\d_:.~-]{0,63}$/u.test(tag));
+  const privateTags = ['think','thinking','analysis','reasoning','thought'];
+  const meta = autoStripRpgBlocks ? ['UpdateVariable','JSONPatch','status_current_variable','status_bar','mainline_status','pending_threads','action_choices','options','ooc','hud','summary'] : [];
+  const names = [...privateTags, ...meta, ...tags.map(tag => tag.replaceAll('.', '\\.'))].join('|');
+  const marker = new RegExp('<(/?)(' + names + ')(?=[\\s/>])[^>]*>', 'giu');
+  let result = '', cursor = 0;
+  const stack = [];
+  const text = String(value ?? '');
+  for (const match of text.matchAll(marker)) {
+    const name = match[2].toLowerCase();
+    if (!match[1]) {
+      if (!stack.length) result += text.slice(cursor, match.index) + '\n';
+      if (!match[0].endsWith('/>')) stack.push(name);
+    } else if (stack.length) {
+      if (stack.at(-1) === name) stack.pop();
+    } else if (privateTags.includes(name)) result = '';
+    cursor = match.index + match[0].length;
+  }
+  result += stack.length ? '' : text.slice(cursor);
+  if (autoStripRpgBlocks) {
+    result = result.replace(/^[ \t]*\[Opt\d+\s*[:：][^\r\n]*/gimu, '');
+    if (stripBilingual && (result.match(/\p{Script=Han}/gu)?.length ?? 0) >= 40) {
+      result = result.replace(/<(ja|en|jp|ko)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, '\n');
+    }
+  }
+  return result.trim();
 }
-export function narrativeEvidence(value) {
-  const text=evidenceWithoutPlanning(value).replace(/<UpdateVariable>[\s\S]*?<\/UpdateVariable>/gi,'');
-  const body=/^\s*<content>\s*\r?\n([\s\S]*?)<\/content>/mi.exec(text);
-  return body?body[1]:text;
-}
+
+export const evidenceWithoutPlanning = value => stripNonStoryRpgBlocks(value);
+export const narrativeEvidence = evidenceWithoutPlanning;
 
 // Public-speech projection only. General narrative/diary readers still need
 // private thoughts. Scan before line filtering can discard standalone markers.

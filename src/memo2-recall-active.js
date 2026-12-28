@@ -1,9 +1,10 @@
+import { analyzeCharacterAutoRoles } from './character-role-analyzer.js';
 /**
- * Memo 2.0 Recall Stage 2: Epistemic Guards, Truth Resolution & Five-Lane Active State Packing.
+ * Memo 3.0 Recall Stage 2: Epistemic Guards, Truth Resolution & Five-Lane Active State Packing.
  */
 
 import {
-  standingGuard,
+  eventGap,standingGuard,
   transientGuard,
   pairGuardClues,
   scopedGap,
@@ -23,17 +24,17 @@ import { foldName } from './persona-identity.js';
 import { nameMentionAt } from './name-fold.js';
 import { parseModuleField, activeModules } from './product-custom-modules.js';
 import {
-  cleanLegacyCharacterFacts,
+  projectCharacterFacts,
   foldThreads,
   renderThreadParts,
-  extractKnownBy,
+  extractInfoGap,extractKnownBy,
   extractLatestPointTime,
   isTerminalThreadState,
   threadStateLabel,
 } from './memo2-schema.js';
-import { cleanClauseLine } from './memo2-render.js';
-import { analyzeCharacterAutoRoles } from './character-role-analyzer.js';
-import { cardMaxFloor, cardTimeText } from './memo2-recall-graph.js';
+import { novelEvolutionSteps } from './memo2-yaml.js';
+import { eventExcerpt,cleanClauseLine } from './memo2-render.js';
+import { cardMaxFloor, cardTimeText,compactEvolutionSteps } from './memo2-recall-graph.js';
 
 const LEGACY_REL_PREFIX_RE = /^(?:[^：:\n]{1,40}[：:]\s*)?(?:相处边界|双方确认|单方表达|对方回应|共同经历|关系变化|单向试探|已确认|待确认)\s*(?:[\n：:]\s*)?/u;
 
@@ -49,7 +50,7 @@ function relationshipStep(row,value) {
   return body.replace(LEGACY_REL_PREFIX_RE,'').replace(/\s+/gu,' ').trim();
 }
 
-function relationshipVersions(item) {
+export function relationshipVersions(item) {
   const history=item.steps.slice(0,-1);
   const firstLast=[...new Set([history[0],...history.slice(-2)])].filter(Boolean);
   const variants=[item];
@@ -63,7 +64,6 @@ function relationshipVersions(item) {
   add('',terse(item.latest,40));
   return variants;
 }
-
 function cleanRelMilestone(row) {
   const stage = relationshipStep(row,row.stage);
   if (stage) return stage;
@@ -172,11 +172,6 @@ export function buildActiveThreads(cards, activePeopleSet, queryTerms, canonical
     if (isTerminalThreadState(record.state) || closed) continue;
     const participants = (record.participants ?? []).map(p => canonical(p));
     const pKeys = [...new Set(participants.map(foldName))];
-    const personHits = pKeys.filter(pk => activePeopleSet.has(pk)).length;
-    const nonPlayerHits = pKeys.filter(pk => pk !== playerKey && activePeopleSet.has(pk)).length;
-    const presentNonPlayerHits = presentPeople ? pKeys.filter(pk => pk !== playerKey && presentPeople.has(pk)).length : 0;
-    const focusedCastBonus = participants.length <= 5 && (presentNonPlayerHits >= 2 || nonPlayerHits >= 2) ? 4
-      : (participants.length <= 5 && presentNonPlayerHits >= 1 ? 2 : 0);
     const blob = foldName(`${title} ${record.content ?? record.description ?? ''}`);
     const strong=pKeys.filter(n=>cast.has(n));
     const weak=mentions([blob,record.immutable_anchor?.origin_text,record.origin?.origin_text,record.origin_text,
@@ -184,23 +179,11 @@ export function buildActiveThreads(cards, activePeopleSet, queryTerms, canonical
     const focused=strong.length+weak.length>=2 && [...strong,...weak].some(n=>n!==playerKey);
     const intersection=focused && pKeys.length<=5 ? (strong.length>=2?2:1) : 0;
     const topicHits = queryTerms.filter(t => blob.includes(t)).length;
-    const isNative = record.memo2Version === 2;
-    const isHot = hotCutoff > 0 && floor >= hotCutoff;
-    const isRecent = warmCutoff <= 0 || floor >= warmCutoff;
-    const dormantSpan = warmCutoff > 0 && floor >= 0 ? warmCutoff - floor : 0;
-    // Legacy 1.x commitments were never closed on completion; skip ancient unqueried legacy threads
-    if (!isNative && !isRecent && topicHits === 0 && personHits === 0 && !weak.length) continue;
-    if (dormantSpan > 200 && topicHits === 0 && presentNonPlayerHits === 0 && !current) continue;
-    if (dormantSpan > 400 && topicHits === 0 && !current) continue;
-    const recencyBonus = isHot ? 8 : isRecent ? 5 : dormantSpan <= 200 ? 1 : -4;
     const projected = current?.progress ? {
       ...record,
       mutable_progress: {...record.mutable_progress, delta: [current.trigger, current.progress].filter(Boolean).join('；')}
     } : record;
     const threadParts = renderThreadParts(projected, 260);
-    const actorScore = playerKey
-      ? nonPlayerHits * 4 + presentNonPlayerHits * 2 + (personHits > nonPlayerHits ? 1 : 0) + focusedCastBonus
-      : personHits * 3;
     active.push({
       id: record.id,
       title,
@@ -213,8 +196,8 @@ export function buildActiveThreads(cards, activePeopleSet, queryTerms, canonical
       ambiguous: record.ambiguous,
       knownBy: extractKnownBy(record),
       strong, weak, intersection, topicHits,
-      targeted: !!current || topicHits>0 || nonPlayerHits>0 || focused && weak.some(n=>n!==playerKey),
-      score: actorScore + weak.length + topicHits * 4 + recencyBonus + (current ? 4 : 0),
+      targeted: !!current || topicHits>0 && focused,
+      score: strong.length + weak.length + topicHits + Number(!!current),
       floor,
       record,
     });
@@ -282,7 +265,6 @@ function buildDiyRecallItems(cards, customModules, activePeopleSet, queryTerms, 
 
 export function packActiveStateLanes({
   activeCards,
-  consolidatedEvents,
   deltas,
   recent,
   openThreads,
@@ -315,16 +297,14 @@ export function packActiveStateLanes({
   live,
   liveChat,
   deliveredState,
-  sectionUnits,
 }) {
   const roleAnalysis = view.roles ??= analyzeCharacterAutoRoles(activeCards, {
+    preparedEvents: view.participation,
     dictionary: lexicon,
     castingOverrides,
-    preparedEvents: consolidatedEvents,
     playerName,
   });
   const roleWeightOf = keyOrName => roleAnalysis.get(foldName(canonical(keyOrName)))?.weight ?? 2;
-
   const targets = epistemicTargets(cleanedFocusQuery, lexicon.entries ?? [], canonical, presentPeople, casualPeople);
   const eventById = new Map();
   const eventByClaim = new Map();
@@ -393,6 +373,24 @@ export function packActiveStateLanes({
     const rels = laterRelsByPerson.get(whoKey) ?? [];
     const coEvents = laterCoPresenceByPerson.get(whoKey) ?? [];
     const claim = claimContent(fFold,whoKey);
+    const fields=[/约定|条款|协议|约法|契约|条件|承诺|pact|promise/i,/行程|车票|出行|动身|旅行|出发|上车|接应|乘车|乘火车|旅游|行踪|trip|travel/i,/能力|觉醒|异能|施展|力量|awakening/i,/死亡|遇难|死讯|假死|活着|生还|死亡通知|survival/i];
+    const domain=fields.find(re=>re.test(fFold));
+    if(domain){
+      const peers=peopleInText(fFold,whoKey);
+      for(const e of coEvents){
+        if(e.floor<=floor||!e.knownBy.has(whoKey)||!targets.compatible(e.event,ref))continue;
+        const text=e.text??=foldName([e.event.title,e.event.description,...(e.event.searchCues??[])].join(' '));
+        if(!domain.test(text)||!peers.every(k=>e.participants.has(k)||text.includes(k)))continue;
+        if(/未告知|不知|没说|误以为|推测|猜测|隐瞒|以为他死/.test(text))continue;
+        const evidence=claim.replace(/[\s，。；:、]/gu,'');
+        const overlap=new Set();
+        for(let i=0;i<evidence.length-1;i++){
+          const k=evidence.slice(i,i+2);
+          if(text.includes(k)&&!activePersonForms.has(k)&&![whoKey,...peers].some(p=>p.includes(k)))overlap.add(k);
+        }
+        if(overlap.size>=2&&/告知|说明|坦白|确认|说出|见到|亲眼|得知|抵达|乘坐|出发|兑现|公开|揭穿|承认|揭示|讨论|told|revealed|arrived/i.test(text))return true;
+      }
+    }
     const exactMatch = knowns.some(row => {
       const c = row.card;
       if (row.floor <= floor && c.via !== 'user_confirmed' && c.epistemicStatus !== 'user_asserted') return false;
@@ -455,17 +453,15 @@ export function packActiveStateLanes({
         laterRels.some(r => r.blob.includes(org)) || laterKnownBlobs().some(b => b.includes(org))
       )) return true;
     }
-    // 3. Disguise / alias / true-identity / ace-card reveal ("不知桐原洋介实为吕树易容顶替", "不知B级空间系王牌正是星野源")
     if (/(?:不知|未知|未识破|未认出|以为|误以为).*?(?:实为|易容|顶替|假扮|伪装|化名|真名|真实身份|王牌正是)/u.test(fFold)) {
       const mentionedPeople = peopleInText(fFold, whoKey);
-      const revealRe = /(?:真名|真实身份|识破|坦白|亮明|暴露易容|揭开伪装|获准直呼|破b|b级|空间折跃|瞬移|中枢报备)/u;
+      const revealRe = /(?:真名|真实身份|识破|坦白|亮明|暴露易容|揭开伪装|获准直呼|自报身份|表明身份|戳穿假身份|认出真身|当面承认身份)/u;
       if (mentionedPeople.some(y => {
         const forms = personFormsList.find(p => p.key === y)?.forms ?? [y];
         return laterRels.some(r => r.peer === y && revealRe.test(r.blob)) ||
           laterKnownBlobs().some(b => forms.some(f => b.includes(f)) && revealRe.test(b));
       })) return true;
     }
-    // 4. Third-party mutual relationship disclosure ("还不知道星野源已把她的存在告诉了月见里葵")
     if (/(?:把.{1,12}?(?:的存在|的事|关系)?告诉了?|向.{1,12}?坦白了?)/u.test(fFold)) {
       const others = peopleInText(fFold, whoKey);
       if (others.length >= 2) {
@@ -477,10 +473,9 @@ export function packActiveStateLanes({
         }
       }
     }
-    // 5. Undercover identity / whereabouts disclosure ("不知X实际潜伏洛城...", "不知实为天罗地网潜伏卧底")
     if (/(?:不知|未知).*?(?:潜伏|卧底)/u.test(fFold)) {
       const others = peopleInText(fFold, whoKey);
-      const undercoverRe = /(?:亮明.{0,12}潜伏|坦白.{0,12}潜伏|天罗地网中枢报备)/u;
+      const undercoverRe = /(?:亮明.{0,12}潜伏|坦白.{0,12}潜伏|向.{1,10}报备身份)/u;
       if (others.some(y => laterRels.some(r => r.peer === y && undercoverRe.test(r.blob)) ||
         laterKnownBlobs().some(b => undercoverRe.test(b)))) return true;
     }
@@ -539,7 +534,12 @@ export function packActiveStateLanes({
     const rawFact = narrativeText(c.knowledge ?? c.fact ?? c.content ?? c.description).trim();
     const event = parentOf(c);
     const floor = cardMaxFloor(c);
-    const fact = (c.derived ? rawFact : guardText(c, c.person || c.subject || who, rawFact)).split('\uff1b')
+    if(!isUserConfirmedKnown&&floor<hotCutoff&&!/知情|知道什么|不知|误会|知晓|知不知道|knows?|aware/i.test(cleanedFocusQuery)&&
+      !expansion.awakeEvents.has(event?.id)&&!expansion.topical.some(k=>foldName(rawFact).includes(k))&&!targets.match(whoKey,rawFact,event,c)?.direct)continue;
+    const scoped=c.derived?rawFact:guardText(c,c.person||c.subject||who,rawFact);
+    const uncertain=!scoped&&rawFact&&!isUserConfirmedKnown&&event&&!event.gap?.resolved&&!c.resolved;
+    const boundary=uncertain?'仅限本人已确认的见闻，禁止推定其掌握该事件的其他细节（'+floor+'）':scoped;
+    const fact = boundary.split('\uff1b')
       .map(part => {
         if (isUserConfirmedKnown) return part;
         if (isContradictedLater(whoKey,floor,part,c)) return '';
@@ -558,15 +558,18 @@ export function packActiveStateLanes({
     const topicHit = proof && event?.searchCues?.some(cue=>expansion.rareQueryTerms.some(t=>
       !targets.terms.has(t) && !targets.terms.get(proof.target).some(n=>n.includes(t)) && foldName(cue).includes(t)));
     const importance = c.importanceLevel ?? (isUserConfirmedKnown ? 4 : 3);
-    if (!isUserConfirmedKnown && (floor < 0 || (!presentPeople.has(whoKey) && !remote.has(whoKey) && !contentHit))) continue;
+    if (!isUserConfirmedKnown && (floor < 0 || (!presentPeople.has(whoKey) && !remote.has(whoKey) && !expansion.queriedActors?.has(whoKey) && !contentHit))) continue;
     const dedupe = `${whoKey}|${status}|${factFold}`;
     if (seenGuardKeys.has(dedupe)) continue;
     seenGuardKeys.add(dedupe);
-    const tag = c.derived ? '信息差' : status === 'mistaken' ? '误以为' : isUserConfirmedKnown ? '已知' : '明确不知情';
+    const timeBound = !isUserConfirmedKnown && timeSpecific(fact);
+    const tag = timeBound ? '当时的知情范围，不能据此判断现状' : c.derived ? '信息差' : status === 'mistaken' ? '误以为' : isUserConfirmedKnown ? '已知' : '明确不知情';
     epistemicGuards.push({
+      uncertain:!!uncertain,
+      sourceClaim: fact,
       id: c.id,
       card: c,
-      text: `${who}（${tag}）：${fact}`,
+      text: `${who}（${tag}）：${timeBound ? asPast(fact) : fact}`,
       floor,
       isUserConfirmed: isUserConfirmedKnown,
       whoKey, event, target:proof?.target, direct:!!proof?.direct, topicHit:!!topicHit, contentHit:!!contentHit,
@@ -577,7 +580,7 @@ export function packActiveStateLanes({
   epistemicGuards.sort((a, b) => Number(b.isUserConfirmed) - Number(a.isUserConfirmed) || Number(b.direct) - Number(a.direct)
     || Number(!!b.target) - Number(!!a.target) || Number(b.topicHit) - Number(a.topicHit)
     || b.queryHit - a.queryHit || Number(remote.has(b.whoKey) && !!b.event?.provenance?.linked)-Number(remote.has(a.whoKey) && !!a.event?.provenance?.linked) || b.floor - a.floor || b.importance - a.importance);
-  const retainedIds = retainEvidence(activeCards,[...openThreads,...epistemicGuards.map(g=>g.card)]);
+  const retainedIds = retainEvidence(activeCards,[...openThreads,...epistemicGuards.filter(g=>g.topicHit||g.isUserConfirmed||g.contentHit).map(g=>g.card)]);
   expansion.player = foldName(canonical(cleanPlayer));
   const sceneFold = foldName(cleanedScene);
   const mentioned = (text,k) => {
@@ -589,6 +592,7 @@ export function packActiveStateLanes({
   const relations = buildRelationshipChains(activeCards, eligible, canonical, roleWeightOf, retainedIds, warmCutoff);
   const completePair=relations.some(r=>r.relevance===2);
   const allRelChains = relations.filter(r=>{
+    if(!r.pair.every(n=>eligible.has(foldName(canonical(n)))||mentioned(foldName(cleanedFocusQuery),foldName(n))))return false;
     if (r.cardIds.some(id=>retainedIds.has(id))) return true;
     if (completePair && r.relevance<2 && !r.pair.some(n=>remote.has(foldName(n))) && !r.pair.some(n=>!eligible.has(foldName(n)) && (mentioned(foldName(cleanedFocusQuery),foldName(n)) || mentioned(sceneFold,foldName(n))))) return false;
     return !expansion.player || r.pair.some(n=>relevant(foldName(n)));
@@ -663,12 +667,12 @@ export function packActiveStateLanes({
   for (const [subject, fCards] of factCardsByPerson.entries()) {
     const key = foldName(subject);
     const rWeight = roleWeightOf(key);
-    const explicitlyQueried = mentioned(queryFold,key);
+    const explicitlyQueried = expansion.queriedActors.has(key)||mentioned(queryFold,key);
     // Mob (龙套, weight 1) never consumes standing core-fact budget unless explicitly queried
     if (rWeight <= 1 && !remote.has(key) && !pendingCast.has(key) && !presentPeople.has(key) && !explicitlyQueried && !live.facts.some(f=>canonical(f.entity) === subject)) continue;
     const factLimit = Infinity;
     const liveFacts = live.facts.filter(f => foldName(canonical(f.entity)) === key);
-    const cleaned = cleanLegacyCharacterFacts(fCards, { projection: true, query: cleanedFocusQuery, limit: factLimit, asOf: live.asOf, liveFacts, excludeLive: delivered, includeHistorical: explicitlyQueried && historyIntent, retainedIds });
+    const cleaned = projectCharacterFacts(fCards, { projection: true, query: cleanedFocusQuery, limit: factLimit, asOf: live.asOf, liveFacts, excludeLive: delivered, includeHistorical: explicitlyQueried && historyIntent, retainedIds });
     const recentLocs = recentLocByPerson.get(key) ?? [];
     if (recentLocs.length >= 3) {
       const stateBlob = cleaned.filter(f => !f.historical && f.key === 'K_STATE').map(f => foldName(f.value)).join(' ');
@@ -701,10 +705,6 @@ export function packActiveStateLanes({
   }
   allCharFacts.sort((a, b) => Number(b.isPresent) - Number(a.isPresent) || Number(b.focused) - Number(a.focused) || b.roleWeight - a.roleWeight);
 
-  const chosenRels = [], chosenThreads = [], chosenDiy = [], chosenFacts = [], chosenGuards = [];
-  const activeRejected = [];
-  const crowd = Math.max(1, presentPeople.size + remote.size);
-  const factor = Math.max(1, allCharFacts.filter(r=>r.isPresent || r.triggered).length);
   const factRows = [], pastRows=[];
   for (const row of allCharFacts) {
     const latest = new Map();
@@ -731,289 +731,59 @@ export function packActiveStateLanes({
     });
   }
   factRows.sort((a,b)=>a.rank-b.rank || a.index-b.index || Number(b.triggered)-Number(a.triggered));
-  const coldCoactorOnly = g => g.floor < warmCutoff && !g.contentHit && !g.topicHit && !g.isUserConfirmed && (!g.target || presentPeople.has(g.target));
-  const coldOffstagePairCounts = new Map();
-  const coldActorCounts = new Map();
-  const guardCountByActor = new Map();
-  const prioritizedGuards = [], passiveFirst = [], passiveSecond = [];
-  for (const g of epistemicGuards) {
-    const count = guardCountByActor.get(g.whoKey) ?? 0;
-    let allowPriority = (!coldCoactorOnly(g) && (g.target || g.queryHit)) || g.isUserConfirmed || (!count && remote.has(g.whoKey));
-    if (allowPriority && g.floor < warmCutoff && !g.isUserConfirmed) {
-      const actorColdUsed = coldActorCounts.get(g.whoKey) ?? 0;
-      if (actorColdUsed >= 3) allowPriority = false;
-      else if (!g.contentHit && !g.topicHit && g.target && !presentPeople.has(g.target)) {
-        const pairKey = `${g.whoKey}|${g.target}`;
-        const used = coldOffstagePairCounts.get(pairKey) ?? 0;
-        if (used >= 2) allowPriority = false;
-        else coldOffstagePairCounts.set(pairKey, used + 1);
-      }
-      if (allowPriority) coldActorCounts.set(g.whoKey, actorColdUsed + 1);
+  const guardRows=[],perActor=new Map(),passiveGuardCap=Math.max(4,Math.min(6,presentPeople.size+2));
+  const guardPassiveBudget=Math.max(280,Math.floor(activeStateBudget/4));
+  let passiveUsed=0;
+  const inquiry=/知情|知道什么|不知|误会|知晓|知不知道|knows?|aware/i.test(cleanedFocusQuery);
+  for(const g of epistemicGuards){
+    const targeted=inquiry&&expansion.queriedActors.has(g.whoKey);
+    const coldCoactorOnly=g.floor<warmCutoff&&!g.topicHit&&!g.contentHit&&!targeted;
+    const hit=expansion.topical.some(k=>foldName(g.text).includes(k))&&(g.direct||g.contentHit||g.floor>=hotCutoff);
+    const linked=g.event&&expansion.awakeEvents.has(g.event.id)&&(g.direct||g.topicHit||presentPeople.has(g.whoKey));
+    g.required=g.isUserConfirmed||targeted||hit||linked||g.topicHit&&g.direct;
+    if(!g.required){
+      const count=perActor.get(g.whoKey)??0,cost=estimateUnits(g.text)+6;
+      if(coldCoactorOnly||!presentPeople.has(g.whoKey)||g.floor<hotCutoff||count>=1||(!g.target&&g.floor<recent.at(1)?.first)||
+        guardRows.length>=passiveGuardCap||passiveUsed+cost>guardPassiveBudget)continue;
+      passiveUsed+=cost;perActor.set(g.whoKey,count+1);
     }
-    if (allowPriority) {
-      prioritizedGuards.push(g);
-      guardCountByActor.set(g.whoKey, count + 1);
-    } else if (count === 0) {
-      passiveFirst.push(g);
-      guardCountByActor.set(g.whoKey, 1);
-    } else if (count === 1) {
-      passiveSecond.push(g);
-      guardCountByActor.set(g.whoKey, 2);
-    }
+    guardRows.push(g);
   }
-  const passiveGuardCap = Math.max(4, Math.min(6, crowd + 2));
-  const passiveOrdered = [...passiveFirst, ...passiveSecond];
-  const guardRows = [...prioritizedGuards, ...passiveOrdered.slice(0, Math.max(0, passiveGuardCap - prioritizedGuards.length))];
-  const guardTier=g=>g.target || g.queryHit || g.isUserConfirmed ? 3 :
-    presentPeople.has(g.whoKey) && g.floor>=hotCutoff ? 2 : remote.has(g.whoKey) ? 1 : 0;
-  if (remote.size) guardRows.sort((a,b)=>guardTier(b)-guardTier(a));
-  pairGuardClues(guardRows,allActiveThreads,settings.personaEnabled===false?[]:allCharFacts,deltas,activeCards,canonical,lexicon,view,r=>renderThreadParts(r,260));
+  pairGuardClues(guardRows.filter(g=>!g.uncertain),allActiveThreads,settings.personaEnabled===false?[]:allCharFacts,deltas,activeCards,canonical,lexicon,view,r=>renderThreadParts(r,260));
   const pairedFacts = new Set(guardRows.filter(g=>g.clue?.kind==='fact').map(g=>g.clue.id));
   if (pairedFacts.size) factRows.sort((a,b)=>Number(pairedFacts.has(b.facts[0].source_ref))-Number(pairedFacts.has(a.facts[0].source_ref)));
-  const pairedThreads=new Set(guardRows.filter(g=>g.clue?.kind==='thread').map(g=>g.clue.id));
-  const threadRows=allActiveThreads.filter(t=>t.targeted || pairedThreads.has(t.id) ||
-    t.knownBy.some(n=>relevant(foldName(canonical(n)))));
-  if (!threadRows.length) threadRows.push(...allActiveThreads.filter(t=>t.floor>=hotCutoff));
-  const passive = g=>(coldCoactorOnly(g) || !g.target && !g.queryHit) && !g.isUserConfirmed && !remote.has(g.whoKey);
-  const guardPassiveBudget = Math.max(280, Math.floor(activeStateBudget * 0.25));
-  const lanes = [
-    ['guards',guardRows,chosenGuards,1,g=>g.text],
-    ['threads',threadRows.length?threadRows:allActiveThreads,chosenThreads,1,t=>[t.title,t.content,...t.participants,...t.knownBy].join(' ')],
-    ['relationships',allRelChains,chosenRels,1],
-    ['facts',settings.personaEnabled===false?[]:factRows,chosenFacts,factor,row=>row.subject+' '+row.facts[0].label+' '+row.facts[0].value],
-    ['diy',allDiyItems,chosenDiy,1,d=>[d.subject,d.label,d.value].join(' ')]
-  ];
-  const pending = lanes.map(([kind,rows,picked,weight,format])=>{
-    const overhead = kind==='guards'?2:kind==='facts'?7:16;
-    const queue = rows.map(item=>{
-      if (kind==='relationships') {
-        const versions=relationshipVersions(item).map(v=>({item:v,cost:sectionUnits({relationships:[v]})}));
-        return {item,cost:Math.min(...versions.map(v=>v.cost)),versions};
-      }
-      const fullCost = estimateUnits(format(item))+overhead;
-      if (kind!=='diy' || item.latestValue===item.value) return {item,cost:fullCost};
-      const latest = {...item,value:item.latestValue};
-      return {item:latest,cost:estimateUnits(format(latest))+overhead,full:item,fullCost};
-    });
-    return {kind,queue,picked,weight,accepted:[],minimum:queue.reduce((m,x)=>Math.min(m,x.cost),Infinity)};
-  }).filter(l=>l.queue.length);
-  const packFacts = () => {
-    const bucket = pending.find(l=>l.kind==='facts');
-    if (!bucket) return;
-    chosenFacts.length = 0;
-    const groups = new Map();
-    for (const {item} of bucket.accepted) {
-      if (!groups.has(item.subject)) {
-        const row = {subject:item.subject,facts:[]};
-        groups.set(item.subject,row);
-        chosenFacts.push(row);
-      }
-      groups.get(item.subject).facts.push(item.facts[0]);
-    }
-  };
-  const activeCost = () => {
-    packFacts();
-    return sectionUnits({relationships:chosenRels,diyItems:chosenDiy,characterFacts:chosenFacts,
-      epistemicGuards:chosenGuards,activeThreads:chosenThreads});
-  };
-  let activeUsed = 0;
-  let passiveGuardUsed = 0;
-  let threadsUsed = 0;
-  const threadSoftCap = Math.max(850, Math.floor(activeStateBudget * 0.45));
-  const buddy = clue => {
-    if (!clue || clue.kind==='event') return;
-    const lane=pending.find(l=>l.kind===(clue.kind==='thread'?'threads':'facts'));
-    const index=lane?.queue.findIndex(e=>(e.item.id??e.item.facts?.[0].source_ref)===clue.id);
-    if (index>=0) return {lane,index,cost:lane.queue[index].cost};
-  };
-  const linked = item=>chosenGuards.some(g=>g.clue &&
-    (g.clue.kind==='thread' && g.clue.id===item.id ||
-      g.clue.kind==='fact' && item.facts?.some(f=>f.source_ref===g.clue.id)));
-  const accept = (lane,available) => {
-    if (available<lane.minimum) return false;
-    if (lane.kind==='relationships' && lane.queue[0]?.cost>available) return false;
-    const i = lane.queue.findIndex(e=>{
-      if (e.cost>available) return false;
-      if (lane.kind==='guards' && e.cost+(buddy(e.item.clue)?.cost??0)>available) return false;
-      if (lane.kind==='guards' && passive(e.item)) {
-        return lane.accepted.length===0 || remote.size && guardTier(e.item)===2 || passiveGuardUsed + e.cost <= guardPassiveBudget;
-      }
-      if (lane.kind==='threads') {
-        const urgent = (e.item.topicHits ?? 0) > 0 || pairedThreads.has(e.item.id);
-        if (!urgent && (lane.accepted.length >= 6 || threadsUsed + e.cost > threadSoftCap)) return false;
-        if (lane.accepted.length >= 8) return false;
-      }
-      return true;
-    });
-    if (i<0) return false;
-    const [next] = lane.queue.splice(i,1);
-    const entry = next.versions ? {...next.versions.find(v=>v.cost<=available),original:next} : next.fullCost<=available ? {item:next.full,cost:next.fullCost} : next;
-    const companion=lane.kind==='guards' && buddy(entry.item.clue);
-    if (companion) {
-      const {lane:other,index}=companion;
-      const [peer]=other.queue.splice(index,1);
-      other.accepted.push(peer);
-      if (other.kind==='threads') { other.picked.push(peer.item); threadsUsed+=peer.cost; }
-      activeUsed+=peer.cost;
-    }
-    lane.accepted.push(entry);
-    if (lane.kind==='guards' && passive(entry.item)) passiveGuardUsed += entry.cost;
-    if (lane.kind==='threads') threadsUsed += entry.cost;
-    if (lane.kind!=='facts') lane.picked.push(entry.item);
-    activeUsed += entry.cost;
-    return true;
-  };
-  for (const [i,lane] of pending.entries()) {
-    const reserve = pending.slice(i+1).reduce((n,v)=>n+v.minimum,0);
-    accept(lane,activeStateBudget-activeUsed-reserve);
+
+  const past=pastRows.filter(r=>r.retrospective||r.topicMatched||pairedFacts.has(r.facts[0].source_ref));
+  const facts=new Map();
+  for(const r of [...factRows,...past]){
+    if(!facts.has(r.subject))facts.set(r.subject,{...r,facts:[]});
+    facts.get(r.subject).facts.push(...r.facts);
   }
-  const fill = () => {
-    let any = false, added;
-    do {
-      added = false;
-      for (const lane of pending) {
-        for (let i=0;i<lane.weight;i++) {
-          if (!accept(lane,activeStateBudget-activeUsed)) break;
-          any = added = true;
-        }
-      }
-    } while (added);
-    return any;
-  };
-  fill();
-  activeUsed = activeCost();
-  if (activeUsed<activeStateBudget && fill()) activeUsed = activeCost();
-  while (activeUsed>activeStateBudget) {
-    const candidates = pending.filter(l=>l.accepted.length && !linked(l.accepted.at(-1).item));
-    const lane = candidates.sort((a,b)=>Number(b.accepted.length>1)-Number(a.accepted.length>1) ||
-      b.accepted.length/b.weight-a.accepted.length/a.weight)[0];
-    if (!lane) break;
-    const removed=lane.accepted.pop();
-    lane.queue.unshift(removed.original??removed);
-    if (lane.kind!=='facts') lane.picked.pop();
-    activeUsed = activeCost();
-  }
-  chosenThreads.sort((a,b)=>allActiveThreads.indexOf(a)-allActiveThreads.indexOf(b));
-  return {
-    roleWeightOf,
-    targets,
-    isContradictedLater,
-    retainsGuard,
-    expiredGuards,
-    retainedIds,
-    loops,
-    delivered,
-    casualDeferredDecisions,
-    chosenRels,
-    chosenThreads,
-    chosenDiy,
-    chosenFacts,
-    chosenGuards,
-    pending,
-    pastRows,
-    pairedFacts,
-    activeCost,
-    activeUsed,
-    linked,
-  };
+  return {roleWeightOf,targets,isContradictedLater,retainsGuard,expiredGuards,retainedIds,loops,delivered,casualDeferredDecisions,
+    guards:guardRows,threads:allActiveThreads,relations:allRelChains,diy:allDiyItems,facts:settings.personaEnabled===false?[]:[...facts.values()]};
 }
 
-export function applyFocusLoanAndPastFacts({
-  pending,
-  focusBudget,
-  focusUsed,
-  activeStateBudget,
-  activeUsed: initialActiveUsed,
-  activeCost,
-  chosenRels,
-  chosenDiy,
-  chosenFacts,
-  chosenGuards,
-  chosenThreads,
-  pastRows,
-  pairedFacts,
-  paired,
-  presentPeople,
-  pendingCast,
-  settings,
-  sectionUnits,
-}) {
-  let activeUsed = initialActiveUsed;
-  const activeRejected = [];
-  const factLane = pending.find(l=>l.kind==='facts');
-  const freeFocus = Math.max(0,focusBudget-focusUsed);
-  const ceiling=activeStateBudget+Math.min(freeFocus,activeStateBudget);
-  if (factLane && freeFocus && activeStateBudget) {
-    const before = factLane.accepted.length;
-    const candidates = factLane.queue.slice()
-      .sort((a,b)=>Number(b.item.primary)-Number(a.item.primary)||Number(b.item.focused)-Number(a.item.focused));
-    for (const entry of candidates) {
-      if (activeUsed + entry.cost > ceiling) continue;
-      activeUsed += entry.cost;
-      factLane.accepted.push(entry);
-    }
-    if (factLane.accepted.length > before) {
-      activeUsed = activeCost();
-      while (activeUsed > ceiling && factLane.accepted.length > before) {
-        factLane.accepted.pop();
-        activeUsed = activeCost();
-      }
-      const added = new Set(factLane.accepted.slice(before));
-      factLane.queue = factLane.queue.filter(e=>!added.has(e));
-    }
-  }
-  const relLane = pending.find(l=>l.kind==='relationships');
-  if (relLane && freeFocus && activeStateBudget) {
-    for (const entry of relLane.queue.slice()) {
-      const pair=entry.item.pair;
-      if (!paired(pair) && !pair.every(n=>presentPeople.has(foldName(n)) || pendingCast.has(foldName(n)))) break;
-      let packed=false;
-      for (const version of entry.versions) {
-        if (activeUsed+version.cost>ceiling) continue;
-        chosenRels.push(version.item);
-        const used=activeCost();
-        if (used<=ceiling) { activeUsed=used; packed=true; break; }
-        chosenRels.pop();
-      }
-      if (!packed) break;
-      relLane.queue.splice(relLane.queue.indexOf(entry),1);
-    }
-  }
-  const historyBudget=Math.floor(activeStateBudget/10);
-  const currentCost=activeUsed;
-  let historyCount=0;
-  if (historyBudget && settings.personaEnabled!==false) {
-    const ceilingPast=Math.min(ceiling,currentCost+historyBudget);
-    const eligiblePast=pastRows.filter(item => item.retrospective || item.topicMatched || pairedFacts.has(item.facts[0].source_ref));
-    for (const item of eligiblePast.sort((a,b)=>b.priority-a.priority||a.index-b.index)) {
-      if (historyCount>=4) break;
-      const prior=chosenFacts.find(p=>p.subject===item.subject);
-      if (!prior && !item.focused) continue;
-      const row=prior??{subject:item.subject,facts:[]};
-      if (!prior) chosenFacts.push(row);
-      row.facts.push(item.facts[0]);
-      const used=sectionUnits({relationships:chosenRels,diyItems:chosenDiy,characterFacts:chosenFacts,
-        epistemicGuards:chosenGuards,activeThreads:chosenThreads});
-      if (used>ceilingPast) {
-        row.facts.pop();
-        if (!prior) chosenFacts.pop();
-      } else {
-        activeUsed=used;
-        historyCount++;
-      }
-    }
-  }
-  const historyUsed=activeUsed-currentCost;
-  const focusLoan = Math.max(0,activeUsed-activeStateBudget);
-  for (const lane of pending) {
-    if (lane.queue.length) activeRejected.push({lane:lane.kind,count:lane.queue.length,reason:'budget'});
-  }
-  return {
-    activeUsed,
-    focusLoan,
-    historyBudget,
-    historyUsed,
-    historyCount,
-    activeRejected,
-  };
+function timeSpecific(fact) {
+  return /正在|暂时|此时|在场|仍在|还在|正(?:住|留|等|睡|赶|前往)|明早|今晚|今夜|即将|马上|currently|tonight|waiting/i.test(fact);
+}
+
+function asPast(fact) {
+  return fact.replace(/正(?=在|住|留|等|睡|赶|前往)/gu, '当时');
+}
+
+export function projectBeat(c,cap,{chosenGuards,eligible,canonical,warmCutoff,isContradictedLater,retainsGuard,expansion}){
+  const infoGap=eventGap({card:c,infoGap:extractInfoGap(c),participants:c.participants,knownBy:extractKnownBy(c)},
+    eligible,canonical,warmCutoff,cardMaxFloor,isContradictedLater,retainsGuard).split('；').filter(part=>part&&
+    !chosenGuards.some(g=>g.required && (g.sourceClaim ?? g.text).includes(part)&&(!g.event||g.event.id===c.id||g.floor===cardMaxFloor(c))))
+    .map(part => timeSpecific(part) ? '当时的情况：' + asPast(part) : part).join('；');
+    const excerpt = eventExcerpt(c, cap, expansion.rareQueryTerms, Math.floor(cap/2), Infinity);
+    const rawSteps = Array.isArray(c.evolutionSteps) ? c.evolutionSteps : compactEvolutionSteps(c.evolutionSteps);
+    return {
+      id:c.id, card:c, title:recordTitle(c),
+      status:c.eventStatus || '', time:c.updatesEventId ? extractLatestPointTime(cardTimeText(c)) : cardTimeText(c),
+      location:String(c.location ?? '').trim(), participants:c.participants ?? [], subjects:c.subjects,
+      evolutionSteps:novelEvolutionSteps(rawSteps, excerpt.body),
+      ...excerpt,
+      knownBy: Array.isArray(c.knownBy) ? c.knownBy : extractKnownBy(c), infoGap,
+    };
 }

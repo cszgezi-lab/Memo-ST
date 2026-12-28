@@ -24,9 +24,6 @@ export function runStorageOperation(task,{check=()=>{},signal,waitMs=10000,stora
   return Promise.race(waits).finally(()=>{clearTimeout(timer);if(onAbort)signal.removeEventListener('abort',onAbort);});
 }
 export function encodeStoredValue(value){
-  // The vector codec already protects all numeric values inside an opaque
-  // string. A strict four-field envelope contains no bridge-risk decimals.
-  if(value?.kind==='shiyi-vector-document'&&value.version===1&&typeof value.payload==='string'&&typeof value.checksum==='string'&&Object.keys(value).length===4)return clone(value);
   let decimal=false;
   const payload=JSON.stringify(value,(_,v)=>{if(typeof v==='number'){if(!Number.isFinite(v))throw new PersistenceError('不能保存非有限数值',{storageStage:'write'});if(!Number.isInteger(v))decimal=true;}return v;});
   return decimal?{kind:KIND,version:1,payload,checksum:sha256(payload)}:clone(value);

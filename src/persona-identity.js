@@ -17,7 +17,6 @@ export const personaSharedTitle=value=>publicTitle.test(String(value??''))||publ
 const genericTitle=value=>personaCategoryTitle(value)||personaSharedTitle(value);
 export function personaTitleNames(title){
   // Leading bracket groups are metadata only when a real title follows.
-  // A standalone [Alice] remains a name; no card-specific prefix list.
   let value=String(title??'').trim();
   const prefix=/^(?:(?:\[[^\]\r\n]+\]|【[^】\r\n]+】)\s*)+/.exec(value);
   if(prefix&&value.slice(prefix[0].length).trim())value=value.slice(prefix[0].length);

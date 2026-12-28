@@ -1,4 +1,4 @@
-const VERSION = '2.5.38';
+const VERSION = '3.0.0';
 const identities = new Map();
 
 function name(value, kind) {
@@ -23,7 +23,7 @@ export function createMemoIdentity(edition = 'tt') {
   const identity = Object.freeze({
     id, edition, version: VERSION, displayName: 'Memo', prefix,
     repository: `https://github.com/cszgezi-lab/Memo-${edition.toUpperCase()}`,
-    namespace: value => qualify(value, 'namespace'),
+    namespace: value => qualify(value === 'shiyi-product-memory' ? '3.0-' + value : value, 'namespace'),
     promptKey: value => qualify(value, 'prompt key'),
     metadataNamespace: value => qualify(value, 'metadata namespace'),
     domId: value => qualify(value, 'DOM ID'),

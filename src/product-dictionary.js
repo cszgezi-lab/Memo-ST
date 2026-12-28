@@ -6,7 +6,7 @@ const key = v => foldName(clean(v));
 const generic = /^(我|你|他|她|它|的|地|得|了|是|有|在|和|与|及|我们|你们|他们|她们|对方|主角|角色|某人|同学|老师|朋友|行人|高手|少女|少年|青年|男人|女人|男子|女子|老人|小孩|孩子|黑衣人|服务员|路人|众人|所有人|老板|司机|保安|警察|医生|护士|执事|管家|大师|前辈|晚辈|师兄|师姐|熟人|学生|客人|陌生人|本人|自己|玩家|那人|此人|来人|大家|家伙|姑娘|小伙|大叔|阿姨|i|you|he|she|they)$/i;
 export const termKinds = Object.freeze(['人物','地点','组织','物品','术语']);
 export const validTerm = v => clean(v).length >= 1 && clean(v).length <= 80 && /\p{L}/u.test(clean(v)) && !generic.test(clean(v));
-const roleLabel = /(?:门卫(?:大叔)?|守卫|看守|警卫|守门人|卫兵|哨兵|侍卫|保安|守军|值守雇员|全体学生|师生|学生及家长|小队|人员|组织|外联课|办事处|情报档案组|一系|^guards?)$/iu;
+const roleLabel = /(?:门卫(?:大叔)?|守卫|看守|警卫|守门人|卫兵|哨兵|侍卫|保安|守军|值守(?:人员|雇员)|全体学生|师生|学生及家长|小队|人员|组织|外联课|办事处|情报档案组|一系|^guards?)$/iu;
 const genericLocationTerm = /^(?:[一二三四五六七八九十百零东西南北上下前后内外左右中主侧偏底顶]+(?:楼|层|侧|翼|区|段|排|号|门|院|房|厅|室|间)?)*(?:客厅|卧室|寝室|书房|厨房|浴室|盥洗室|房间|单间|套间|包间|厢房|客房|柴房|库房|仓库|教室|讲堂|办公室|会议室|休息室|地下室|阁楼|走廊|长廊|回廊|楼梯|院子|小院|庭院|后院|前院|中庭|前庭|门厅|大厅|正厅|侧厅|偏厅|大堂|礼堂|宴会厅|餐厅|食堂|马厩|车库|车厢|船舱|甲板|帐篷|营帐|营地|山洞|洞穴|树林|森林|密林|草地|草坪|空地|广场|操场|街道|街口|巷口|巷子|胡同|门口|大门|正门|侧门|后门|窗边|河边|海边|湖边|山坡|山顶|山脚|山道|官道|小路|荒野|郊外|城外|城内|屋内|屋外|室内|室外)$/u;
 export function isScenePerson(entry) {
   return entry?.kind === '人物' && !entry.disabled && Boolean(entry.name) &&
@@ -128,7 +128,98 @@ export function dictionaryKinds(entries=[]){
   for(const entry of entries)if(!entry.deleted)counts[entry.kind]=(counts[entry.kind]??0)+1;
   return counts;
 }
-export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}={}) {
+const addressSuffix = /(?:同学|同學|小姐|女士|先生|老师|老師|教授|学长|学姐|學長|學姐|前辈|前輩|师兄|师姐|少爷|大人|殿下|阁下|陛下|公子|姑娘|师傅|大哥|姐姐|哥哥|さん|ちゃん|くん|さま|君|様|酱|[-\s](?:san|chan|kun|sama|senpai|sensei|student|teacher|senior|lord|miss|mr|ms)\.?)$/iu;
+const surnameAddress = new RegExp('\\p{Script=Han}' + addressSuffix.source.slice(0,-1),'giu');
+export function addressedSurnames(text) {
+  return text.match(surnameAddress) ?? [];
+}
+const addressPrefix = /^(?:mr|mrs|ms|miss|dr|professor|sir|lord|lady|senior|teacher|student)\.?\s+/iu;
+export function addressStem(value) {
+  const name = key(value);
+  return name.replace(addressPrefix,'').replace(addressSuffix,'').trim() || name;
+}
+
+const personLocks = new WeakMap();
+
+export function personLexicon(dictionary,player='') {
+  const entries = dictionary.entries ?? [];
+  const fixed = personLocks.get(entries);
+  if (fixed && (!player || fixed.player === key(player))) return dictionary;
+  const normalized = normalizePersonEntries(entries,player,fixed?.locked);
+  if (normalized === entries) return dictionary;
+  personLocks.set(normalized,{player:key(player),locked:fixed?.locked});
+  return {...dictionary,entries:normalized};
+}
+
+export function normalizePersonEntries(entries,player='',locked=new Set()) {
+  const people = new Map();
+  const playerKey = addressStem(player);
+  for (const row of entries) {
+    if (!row.disabled && row.kind === '人物') people.set(key(row.name),row);
+  }
+  if (!people.size && !playerKey) return entries;
+  const protectedName = (id,row) => row.manual || row.personId || row.profileId || locked.has(id) || id === playerKey;
+  const candidates = [...people].map(([id,row])=>({id,row,stem:addressStem(id)}));
+  const forms = new Map(), redirects = new Map();
+  const register = (form,id) => {
+    if (!form) return;
+    if (!forms.has(form)) forms.set(form,new Set());
+    forms.get(form).add(id);
+  };
+  const indexName = (name,id) => {
+    for (let size=1; size<=name.length; size++) {
+      register(name.slice(0,size),id);
+      register(name.slice(-size),id);
+    }
+  };
+  if (playerKey && validTerm(playerKey)) indexName(playerKey,playerKey);
+  candidates.sort((a,b)=>b.stem.length-a.stem.length || Number(a.id!==a.stem)-Number(b.id!==b.stem));
+  for (const {id,row,stem} of candidates) {
+    const targets = forms.get(stem);
+    const authoritative = protectedName(id,row);
+    if (!authoritative && targets?.size && !targets.has(id) && (stem.length >= 2 || stem !== id)) {
+      redirects.set(id,targets);
+      continue;
+    }
+    indexName(stem,id);
+  }
+  if (!redirects.size) return entries;
+  const projected = new Map();
+  const output = entries.filter(row=>row.kind!=='人物'||row.disabled||!redirects.has(key(row.name)));
+  for (const [id,targets] of redirects) {
+    const short = people.get(id);
+    for (const target of targets) {
+      if (!projected.has(target)) {
+        const original = people.get(target) ?? {name:addressStem(player) === key(player) ? player : playerKey,kind:'人物',aliases:[],sources:[]};
+        const merged = {...original,aliases:new Set(original.aliases ?? []),sources:[...(original.sources ?? [])]};
+        projected.set(target,merged);
+        if (!people.has(target)) output.push(original);
+      }
+      const root = projected.get(target);
+      root.aliases.add(short.name);
+      if (addressStem(short.name).length >= 2) root.aliases.add(addressStem(short.name));
+      if (targets.size === 1) {
+        for (const alias of short.aliases ?? []) root.aliases.add(alias);
+        for (const source of short.sources ?? []) if (root.sources.length < 12 && !root.sources.some(item=>item.id===source.id)) root.sources.push(source);
+        root.indexWords = [...new Set([...(root.indexWords ?? []),...(short.indexWords ?? [])])];
+      }
+    }
+  }
+  const owners = new Map();
+  const resolved = output.map(row=>{
+    const merged = row.kind === '人物' && !row.disabled ? projected.get(key(row.name)) : null;
+    const entry = merged ? {...merged,aliases:[...merged.aliases].filter(alias=>key(alias)!==key(row.name))} : row;
+    if (!entry.disabled) for (const spelling of [entry.name,...(entry.aliases ?? [])]) {
+      const form = key(spelling);
+      if (!owners.has(form)) owners.set(form,new Set());
+      owners.get(form).add(key(entry.name));
+    }
+    return entry;
+  });
+  return resolved.map(row=>({...row,ambiguous:[row.name,...(row.aliases??[])].filter(form=>owners.get(key(form))?.size>1)}));
+}
+
+export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[],playerName=''}={}) {
   const words=new Map(),kindVotes=new Map(),tagSources=new Map();
   const addVote=(id,kind,weight)=>{
     if(!id||!termKinds.includes(kind))return;
@@ -267,9 +358,12 @@ export function buildDictionary(cards=[],{aliases='',automatic=true,profiles=[]}
     const targets=ownersByAlias.get(id)??[];
     if(targets.length===1){targets[0].sources=[...targets[0].sources,...term.sources].slice(0,12);words.delete(id);}
   }
+  const normalized = normalizePersonEntries([...words.values()],playerName,canonicalProfiles);
   const owners=new Map();
-  for(const term of words.values())if(!term.disabled)for(const name of [term.name,...term.aliases]){const set=owners.get(key(name))??new Set();set.add(key(term.name));owners.set(key(name),set);}
-  return {entries:[...words.values()].map(term=>({...term,ambiguous:[term.name,...term.aliases].filter(a=>(owners.get(key(a))?.size??0)>1)})).sort((a,b)=>a.name.localeCompare(b.name,'zh-CN')),tags:[...tagSources].map(([name,ids])=>({name,count:ids.size})).sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name,'zh-CN'))};
+  for(const term of normalized)if(!term.disabled)for(const name of [term.name,...term.aliases]){const set=owners.get(key(name))??new Set();set.add(key(term.name));owners.set(key(name),set);}
+  const dictionary = {entries:normalized.map(term=>({...term,ambiguous:[term.name,...term.aliases].filter(a=>(owners.get(key(a))?.size??0)>1)})).sort((a,b)=>a.name.localeCompare(b.name,'zh-CN')),tags:[...tagSources].map(([name,ids])=>({name,count:ids.size})).sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name,'zh-CN'))};
+  personLocks.set(dictionary.entries,{player:key(playerName),locked:canonicalProfiles});
+  return dictionary;
 }
 export function dictionaryQuery(query,dictionary,{entityLimit=12,expandTopics=true}={}) {
   const original=String(query??''),text=key(original),hits=[];

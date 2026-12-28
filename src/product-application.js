@@ -4,12 +4,11 @@ import { createLifecycleService } from './application/lifecycle.js';
 import { createOperationsService } from './application/operations.js';
 import { createDiagnosticsService } from './application/diagnostics.js';
 import { createViewService } from './application/view.js';
-import { createSettingsService,summaryIndependentSettings,vectorAffectingSettings } from './application/settings.js';
+import { createSettingsService,summaryIndependentSettings } from './application/settings.js';
 import { createMemoryService } from './application/memory.js';
 import { createSummaryService } from './application/summary.js';
 import { createAutomaticService } from './application/automatic.js';
 import { createRecallService } from './application/recall.js';
-import { createVectorsService } from './application/vectors.js';
 import { createReviewsService } from './application/reviews.js';
 import { createDocumentsService } from './application/documents.js';
 import { createAssistantService } from './application/assistant.js';
@@ -30,7 +29,6 @@ import { installDiagnosticBoundary } from './diagnostics.js';
 
 import { RecallIndexCache } from './recall-cache.js';
 import { createRecallLaneBackoff } from './product-recall-policy.js';
-import { ProductVectorCache } from './product-vector-cache.js';
 
 import { clone, sha256, stableStringify } from './utils.js';
 import { createProductFetch } from './product-network.js';
@@ -116,7 +114,6 @@ export function createProductApplication({ host = globalThis, adapter = null, co
     get keys(){return keys;},
     get knowledgeCache(){return knowledgeCache;}, set knowledgeCache(value){knowledgeCache=value;},
     get knowledgeJob(){return knowledgeJob;}, set knowledgeJob(value){knowledgeJob=value;},
-    get knowledgeVectorCache(){return knowledgeVectorCache;},
     get memoryMutationGuards(){return memoryMutationGuards;},
     get memoryMutationKey(){return memoryMutationKey;},
     get mergeDecisions(){return mergeDecisions;}, set mergeDecisions(value){mergeDecisions=value;},
@@ -151,7 +148,6 @@ export function createProductApplication({ host = globalThis, adapter = null, co
     get rerankBudgetMs(){return rerankBudgetMs;},
     get rerankLane(){return rerankLane;},
     get resumeAutomaticTasks(){return resumeAutomaticTasks;},
-    get resumeVectorMaintenance(){return resumeVectorMaintenance;},
     get retrospectiveOperation(){return retrospectiveOperation;}, set retrospectiveOperation(value){retrospectiveOperation=value;},
     get retrospectiveSaved(){return retrospectiveSaved;}, set retrospectiveSaved(value){retrospectiveSaved=value;},
     get runtimeLog(){return runtimeLog;},
@@ -164,15 +160,6 @@ export function createProductApplication({ host = globalThis, adapter = null, co
     get summaryRecipeHash(){return summaryRecipeHash;},
     get tracking(){return tracking;}, set tracking(value){tracking=value;},
     get trackingStart(){return trackingStart;}, set trackingStart(value){trackingStart=value;},
-    get vectorBudgetMs(){return vectorBudgetMs;},
-    get vectorCache(){return vectorCache;},
-    get vectorCheckVersion(){return vectorCheckVersion;}, set vectorCheckVersion(value){vectorCheckVersion=value;},
-    get vectorExcluded(){return vectorExcluded;}, set vectorExcluded(value){vectorExcluded=value;},
-    get vectorJob(){return vectorJob;}, set vectorJob(value){vectorJob=value;},
-    get vectorLane(){return vectorLane;},
-    get vectorStopped(){return vectorStopped;}, set vectorStopped(value){vectorStopped=value;},
-    get vectorStorageFailure(){return vectorStorageFailure;}, set vectorStorageFailure(value){vectorStorageFailure=value;},
-    get vectorTimer(){return vectorTimer;}, set vectorTimer(value){vectorTimer=value;},
     get viewIdentity(){return viewIdentity;},
     get viewPlanCache(){return viewPlanCache;}, set viewPlanCache(value){viewPlanCache=value;},
     get workspace(){return workspace;}, set workspace(value){workspace=value;}
@@ -187,7 +174,6 @@ export function createProductApplication({ host = globalThis, adapter = null, co
     { name: 'summary', contract: contracts.summary, create: createSummaryService },
     { name: 'automatic', contract: contracts.automatic, create: createAutomaticService },
     { name: 'recall', contract: contracts.recall, create: createRecallService },
-    { name: 'vectors', contract: contracts.vectors, create: createVectorsService },
     { name: 'reviews', contract: contracts.reviews, create: createReviewsService },
     { name: 'documents', contract: contracts.documents, create: createDocumentsService },
     { name: 'assistant', contract: contracts.assistant, create: createAssistantService },
@@ -202,9 +188,8 @@ export function createProductApplication({ host = globalThis, adapter = null, co
   const { prepareSummaryChat, previewSummary, summarize, regenerateBatch, retryBatch, retryIncompleteBatches, splitSummaryBatch, previewApplySummaryPrefix, applySummaryPrefix, manageBatches, deleteBatch, restoreBatch } = services.summary;
   const { validAutomaticBatches, automaticPlan, syncAutoStartFloor, inspectAutomaticProgress, setAutoStartFloor, setAutomatic, queueAutomaticSummary, wakeAutomaticSummary, autoSummary } = services.automatic;
   const { captureRecallSnapshot, recallChanged, readNarrativeSource, warmRecall, externalState, preview, inject } = services.recall;
-  const { combinedVectorEntries, excludeVector, listVectorEntries, wakeVectors, refreshVectorStatus, buildVectors, retryBatchVectors } = services.vectors;
   const { queueAutomaticQuality, reviewMemoryConsistency, undoMemoryConsistency, processMergeQueue, previewQuality, inspectQualityRecord, saveQualityRecord, reviewMemory, undoQuality, retryMerges, keepMergeSeparate, chooseMergeTarget } = services.reviews;
-  const { loadKnowledge, knowledgeCards, addDocument, removeDocument, analyzeDocuments, updateDocument, documentPreview, editDocumentChunk, buildKnowledgeVectors } = services.documents;
+  const { loadKnowledge, knowledgeCards, addDocument, removeDocument, analyzeDocuments, updateDocument, documentPreview, editDocumentChunk } = services.documents;
   const { replyLimit, assistant, applyProposal, undoSettings, newConversation, selectConversation, deleteConversation } = services.assistant;
   const { assertNoRetrospective, reservePersonaCommand, queueDynamicPersona, retryDynamicPersonaManualBatch, manageDynamicPersonaCandidate } = services.persona;
 
@@ -230,18 +215,17 @@ export function createProductApplication({ host = globalThis, adapter = null, co
   let foreground=false,injecting=0,autoFailureCount=0,autoFailureRange='';
   let dictionaryRevision=-1, dictionaryCache=null,dictionaryProfiles=null;
   let recallBusy = 0, moduleSourceBaseline=null,moduleSourceChatId=null,sourcePrefixVerified=false,sourceContextComplete=false;
-  let vectorTimer=null,vectorJob=null,vectorCheckVersion=0,vectorStorageFailure=null;
-  let vectorStopped=false,recallReaders=0;
-  let injectionLog=null,vectorExcluded=[],mergeDecisions={},qualitySaved={},preparedQuality=null;
+  let recallReaders=0;
+  let injectionLog=null,mergeDecisions={},qualitySaved={},preparedQuality=null;
   let tracking=false,trackingStart=null,disposed=false,followPending=false,followTimer=null,following=null,followVersion=0,followNotBefore=0,followReadAttempts=0;
   let qualityJob=null,automaticQualityQueue=[],qualityOperation=null;
   let retrospectiveSaved=null,retrospectiveOperation=null;
   const chatListeners=[],generationListeners=[],followWaiters=[];
-  const recallCache = new RecallIndexCache(), vectorCache = new ProductVectorCache(),knowledgeVectorCache=new ProductVectorCache();
+  const recallCache = new RecallIndexCache();
   let knowledgeJob=false,automaticPaused=false,autoInvalidSources=new Set();
   const operations = new Set(), apiOperations = new Set(), injectedPayloads = new WeakSet();
   const memoryMutationGuards=new Map();
-  const keys = { summary: '', focusSummary: '', supplement:'', assistant: '', embedding: '', rerank: '',dynamicPersona:'',personaReview:'',knowledge:'' };
+  const keys = { summary: '', supplement:'', assistant: '', rerank: '',dynamicPersona:'',personaReview:'',knowledge:'' };
   const keyOrigins={},keyVersions={},keyEdited=new Set();let credentialsLoaded=false;
   const prefixFor=k=>k==='summary'?'provider':k;
   
@@ -252,10 +236,10 @@ export function createProductApplication({ host = globalThis, adapter = null, co
     if(!hostAdapter.getStore)throw new Error('宿主没有提供全局扩展存储');
     return hostAdapter.getStore({scope:'extension'});
   };
-  const apiSettings=createGlobalSettings({getStore:globalStore,onApply:settings=>{const recallSettingsChanged=stableStringify(summaryIndependentSettings({...core.settings,narrativeExtraction:''}))!==stableStringify(summaryIndependentSettings({...settings,narrativeExtraction:''})),vectorSettingsChanged=stableStringify(vectorAffectingSettings(core.settings))!==stableStringify(vectorAffectingSettings(settings)),readingChanged=core.settings.narrativeExtraction!==settings.narrativeExtraction;core.useGlobalSettings(settings);core.setSessionCredential(effectiveKeys().summary);if(vectorSettingsChanged)recallChanged({vectors:true});else if(recallSettingsChanged||readingChanged)recallChanged();notify();}});
+  const apiSettings=createGlobalSettings({getStore:globalStore,onApply:settings=>{const recallSettingsChanged=stableStringify(summaryIndependentSettings({...core.settings,narrativeExtraction:''}))!==stableStringify(summaryIndependentSettings({...settings,narrativeExtraction:''})),readingChanged=core.settings.narrativeExtraction!==settings.narrativeExtraction;core.useGlobalSettings(settings);core.setSessionCredential(effectiveKeys().summary);if(recallSettingsChanged||readingChanged)recallChanged();notify();}});
   const credentials=createCredentialStore({getStore:globalStore});
   let autoRunning=false,personaLaunch=null,personaCommandVersion=0;
-  const state = { credentialSaved:{},credentialErrors:{}, modules:[],moduleSnapshots:[],moduleCurrent:[],mvuPaths:[],mvuStatus:'no_chat', focusArchives:[], starredFloors:[], directoryOverrides:{}, status: 'unbound', message: '开始总结时自动读取 TT 当前聊天', cards: [], documents: [], history: [], batches: [], records: {}, conversations: [], conversationId: 'main', proposal: null, lastApplied: null, draft: '', preview: null, actual: null, progress: '', savedThrough: -1, hidden: [], stale: false };
+  const state = { credentialSaved:{},credentialErrors:{}, modules:[],moduleSnapshots:[],moduleCurrent:[],mvuPaths:[],mvuStatus:'no_chat', starredFloors:[], directoryOverrides:{}, status: 'unbound', message: '开始总结时自动读取 TT 当前聊天', cards: [], documents: [], history: [], batches: [], records: {}, conversations: [], conversationId: 'main', proposal: null, lastApplied: null, draft: '', preview: null, actual: null, progress: '', savedThrough: -1, hidden: [], stale: false };
   state.memoryRetrospective=retrospectiveState(null);
   const notify = () => { try { if(onInvalidate)onInvalidate();else if(typeof onChange==='function')onChange(publicState()); } catch { /* paint failure must not affect persistence */ } };
   const runtimeLog=createRuntimeLog({getStore:globalStore,onChange:notify,canRecover:()=>!disposed});
@@ -265,8 +249,7 @@ export function createProductApplication({ host = globalThis, adapter = null, co
 
   const recordedErrors=new WeakSet(),diagnosticJobs=new Set(),transportRuns=new Map(),queuedRequests=new Map();
   // A normal generated reply can outlast a 30 s circuit. Keep repeated query
-  // embedding timeouts from charging the next turn again before recovery.
-  const rerankLane=createRecallLaneBackoff(),vectorLane=createRecallLaneBackoff({cooldownMs:120000});
+  const rerankLane=createRecallLaneBackoff();
 
   const stopTransportDiagnostics=observeProviderRequests(fetchImpl,event=>{
     const id=event.details.requestId;
@@ -294,7 +277,7 @@ export function createProductApplication({ host = globalThis, adapter = null, co
   
   const stopErrorBoundary=installDiagnosticBoundary(host,(error,options)=>void reportError(error,options));
   
-  const modules=createModuleController({host,core,state,load:loadApiSettings,getGlobal:()=>globalWorkspace,getChat:()=>workspace,check:assertCurrent,notify,refresh,changed:()=>recallChanged({vectors:true})});
+  const modules=createModuleController({host,core,state,load:loadApiSettings,getGlobal:()=>globalWorkspace,getChat:()=>workspace,check:assertCurrent,notify,refresh,changed:()=>recallChanged({})});
   const personaWorldbook=createPersonaWorldbook({host,check:assertCurrent,context:()=>({scope:boundScope,epoch})});
   const dynamicPersona=createDynamicPersona({settings:resolvedPersonaSettings,getWorkspace:()=>workspace,readRange:options=>core.readIndependentRange(options),historyTail:settledHistoryTail,historyState:localPersonaHistoryState,worldbook:personaWorldbook,client:()=>client('dynamicPersona'),dictionary:()=>activeDictionary(),cards:()=>state.cards,starredFloors:()=>state.starredFloors,playerName:()=>{try{const n=mvuContext(host)?.name1;return typeof n==='string'&&n.length<=160?n.trim():'';}catch{return '';}},log:logged,diagnostic:event=>runtimeLog.record(event),canRun:()=>!retrospectiveOperation&&!personaLaunch&&enabled&&!opening&&!followPending&&!following&&!state.stale&&!foregroundBusy()&&apiConnectionReady('dynamicPersona')&&host.document?.visibilityState!=='hidden',notify:value=>{state.dynamicPersona=value;notify();}});
   const resumeAutomaticTasks=()=>{if(host.document?.visibilityState==='hidden')return;queueAutomaticSummary();dynamicPersona.wake();};
@@ -310,11 +293,8 @@ export function createProductApplication({ host = globalThis, adapter = null, co
   // planning path; visible log/progress ticks must not rescan record bodies.
   let viewPlanCache=null;
 
-  const resumeVectorMaintenance=()=>{if(host.document?.visibilityState==='hidden'||host.navigator?.onLine===false){clearTimeout(vectorTimer);vectorTimer=null;vectorJob?.cancel();}else wakeVectors();};
-  host.document?.addEventListener?.('visibilitychange',resumeVectorMaintenance);
-  host.addEventListener?.('online',resumeVectorMaintenance);host.addEventListener?.('offline',resumeVectorMaintenance);
 
-  const moduleStamp=m=>({id:m.id??m.messageId??m.uuid,text:m.text??m.mes??m.content??'',swipe:m.swipe_id??m.swipeId,version:m.version,role:m.role??m.name,speaker:m.name??m.speaker,isUser:m.is_user,isSystem:m.is_system});
+  const moduleStamp=m=>({id:m.id??m.messageId??m.uuid,text:m.text??m.mes??m.content??'',swipe:m.swipe_id??m.swipeId,version:m.version,role:m.role??m.name,speaker:m.name??m.speaker,isUser:m.is_user,isSystem:m.is_system,hidden:m.is_hidden??m.hidden,streaming:m.streaming??m.isStreaming});
 
   const summaryRecipeHash=()=>sha256([core.settings.recordingRules,core.settings.summaryPresets,core.settings.narrativeExtraction,...(core.settings.summaryCurrentOnly?[true]:[])]);
   const replacementEditsHash=(ids,controls={})=>sha256(ids.map(id=>[id,controls.edits?.[id],controls.deletedRecords?.[id]]));
@@ -332,7 +312,6 @@ export function createProductApplication({ host = globalThis, adapter = null, co
    * behaviour (deleted coverage becomes pending again) still holds. It only ever
    * moves past floors a saved batch covers, or back onto a deleted one. */
 
-  const vectorBudgetMs=()=>Math.max(100,Number(core.settings.vectorTimeoutMs)||4000);
   const rerankBudgetMs=()=>Math.max(100,Number(core.settings.rerankTimeoutMs)||4000);
   
   // Explicit rebuilds and bounded background batch maintenance share one path.

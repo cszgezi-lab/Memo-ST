@@ -48,11 +48,10 @@ function taskMonitor(plan=appScope.automaticPlan()){
     else if(appScope.opening)current={kind:'chat',trigger:null,phase:'preparing'};
     else if(appScope.active)current={kind:'operation',trigger:null,phase:'running'};
     else if(appScope.personaLaunch||appScope.state.dynamicPersona?.busy)current={kind:'persona',trigger:null,phase:appScope.state.dynamicPersona?.busy?'running':'preparing'};
-    else if(appScope.vectorJob)current={kind:'vectors',trigger:null,phase:'running'};
     else if(appScope.qualityOperation)current={kind:'quality',trigger:'auto',phase:'running'};
     else if(appScope.apiOperations.size)current={kind:'api',trigger:null,phase:'running'};
     const providerRequests=[...appScope.queuedRequests.entries()].map(([requestId,details])=>({requestId,...Object.fromEntries(['modelRole','purpose','reason','queuePosition','queueWaitMs','retryDelayMs'].filter(key=>details[key]!==undefined).map(key=>[key,details[key]]))}));
-    const owner=appScope.activeSummaryOperation??appScope.autoRunOwner??appScope.autoTaskOwner??appScope.active??appScope.personaLaunch??appScope.vectorJob??appScope.qualityOperation??appScope.apiOperations.values().next().value;
+    const owner=appScope.activeSummaryOperation??appScope.autoRunOwner??appScope.autoTaskOwner??appScope.active??appScope.personaLaunch??appScope.qualityOperation??appScope.apiOperations.values().next().value;
     const runId=owner?appScope.viewIdentity(owner):providerRequests[0]?.requestId;
     return {current,providerRequests,automatic,...(runId!=null?{runId}:{})};
   }
@@ -78,8 +77,7 @@ function viewAutomaticPlan(){
 // Large read-only state collections shared by UI painters without blocking
 // clicks with multi-megabyte synchronous deep clones (2,593+ cards / 735+ dict).
 const SHARED_READONLY_VIEW_KEYS = new Set([
-  'cards', 'batches', 'records', 'rawRecords', 'deletedRecords', 'focusArchives',
-  'starredFloors', 'directoryOverrides',
+  'cards', 'batches', 'records', 'rawRecords', 'deletedRecords', 'starredFloors', 'directoryOverrides',
   'documents', 'history', 'moduleSnapshots', 'merges', 'preview', 'actual',
   // Already a fresh published copy from the persona controller (profiles cloned once per change).
   'dynamicPersona',
@@ -92,13 +90,11 @@ function readViewState(){
     ]));
     const cardRevision=appScope.viewIdentity(appScope.state.cards);
     const batchRevision=appScope.viewIdentity(appScope.state.batches);
-    const focusRevision=appScope.viewIdentity(appScope.state.focusArchives);
     const starRevision=appScope.viewIdentity(appScope.state.starredFloors);
     const directoryRevision=appScope.viewIdentity(appScope.state.directoryOverrides);
     return lazyViewState({...readers,
       cardRevision:()=>cardRevision,
       batchRevision:()=>batchRevision,
-      focusRevision:()=>focusRevision,
       starRevision:()=>starRevision,
       directoryRevision:()=>directoryRevision,
       dictRevision:()=>appScope.dictionaryRevision,

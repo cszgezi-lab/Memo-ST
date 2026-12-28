@@ -1,3 +1,4 @@
+import {sourceView,sourceVersion,asOf} from '../v4-sync.js';
 import { rewriteContext } from '../product-rewrite-context.js';
 import { readLiveState } from '../memo2-context.js';
 import { clone, sha256, estimateUnits, stableStringify, withTimeout } from '../utils.js';
@@ -6,7 +7,7 @@ import { sceneClockFromMessages } from '../temporal.js';
 import { mvuContext } from '../product-custom-modules.js';
 import { awaitRecallReady, sceneRecallQuery, sceneClockForRequest, injectionTiming, resolveInjectionIndex, externalPromptBlocks, turnPromptDelta, extractSceneSignals } from '../product-recall-packing.js';
 import { injectionRequestMetadata } from '../product-injection-log.js';
-import { embeddingVectors } from '../product-vector-indexer.js';
+
 import { rerankDocument } from '../product-recall-policy.js';
 
 /** recall orchestration. Dependencies are limited by service-contracts.js. */
@@ -49,16 +50,10 @@ function captureRecallSnapshot(){
     return {memoryCards:appScope.state.cards,cards:[...appScope.state.cards,...(appScope.core.settings.knowledgeEnabled?appScope.knowledgeCache.filter(card=>!appScope.state.hidden.includes(card.id)):[])],settings:appScope.core.settings,dictionary:appScope.activeDictionary(),starredFloors:appScope.state.starredFloors??[],directoryOverrides:appScope.state.directoryOverrides??{},revision:appScope.recallRevision,safetyRevision:appScope.recallSafetyRevision};
   }
 
-function recallChanged({ clear = false, vectors = false, scheduleVectors = true, publicationOnly=false, deferVectors=false } = {}) {
+function recallChanged({ clear = false, publicationOnly=false } = {}) {
     if(!publicationOnly){appScope.recallSafetyRevision++;appScope.committedRecall=null;lastTurnRecall=null;}
     appScope.recallRevision++; appScope.state.preview = null; if(clear)appScope.state.actual = null;
     if (clear) appScope.recallCache.clear();
-    if (clear || vectors) {appScope.vectorCache.clear();appScope.knowledgeVectorCache.clear();}
-    clearTimeout(appScope.vectorTimer);appScope.vectorTimer=null;appScope.vectorCheckVersion++;
-    appScope.vectorJob?.cancel();
-    appScope.state.vectorIndex={status:appScope.workspace?.isCurrent()?(appScope.core.settings.vectorEnabled?'not_checked':'disabled'):'no_chat'};
-    appScope.state.batchVectors={};
-    if(!deferVectors&&!appScope.disposed&&appScope.core.settings.vectorEnabled&&appScope.workspace?.isCurrent())appScope.vectorTimer=setTimeout(()=>{appScope.vectorTimer=null;void appScope.refreshVectorStatus({schedule:scheduleVectors});},250);
   }
 
 async function readNarrativeSource({floor}={}){
@@ -88,7 +83,7 @@ function externalState({full=false}={}) {
     const result=JSON.stringify(values);return full||result.length<=4000?result:'所选外部状态过长，请缩小字段路径';
   }
 
-async function preview(query, { online = false, context='',characterContext=context,sceneContext='',playerSpeaker='',clock=null,snapshot=null,dossierPeople=[],dossierProfiles=[],excludeCardIds=null,includeDirectory=true,signal,publish=true,throughFloor=null,systemBlocks=[],triggeredCast=[],triggeredPairs=[],triggeredTopics=[] } = {}) {
+async function preview(query, { personaUnits=0,online = false, context='',characterContext=context,sceneContext='',playerSpeaker='',clock=null,snapshot=null,dossierPeople=[],dossierProfiles=[],excludeCardIds=null,includeDirectory=true,signal,publish=true,throughFloor=null,systemBlocks=[],triggeredCast=[],triggeredPairs=[],triggeredTopics=[] } = {}) {
     appScope.assertCurrent(); if(appScope.state.stale) throw new Error('正文已修改，先重新整理');
     if(appScope.currentMemoryMutation())throw appScope.pendingMemoryMutation();
     if (appScope.recallBusy&&!snapshot) throw new Error('记忆正在更新，请稍后检索');
@@ -98,11 +93,11 @@ async function preview(query, { online = false, context='',characterContext=cont
     // Foreground recall owns the cache snapshot. Drain one canceled background
     // checkpoint before loading it; maintenance must not clear a live query.
     let backgroundWaitMs=0,backgroundFallback=false;
-    if(online&&appScope.vectorJob){const pending=appScope.vectorJob,waitAt=Date.now();pending.cancel();try{await withTimeout(pending.done,1000,'后台索引退出');}catch(error){if(error?.code!=='TIMEOUT')throw error;online=false;backgroundFallback=true;}backgroundWaitMs=Date.now()-waitAt;op.check();}
     const revision = snapshot?.revision??appScope.recallRevision;
     const safetyRevision=snapshot?.safetyRevision??appScope.recallSafetyRevision;
     const settings=snapshot?.settings??appScope.core.settings;
-    const cards = snapshot?.cards??[...appScope.state.cards, ...await appScope.knowledgeCards(query)];
+    const source=sourceView(appScope.workspace,snapshot?.cards??[...appScope.state.cards,...await appScope.knowledgeCards(query)]);
+    const cards=asOf(source.cards,throughFloor);
     const lookup=context?`${query}\n最近剧情参照：${context}\n当前询问：${query}`:query;
     if(!clock)try{clock=sceneClockFromMessages(await appScope.core.sceneMessages?.()??[],{fallbackDate:settings.storyDate});}catch(error){op.check();void appScope.reportError(error,{task:'recall',stage:'prepare'});clock={date:null,status:'unavailable',source:'scene'};}
     op.check();
@@ -124,10 +119,13 @@ async function preview(query, { online = false, context='',characterContext=cont
         const html=json.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
         return systemBlocks.some(text=>text.includes(json)||text.includes(html));
       }) ?? null : null;
-    const result = await recallMemory(cards, lookup, {...settings,storyDate:clock.date??'',sceneClock:clock}, { ...(online ? await retrievalAdapters(await selectRecallCardsAsync(cards, settings,{signal:op.signal})) : {}),signal:op.signal, indexCache: appScope.recallCache, scopeKey: stableStringify(recallScope()), revision, dictionary:snapshot?.dictionary??appScope.activeDictionary(),focusQuery:query,ordinaryQuery:context?[query,context].join('\n'):query,characterQuery:[query,characterContext].filter(Boolean).join('\n'),sceneContext,triggeredCast,triggeredPairs,triggeredTopics,dossierPeople,dossierProfiles,playerSpeaker:resolvedPlayerSpeaker,castingOverrides,customModules:appScope.state.modules,starredFloors:snapshot?.starredFloors??appScope.state.starredFloors??[],directoryOverrides:snapshot?.directoryOverrides??appScope.state.directoryOverrides??{},excludeCardIds,includeDirectory,liveChat,deliveredState,...(settings.skillEvidenceEnabled===true?{playerName}:{} ) });
+    const ext=externalState({full:true});
+    const externalText=ext!=='未配置'&&ext!=='{}'?'[外部权威状态·只读]\n'+ext:'';
+    const result = await recallMemory(cards, lookup, {...settings,externalText,personaUnits,storyDate:clock.date??'',sceneClock:clock}, { ...(online ? await retrievalAdapters(cards) : {}),signal:op.signal, indexCache: appScope.recallCache, scopeKey: stableStringify(recallScope()), revision, dictionary:cards!==source.cards||source.dirty||source.unknown?null:snapshot?.dictionary??appScope.activeDictionary(),focusQuery:query,ordinaryQuery:context?[query,context].join('\n'):query,characterQuery:[query,characterContext].filter(Boolean).join('\n'),sceneContext,triggeredCast,triggeredPairs,triggeredTopics,dossierPeople,dossierProfiles,playerSpeaker:resolvedPlayerSpeaker,castingOverrides,customModules:appScope.state.modules,starredFloors:snapshot?.starredFloors??appScope.state.starredFloors??[],directoryOverrides:snapshot?.directoryOverrides??appScope.state.directoryOverrides??{},excludeCardIds,includeDirectory,liveChat,deliveredState,...(settings.skillEvidenceEnabled===true?{playerName}:{} ) });
     result.sceneClock=clock;
+    result.trace.sourceSync={throughFloor,withheld:source.cards.length-cards.length,revision:source.revision,dirty:source.dirty,unknown:source.unknown,verified:source.verified};
     result.trace.timings.backgroundWaitMs=backgroundWaitMs;
-    if(backgroundFallback){result.degraded=true;result.trace.vector={status:'skipped',reason:'background_pending'};}
+    if(backgroundFallback){result.degraded=true;}
     op.check(); if (snapshot?safetyRevision!==appScope.recallSafetyRevision:revision!==appScope.recallRevision) throw new Error('记忆或设置已更新，请重新检索');
     if(publish){appScope.state.preview = result; appScope.notify();}return result;
     } finally { signal?.removeEventListener('abort',abort);appScope.recallReaders--;op.finish(); }
@@ -192,7 +190,7 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
         sceneMessages=staged.chat.slice(0,staged.endExclusive).map((m,index)=>({index,role:m.is_system?'system':m.is_user?'user':'assistant',speaker:m.name,text:m.mes}));
       }
     }
-    const recallQuery=sourceQuery??sceneRecallQuery(messages,sceneMessages,{rewriting,rewriteDraftAt:staged?.draftAt,narrativeExtraction:(snapshot?.settings??appScope.core.settings).narrativeExtraction});
+    const recallQuery=sourceQuery??sceneRecallQuery(messages,sceneMessages,{...(snapshot?.settings??appScope.core.settings),rewriting,rewriteDraftAt:staged?.draftAt,narrativeExtraction:(snapshot?.settings??appScope.core.settings).narrativeExtraction,excludedTags:(snapshot?.settings??appScope.core.settings).excludedTags});
     const {intent:query,context,characterContext,sceneContext='',playerSpeaker=''}=recallQuery;querySource=recallQuery.source;
     request=injectionRequestMetadata(payload,sceneMessages,recallQuery);
     const source=sceneMessages.find(message=>message.index===request.triggerFloor);
@@ -202,8 +200,8 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
     const systemBlocks=messages.filter(m=>m.role==='system'&&typeof m.content==='string').map(m=>m.content);
     const blocks=mainTurn ? externalPromptBlocks(messages) : [];
     const promptRoot=mainTurn ? sha256(blocks).slice(0,24) : null;
-    const turnKey=source&&mainTurn?sha256({token,revision,index:source.index,hash:source.hash,version:source.version,
-      query,context,characterContext,sceneContext,playerSpeaker,promptRoot,castingOverrides:liveCastingOverrides,clock,dossierPeople,dossierProfiles}):null;
+    const turnKey=source&&mainTurn?sha256({token,revision,sourceVersion:sourceVersion(appScope.workspace),index:source.index,hash:source.hash,version:source.version,
+      query,context,characterContext,sceneContext,playerSpeaker,promptRoot,castingOverrides:liveCastingOverrides,clock,dossierPeople,dossierProfiles,persona:personaInjection?.text??''}):null;
     const previous=rewriting&&turnKey&&lastTurnRecall?.key===turnKey?lastTurnRecall.result:null;
     if(!rewriting&&mainTurn)lastTurnRecall=null;
     if(!sourceQuery)preparation.mark('sourceMs');
@@ -214,22 +212,12 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
       // away, repeat projection/indexing and overwrite the online trace.
       const sensing=mainTurn && !previous && appScope.boundScope ? sensePrompt(blocks,promptRoot,source,snapshot?.dictionary??appScope.activeDictionary(),sceneContext,dossierPeople,playerSpeaker) : null;
       const result = previous
-        ? {...previous,trace:{...previous.trace,timings:{},vector:{status:'skipped'},rerank:{status:'skipped'},deadline:null}}
-        : await preview(query, { online: !rewriting&&(appScope.core.settings.vectorEnabled||appScope.core.settings.rerankEnabled),context,characterContext,sceneContext,playerSpeaker,snapshot,clock,dossierPeople,dossierProfiles,publish:false,throughFloor:source?.index,systemBlocks,...sensing?.signals });
+        ? {...previous,trace:{...previous.trace,timings:{},rerank:{status:'skipped'},deadline:null}}
+        : await preview(query, { personaUnits:personaInjection?.text?estimateUnits(personaInjection.text)+1:0,online: !rewriting&&(appScope.core.settings.rerankEnabled),context,characterContext,sceneContext,playerSpeaker,snapshot,clock,dossierPeople,dossierProfiles,publish:false,throughFloor:source?.index,systemBlocks,...sensing?.signals });
       preparation.mark('recallMs');
       appScope.assertCurrent(token); if (revision !== appScope.recallSafetyRevision || !appScope.enabled || !appScope.core.settings.injectionEnabled){audit('changed');return;}
       const role = ['system','user'].includes(appScope.core.settings.injectionRole) ? appScope.core.settings.injectionRole : 'system';
-      const external=externalState({full:true});
-      let content=result.text;
-      // Explicitly configured authoritative values are part of character
-      // context, not something to silently omit when an event budget is small.
-      const externalText=external!=='未配置'&&external!=='{}'?`[外部权威状态·只读]\n${external}`:'';
-      if(externalText){
-        const footer=result.timeFocusText;
-        if(footer&&content.endsWith(footer))content=[content.slice(0,-footer.length).trimEnd(),externalText,footer].filter(Boolean).join('\n\n');
-        else content+=`${content?'\n':''}${externalText}`;
-      }
-      result.trace.budget={...result.trace.budget,externalUnits:estimateUnits(externalText)};
+      const content=result.text;
       if(sensing){
         result.trace.promptDelta={chunks:sensing.signals.deltaCount,scanned:sensing.signals.scanned,step:sensing.signals.step};
         sensing.commit();
@@ -260,27 +248,25 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
       appScope.injectedPayloads.add(payload);
       appScope.state.actual = { ...result, text:content, usedUnits:estimateUnits(content), previewOnly:false, sent:false, stage:'request_prepared', preparedAt:Date.now() };
       audit('prepared',{query,text:content,result:appScope.state.actual,role,position:appScope.core.settings.injectionPosition});
-      // 本轮注入花了多久、花在哪一步：写进运行日志，用户才能判断慢在向量、重排还是本地检索。
+      // 本轮注入花了多久、花在哪一步：写进运行日志，用户才能判断慢在重排还是本地检索。
       try{
         const t=result.trace?.timings??{},deadline=result.trace?.deadline??{};
         appScope.runtimeLog.record({run:diagnosticRun,task:'recall',phase:'prepared',details:{
           elapsedMs:Date.now()-started,
-          vectorMs:Number.isFinite(t.vectorMs)?t.vectorMs:0,
           rerankMs:Number.isFinite(t.rerankMs)?t.rerankMs:0,
           localMs:Number.isFinite(t.localMs)?t.localMs:0,
           totalMs:Number.isFinite(t.recallMs)?t.recallMs:Date.now()-started,
           deadlineMs:Number.isFinite(deadline.nominalAllowanceMs)?deadline.nominalAllowanceMs:0,
           deadlineScope:deadline.scope==='online_stages_shared'?'shared':'per_api',
-          vector:result.trace?.vector?.status??'disabled',
           rerank:result.trace?.rerank?.status??'disabled',
           candidates:Number.isFinite(result.candidateCount)?result.candidateCount:undefined,
           usedUnits:appScope.state.actual.usedUnits,
         }});
       }catch{/* 记时不得影响注入本身 */}
       if (result.degraded) {
-        const authFailed = result.trace?.rerank?.reason === 'auth_failed' || result.trace?.vector?.reason === 'auth_failed';
+        const authFailed = result.trace?.rerank?.reason === 'auth_failed';
         appScope.state.message = authFailed
-          ? '本轮记忆已加入；重排或向量接口密钥失效（HTTP 401/403），已暂停在线请求并回退本地检索，请检查接口密钥。'
+          ? '本轮记忆已加入；重排接口密钥失效（HTTP 401/403），已暂停在线请求并回退本地检索，请检查接口密钥。'
           : '本轮记忆已加入；在线检索未完全可用，召回可能不完整，请查看本轮注入。';
       }
       appScope.notify();
@@ -289,43 +275,12 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
 
 async function retrievalAdapters(cards) {
     const options = {};
-    if (appScope.core.settings.vectorEnabled) {
-      const allowedCards=cards.filter(card=>card.vectorEligible!==false&&!appScope.vectorExcluded.includes(card.id));
-      // Setup failures belong to this optional lane, not the local baseline.
-      let c, failure;
-      try { c = appScope.client('embedding'); } catch (error) { failure = error; }
-      const fingerprint = c ? sha256({endpoint:c.profile.url, model:c.profile.model}) : 'unconfigured';
-      const authTag = c?.profile ? sha256({authMode:c.profile.authMode, header:c.profile.apiKeyHeader, key:c.profile.apiKey}).slice(0, 12) : '';
-      const bound = appScope.workspace;
-      options.vectorAdapter = { embeddingSpace:fingerprint, search(args) {
-        // Keep the circuit around the whole optional lane: its deadline also
-        // covers index loading. Repeated failures must not tax every send.
-        return appScope.vectorLane(`${stableStringify(appScope.boundScope)}:${fingerprint}:${authTag}`,()=>searchVector(args),{signal:args.signal});
-      }};
-      async function searchVector({query,limit,signal,tagLanes,categoryLanes,filter}) {
-        if (failure) throw failure;
-        const key=`vectors-${fingerprint.slice(0,20)}`;
-        const index=await appScope.combinedVectorEntries(bound,key,{signal});
-        const searchCards=typeof filter==='function'?allowedCards.filter(filter):allowedCards;
-        const indexed = searchCards.filter(card => index.get(card.id)?.hash === appScope.vectorCache.hash(card)).length;
-        if (!searchCards.length) return [];
-        if (!indexed) throw new Error('向量索引尚未建立或已过期');
-        const q = await appScope.vectorCache.query(query, async () => {
-          // 查询向量必须有自己的上限：超时按降级处理，绝不拖住这次发送。
-          const response = await withTimeout(c.embeddings({model:c.profile.model,input:[query],encoding_format:'float'}, {signal}), appScope.vectorBudgetMs(), '查询向量');
-          return embeddingVectors(response,1)[0];
-        }, signal);
-        const result = await appScope.vectorCache.search(index, searchCards, q, {limit, fingerprint, signal,tagLanes,categoryLanes});
-        result.coverage = { indexed: searchCards.filter(card => { const entry = index.get(card.id); return entry?.hash === appScope.vectorCache.hash(card) && (entry.dimension??entry.vector.length) === q.vector.length; }).length, total: searchCards.length };
-        return result;
-      }
-    }
     if (appScope.core.settings.rerankEnabled&&appScope.apiConnectionReady('rerank')) {
       let c, failure;
       try { c = appScope.client('rerank'); } catch (error) { failure = error; }
       options.reranker = async ({query,candidates,signal}) => {
         if (failure) throw failure;
-        const documents=candidates.map(x=>{const record=x.record??x;return rerankDocument(record,recordDescription(record),query);});
+        const documents=candidates.map(x=>{const record=x.record??x;return x.text??rerankDocument(record,recordDescription(record),query);});
         const authTag=c.profile?sha256({authMode:c.profile.authMode,header:c.profile.apiKeyHeader,key:c.profile.apiKey}).slice(0,12):'';
         const laneKey=sha256({scope:appScope.boundScope,url:c.profile.url,model:c.profile.model,authTag});
         const result = await appScope.rerankLane(laneKey,()=>withTimeout(c.rerank({model:c.profile.model,query,documents,top_n:candidates.length},{signal}), appScope.rerankBudgetMs(), '重排请求'),{signal});
@@ -336,7 +291,6 @@ async function retrievalAdapters(cards) {
     }
     // Optional recall lanes may degrade gracefully, but their cause must remain
     // inspectable even when the main chat successfully continues.
-    if(options.vectorAdapter){const search=options.vectorAdapter.search;options.vectorAdapter.search=async args=>{try{return await search(args);}catch(error){void appScope.reportError(error,{task:'recall',stage:'validate',modelRole:'embedding',level:'warning'});throw error;}};}
     if(options.reranker){const rerank=options.reranker;options.reranker=async args=>{try{return await rerank(args);}catch(error){void appScope.reportError(error,{task:'recall',stage:'validate',modelRole:'rerank',level:'warning'});throw error;}};}
     return options;
   }

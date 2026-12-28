@@ -1,19 +1,19 @@
 /**
- * Memo 2.1 Dual-Mode Event Quick-Reference Table (`事件速查表 / 大事记目录`).
+ * Memo 3.0 Dual-Mode Event Quick-Reference Table (`事件速查表 / 大事记目录`).
  *
- * Zero extra API calls — projected directly from existing Memo 2.0 & legacy 1.x cards:
+ * Zero extra API calls — projected directly from existing Memo 3.0 cards:
  *  1. Internal & Player UI Mode (`大事记速查` + Summary State Snapshot):
  *     Preserves exact floor mapping (`401–405 楼 ↔ 时间 ↔ 参与人 ↔ 一句话事由`).
  *  2. Chat LLM Injection Mode (`远期大事速查` in Recall YAML):
  *     Covers Cold history (`< warmCutoff`) only, deduplicates items already
- *     expanded in `重点精记` / `远期关联记忆` this turn, auto-folds oldest
+ *     expanded in `近期事件` / `远期关联记忆` this turn, auto-folds oldest
  *     non-starred batches at 2,000–3,000 floors within `directoryBudgetUnits`
  *     (default 1,200 units / ≤ 45 lines), and strips ALL floor numbers.
  */
 
 import { estimateUnits } from './utils.js';
 import { sourceFloors, narrativeText, recordTitle } from './product-narrative.js';
-import { consolidateEvolvingEvents, extractKnownBy, extractLatestPointTime, formatFloorSpans, toFloorSpans } from './memo2-schema.js';
+import { visitEventSeries,consolidateEvolvingEvents, extractKnownBy, extractLatestPointTime, formatFloorSpans, toFloorSpans } from './memo2-schema.js';
 import { clipNarrative, cleanClauseLine } from './memo2-render.js';
 import { stripProvenanceFloors } from './memo2-yaml.js';
 import { foldName } from './persona-identity.js';
@@ -99,10 +99,10 @@ function rowEvidence(card) {
 }
 
 function priorityScore(row) {
-  return Number(!!(row.pinned || row.kind === 'focus'))*512 + (row.rank ?? 0) + Number(!!row.starred)*12;
+  return Number(!!(row.pinned))*512 + (row.rank ?? 0) + Number(!!row.starred)*12;
 }
 
-export function projectEventDeltas(events, macros = []) {
+function localize(macros,emit,normalized=false){
   const batches = new Map();
   for (const macro of macros) {
     const span = cardFloorSpan(macro);
@@ -110,14 +110,16 @@ export function projectEventDeltas(events, macros = []) {
       if (!batches.has(id)) batches.set(id, { id: macro.id, span });
     }
   }
-  const deltas = new Map();
-  for (const ev of events) {
-    for (const beat of ev.beats?.length ? ev.beats : [ev]) {
-      if (deltas.has(beat.id)) continue;
+  const seen=new Set();
+  return (beats,ev=beats.at(-1) )=>{
+    for(const beat of beats){
+      if(seen.has(beat.id))continue;
+      seen.add(beat.id);
       const batch = batches.get(beat.id);
-      let floors = sourceFloors(beat);
+      const dependencies = normalized ? beat.sourceFloors : sourceFloors(beat);
+      let floors = dependencies;
       const [lo, hi] = batch?.span ?? [-1, -1];
-      const local = floors.filter(f => f >= lo && f <= hi);
+      const local = lo < 0 ? [] : floors.filter(f => f >= lo && f <= hi);
       const mismatch = lo >= 0 && floors.length > 0 && !local.length;
       if (local.length) floors = local;
       let spans = toFloorSpans(floors);
@@ -133,20 +135,38 @@ export function projectEventDeltas(events, macros = []) {
       const first = spans[0]?.[0] ?? -1;
       const last = spans.at(-1)?.[1] ?? -1;
       const batchId = batch?.id ?? 'window-' + Math.floor(Math.max(0, last - 1) / 20);
-      deltas.set(beat.id, {
-        ...beat,
+      emit(Object.assign(beat,{
         deltaId: beat.beat_id ?? beat.id,
         timelineId: ev.id,
         batchId,
+        dependencyFloors: dependencies,
         localSpans: spans,
         sourceFloors: floors,
         first, last, coarse, mismatch,
         memberIds: [beat.id],
-        isFocusEvent: Boolean(ev.isFocusEvent || ev.isFocusArchive || ev.priorityTier === 'focus'),
-      });
+      }));
     }
-  }
-  return [...deltas.values()];
+  };
+}
+export function indexLocalBeats(cards,emit,macros,floorMemo){
+  const project=localize(macros ?? cards.filter(c=>c.category==='summaryView'&&c.summaryTier==='macro'),emit,true);
+  const participation = [];
+  visitEventSeries(cards, beats => {
+    const latest = beats.at(-1);
+    participation.push({
+      id: latest.id, eventKey: latest.eventKey, title: latest.title,
+      participants: beats.length === 1 ? latest.participants : [...new Set(beats.flatMap(row => row.participants ?? []).filter(Boolean))],
+      sourceFloors: beats.length === 1 ? latest.sourceFloors : beats.flatMap(row => row.sourceFloors)
+    });
+    project(beats);
+  },{floorMemo});
+  return participation;
+}
+export function projectEventDeltas(events,macros=[]){
+  const deltas=[];
+  const project=localize(macros,b=>deltas.push(b));
+  for(const ev of events)project((ev.beats?.length?ev.beats:[ev]).map(b=>({...b})),ev);
+  return deltas;
 }
 
 export function buildEventDirectory(cards = [], {
@@ -159,7 +179,7 @@ export function buildEventDirectory(cards = [], {
   const normOverrides = normalizeDirectoryOverrides(overrides);
   const { floorSet: starredFloorSet, list: resolvedStars } = resolveStarredFloors(starredFloors, liveChat);
 
-  const consolidatedEvents = deltaEvents ?? consolidateEvolvingEvents(arr, { includeFocus: true });
+  const consolidatedEvents = deltaEvents ?? consolidateEvolvingEvents(arr, {  });
   const rows = [];
 
   // Event-Centric Quick-Reference: ONE clean row per consolidated event (floors shown as internal evidence)
@@ -168,12 +188,11 @@ export function buildEventDirectory(cards = [], {
     const [lo, hi] = ev.localSpans?.length ? [ev.first, ev.last] : fl.length ? [fl[0], fl.at(-1)] : cardFloorSpan(ev);
     const ov = normOverrides[ev.id] ?? {};
     const hitStars = fl.filter(f => starredFloorSet.has(f));
-    const isFocus = Boolean(ev.isFocusEvent || ev.isFocusArchive || ev.priorityTier === 'focus');
-    const isStarred = isFocus || hitStars.length > 0 || isCardStarred(ev, starredFloorSet);
+    const isStarred = hitStars.length > 0 || isCardStarred(ev, starredFloorSet);
     let oneLine;
     rows.push({
       id: ev.id,
-      kind: isFocus ? 'focus' : isStarred ? 'starred' : 'event',
+      kind: isStarred ? 'starred' : 'event',
       startFloor: lo,
       endFloor: hi,
       floorLabel: ev.floorSpanText || formatFloorSpans(fl) || formatFloorLabel(lo, hi),
@@ -223,7 +242,7 @@ export function buildEventDirectory(cards = [], {
     }
   }
 
-  const kindRank = { focus: 0, starred: 1, event: 2 };
+  const kindRank = { starred: 1, event: 2 };
   rows.sort((a, b) =>
     (a.startFloor - b.startFloor) ||
     (a.endFloor - b.endFloor) ||
@@ -234,7 +253,7 @@ export function buildEventDirectory(cards = [], {
 }
 
 function formatColdDirectoryLine(row) {
-  const prefix = (row.pinned || row.kind === 'focus') ? '[重点] ' : '';
+  const prefix = (row.pinned) ? '[重点] ' : '';
   const cleanTime = stripProvenanceFloors(row.time || '');
   const actors = (row.participants ?? [])
     .map(p => stripProvenanceFloors(String(p ?? '').trim()))
@@ -251,7 +270,7 @@ function formatColdDirectoryLine(row) {
 /**
  * Select & auto-fold Cold (`< warmCutoff`) quick-reference lines for Chat Recall YAML.
  *  - Zero floor numbers!
- *  - Skips any entry already expanded in `重点精记` or `远期关联记忆` this turn!
+ *  - Skips any entry already expanded in `近期事件` or `远期关联记忆` this turn!
  *  - Auto-folds oldest ordinary batches when archive grows to 2,000–3,000+ floors!
  */
 export function selectColdDirectoryForRecall(directoryRows = [], {
@@ -268,7 +287,7 @@ export function selectColdDirectoryForRecall(directoryRows = [], {
   const eligible = directoryRows.filter(row => {
     if (!row || row.hidden || row.redundantWithStarRow) return false;
     if (!row.orphan && !demotedCardIds.has(row.id) && (row.endFloor < 0 || row.endFloor >= warmCutoff)) return false;
-    // Skip if already expanded in full in `重点精记` or `远期关联记忆` this turn!
+    // Skip if already expanded in full in `近期事件` or `远期关联记忆` this turn!
     if (excludedCardIds.has(row.id)) return false;
     if (Array.isArray(row.coveredCardIds) && row.coveredCardIds.length > 0 &&
         row.coveredCardIds.every(id => excludedCardIds.has(id))) {
@@ -279,9 +298,9 @@ export function selectColdDirectoryForRecall(directoryRows = [], {
 
   if (!eligible.length) return { lines: [], usedUnits: 0, rowCount: 0, foldedEraCount: 0 };
 
-  const priority = r => demotedCardIds.has(r.id) || r.orphan || r.pinned || r.kind === 'focus' || r.starred ||
+  const priority = r => demotedCardIds.has(r.id) || r.orphan || r.pinned || r.starred ||
     r.linked || r.salience >= 4;
-  const hardPriority = r => demotedCardIds.has(r.id) || r.pinned || r.kind === 'focus';
+  const hardPriority = r => demotedCardIds.has(r.id) || r.pinned;
   const rank = (a,b) => Number(demotedCardIds.has(b.id)) - Number(demotedCardIds.has(a.id)) ||
     priorityScore(b) - priorityScore(a) || b.endFloor - a.endFloor || String(a.id).localeCompare(String(b.id));
 
@@ -479,7 +498,7 @@ export function selectDirectoryForSummarySnapshot(directoryRows = [], mentionedP
       const score = priorityScore(row) + Math.min(3,actorHits) * 32;
       return { row, actorHits, score };
     })
-    .filter(x => !mentionedPeopleSet.size || x.actorHits || x.row.linked || x.row.pinned || x.row.kind === 'focus' || x.row.starred)
+    .filter(x => !mentionedPeopleSet.size || x.actorHits || x.row.linked || x.row.pinned || x.row.starred)
     .sort((a, b) => b.score - a.score || b.row.endFloor - a.row.endFloor)
     .slice(0, limit)
     .sort((a, b) => a.row.startFloor - b.row.startFloor);
@@ -488,7 +507,7 @@ export function selectDirectoryForSummarySnapshot(directoryRows = [], mentionedP
     const floorTag = row.startFloor === row.endFloor
       ? `${row.startFloor}楼`
       : `${row.startFloor}-${row.endFloor}楼`;
-    const starTag = (row.pinned || row.kind === 'focus' || row.starred) ? '★' : '';
+    const starTag = (row.pinned || row.starred) ? '★' : '';
     const timeTag = row.time ? `${row.time}｜` : '';
     const actorTag = row.participants?.length ? `${row.participants.slice(0, 3).join('、')}：` : '';
     const body = row.summary.startsWith(row.participants?.[0] ?? '\0') ? row.summary : `${actorTag}${row.summary}`;

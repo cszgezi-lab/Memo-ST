@@ -1,4 +1,4 @@
-import { sha256 } from './utils.js';
+import { sha256,sha256Async } from './utils.js';
 import {narrativeReading,narrativeReadingText} from './narrative-reading.js';
 import { stripNonStoryRpgBlocks } from './memo2-summary.js';
 
@@ -19,6 +19,11 @@ function recallExcludedRanges(text){
 
 // A second, local-only search surface. The host binds each floor's frozen body;
 // a model-supplied copy, bridge floor, or stale content hash is never accepted.
+const sourceDigests=new WeakMap();
+export async function prepareOriginalSource(source){
+  const text=source.text;
+  if(typeof text==='string')sourceDigests.set(source,{text,digest:await sha256Async(text)});
+}
 export function bindOriginalSource(record, category, sources) {
   const next = { ...record };
   delete next.originalSource;
@@ -29,7 +34,8 @@ export function bindOriginalSource(record, category, sources) {
   const matches = sources.filter(s => s.sourceId === ref.sourceId && s.fragmentId === ref.fragmentId);
   if (matches.length !== 1 || typeof matches[0].text !== 'string') return next;
   const text = matches[0].text;
-  if (ref.contentHash !== sha256(text)) return next;
+  const verified=sourceDigests.get(matches[0]);
+  if (ref.contentHash !== (verified?.text===text?verified.digest:sha256(text))) return next;
   next.originalSource = { sourceRef: { ...ref }, text };
   return next;
 }

@@ -93,8 +93,6 @@ export function createSTProductFetch(host, fetchImpl) {
         method === 'GET' && target.pathname.endsWith('/models') ? 'models' :
         method === 'POST' && target.pathname.endsWith('/chat/completions') ? 'chat' : null);
       if (!resource) {
-        // ST's vector routes use its saved API secrets, and have no independent
-        // rerank route. Keep plugin-owned embeddings/rerank/exact custom paths
         // direct: those servers must allow browser CORS. Do not enable or depend
         // on ST's optional, disabled-by-default generic /proxy route.
         return await invokeFetch(url, init);

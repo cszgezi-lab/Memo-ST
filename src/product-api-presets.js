@@ -1,7 +1,7 @@
 import {clone,sha256} from './utils.js';
-import {defaultProductSettings,validateProductPatch} from './product-settings.js';
+import {defaultProductSettings,validateStoredProductPatch} from './product-settings.js';
 import {credentialOrigin} from './product-credentials.js';
-import {optionalLegacyRead} from './memo-legacy-memory.js';
+import {readOptionalEntry} from './optional-store.js';
 import {verifiedWrite} from './reliable-storage.js';
 import {memoStorageLock} from './memo-storage-lock.js';
 export const SUMMARY_API_PRESET_KEYS=Object.freeze(['providerEndpoint','providerEndpointMode','providerModel','providerAuthMode','summaryRequestMode','summaryStreaming','summaryDeadlineMs','deadlineMs','chatRequestsPerMinute','inputBudgetUnits','outputBudgetUnits']);
@@ -12,12 +12,12 @@ export function createSummaryApiPresets({getStore}){
  const defaults=summaryApiPresetSettings(defaultProductSettings());
  const validate=item=>{
   if(!item||typeof item.name!=='string'||!item.name.trim()||item.name.length>60||typeof item.id!=='string'||item.id!=='preset-'+sha256(item.name).slice(0,16)||!item.settings||Object.keys(item.settings).some(k=>!SUMMARY_API_PRESET_KEYS.includes(k))||typeof item.key!=='string'||item.key.length>16384||/[\r\n]/.test(item.key))throw Error('连接预设格式异常，未覆盖已有预设');
-  const settings=validateProductPatch(item.settings);if(!settings.providerEndpoint||!settings.providerModel||item.key&&!credentialOrigin(settings.providerEndpoint))throw Error('请先填写预设的 API 地址和模型名称');
+  const settings=validateStoredProductPatch(item.settings);if(!settings.providerEndpoint||!settings.providerModel||item.key&&!credentialOrigin(settings.providerEndpoint))throw Error('请先填写预设的 API 地址和模型名称');
   return {...item,settings};
  };
  async function read(store){
   try{
-   const found=await optionalLegacyRead(store,address);
+   const found=await readOptionalEntry(store,address);
    if(!found?.found||found.value==null)return [];
    const doc=found.value;
    if(doc.version!==1||!Array.isArray(doc.items)||doc.items.length>30)throw Error('invalid');

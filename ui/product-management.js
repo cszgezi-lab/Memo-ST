@@ -20,7 +20,7 @@ const conflictHelp='来源有矛盾或尚不能确定的内容，不参与自动
 export const memoryDetailLabel=category=>({events:'完整事件 · 起因、经过与结果',awarenessChanges:'知情内容与获知方式',entityFactChanges:'属性内容与来源',relationshipChanges:'关系变化与依据',personaChanges:'变化与适用情境',commitmentChanges:'约定内容与进度',performanceHints:'演绎建议与适用范围',summaryView:'完整楼层纪要',conflicts:'疑点与来源',knowledge:'资料原文'})[category]??'详细内容';
 /** Reading rows expose their text first; editing and deliberate record actions
  * share one contextual menu without duplicating the same edit target. */
-const actions=(c,edit=false)=>c.isFocusArchive||c.readonly?'':`<div class="memo-actions">${edit?`<button type="button" data-edit="${esc(c.id)}">修改</button>`:''}<button type="button" data-delete="${esc(c.id)}">删除</button><button type="button" data-hide="${esc(c.id)}">不再召回</button></div>`;
+const actions=(c,edit=false)=>c.readonly?'':`<div class="memo-actions">${edit?`<button type="button" data-edit="${esc(c.id)}">修改</button>`:''}<button type="button" data-delete="${esc(c.id)}">删除</button><button type="button" data-hide="${esc(c.id)}">不再召回</button></div>`;
 /** Rank order used by the list: the first argument ranks higher (appears first)
  * when this returns positive. 5★ down to 1★, then the heavier kind of record, then
  * the newer floor. Every key is cheap metadata on purpose: an unopened row must not
@@ -163,7 +163,7 @@ export function mountMemoryManagement({panel,app,run,host}){
   $('[data-edit-text]')?.addEventListener('input',()=>{$('[data-edit-brief]').value='';});
   $('[data-action="cancel-memory-edit"]')?.addEventListener('click',()=>{$('[data-edit-memory]').hidden=true;editingId=null;});
   function edit(id){
-    const card=readViewState(app).cards.find(c=>c.id===id);if(!card||card.isFocusArchive||card.readonly)return;editingId=id;
+    const card=readViewState(app).cards.find(c=>c.id===id);if(!card||card.readonly)return;editingId=id;
     const fact=card.category==='entityFactChanges'&&!card.customModuleId,value=factValue(card),structured=fact&&typeof value!=='string';
     $('[data-edit-fact-fields]').hidden=!fact;
     $('[data-edit-entity]').value=fact?factSubject(card):'';$('[data-edit-field]').value=fact?factKey(card):'';

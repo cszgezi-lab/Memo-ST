@@ -580,7 +580,7 @@ export const NARRATIVE_EXTRACTION_PRESETS = Object.freeze([
 ]);
 export const NARRATIVE_PRESETS = NARRATIVE_EXTRACTION_PRESETS;
 
-const CONTEXT_TAGS = ['time_format', 'sy_context', 'sy_private'];
+const CONTEXT_TAGS = ['sy_context', 'sy_private'];
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const meaningful = value => Boolean(value.replace(/<[^<>]*>/g, '').trim());

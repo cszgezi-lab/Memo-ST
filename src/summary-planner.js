@@ -1,4 +1,4 @@
-import { splitSummaryBatch } from './contracts.js';
+import { splitSummaryBatch, planSummaryChildren } from './contracts.js';
 import { ScopeConflictError } from './errors.js';
 import { estimateUnits, throwIfAborted } from './utils.js';
 import { summaryKnowledgeSources } from './summary-knowledge-evidence.js';
@@ -45,13 +45,13 @@ export async function planSummaryRequests(batch, {maxSourceUnits, prepare, froze
     try { await prepare(child);return true; }
     catch(error) { if(error?.code==='INPUT_BUDGET_EXCEEDED')return false;throw error; }
   };
-  const whole = make([batch.sourceMessages]);
+  const whole=make([batch.sourceMessages]);
   if(await fits(whole[0]))return whole;
   const readingConfig = batch?.rules?.narrativeExtraction ?? '';
   const measureUnits = readingConfig
     ? message => estimateUnits(summaryKnowledgeSources([message], readingConfig)[0]?.text ?? message.text)
     : null;
-  const seeds = splitSummaryBatch(batch, {maxInputUnits:maxSourceUnits, measureUnits});
+  const seeds = await planSummaryChildren(batch, {maxInputUnits:maxSourceUnits, measureUnits});
   const groups=[];
   for(let start=0;start<seeds.length;) {
     let chosen=seeds[start].sourceMessages,next=start+1;

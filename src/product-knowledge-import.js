@@ -15,8 +15,7 @@ export function knowledgeImportPlan({name,text,purpose='knowledge',options={}}){
   if(!content.trim())throw new Error('没有可导入的启用条目');
   const chunkSize=purpose==='rules'?6000:Number(options.chunkSize??600),delimiter=String(options.delimiter??'');
   if(!Number.isSafeInteger(chunkSize)||chunkSize<200||chunkSize>6000||delimiter.length>100)throw new Error('切片长度为 200–6000 字；分隔符最多 100 字');
-  const config={chunkSize,delimiter,keywordEnabled:options.keywordEnabled!==false,vectorEligible:options.vectorEligible!==false,autoAnalyze:options.autoAnalyze!==false,enabled:options.enabled!==false,worldMode:options.worldMode==='fanfiction'?'fanfiction':'original'};
-  if(purpose==='knowledge'&&!config.keywordEnabled&&!config.vectorEligible)throw new Error('关键词与向量至少选择一种');
+  const config={chunkSize,delimiter,keywordEnabled:options.keywordEnabled!==false,autoAnalyze:options.autoAnalyze!==false,enabled:options.enabled!==false,worldMode:options.worldMode==='fanfiction'?'fanfiction':'original'};
   const chunks=[];let offset=0;
   for(const section of delimiter?content.split(delimiter):[content]){
     for(let start=0;start<section.length;){let end=Math.min(section.length,start+chunkSize);if(end<section.length&&/[\uD800-\uDBFF]/.test(section[end-1]))end--;const value=section.slice(start,end);if(value.trim())chunks.push({start:offset+start,end:offset+end,text:value});start=end;}

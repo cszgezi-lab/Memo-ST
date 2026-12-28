@@ -24,9 +24,6 @@ export function normalizeStarredFloor(entry = {}) {
     note: String(entry.note ?? '').trim(),
     cachedText: String(entry.cachedText ?? '').trim(),
     contextBefore: String(entry.contextBefore ?? '').trim().slice(0, 400),
-    focusedArchiveId: typeof entry.focusedArchiveId === 'string' && entry.focusedArchiveId.trim()
-      ? entry.focusedArchiveId.trim()
-      : null,
     createdAt: Number.isFinite(entry.createdAt) ? entry.createdAt : now,
     updatedAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : now,
   };
@@ -59,7 +56,7 @@ function speakerOfHostMessage(msg) {
 /**
  * Synchronously capture cleaned story text + prior-floor bridge context at the
  * moment the customer taps `★`, so even after TT hides floors older than 20 or
- * unmounts virtual rows on mobile, `重点精记` reads the exact text in 0ms.
+ * unmounts virtual rows on mobile, `楼层标记` reads the exact text in 0ms.
  */
 export function extractStarFloorSnapshot({
   host = globalThis,

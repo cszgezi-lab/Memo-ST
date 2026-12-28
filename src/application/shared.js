@@ -13,7 +13,7 @@ function jsonContent(text) { const body=String(text??'').trim().replace(/^```(?:
 const tool = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } });
 const ASSISTANT_TOOLS = [
   tool('read_skill','读取插件内置、版本化的配置规则。先按用户任务选择规则，再读取 settings 提出可应用方案。',{id:{type:'string',enum:ASSISTANT_SKILLS.map(s=>s.id)}},['id']),
-  tool('inspect_recall','只读当前聊天字典、向量覆盖率和最近注入诊断摘要。不返回注入正文、不调用模型。',{}),
+  tool('inspect_recall','只读当前聊天字典、最近注入诊断摘要。不返回注入正文、不调用模型。',{}),
   tool('list_modules', '读取用户自定义区块定义（全局），不含聊天数据。', {}),
   tool('inspect_mvu', '只读列出当前聊天 MVU 可绑定的路径和类型，不返回无关变量值。没有聊天时先请用户加载聊天。', {}),
   tool('propose_module', '提出新增/修改/归档扩展区块方案，用户应用后生效。未知记录目标需先询问；MVU 路径不可猜测，先 inspect_mvu。', {action:{type:'string',enum:['upsert','archive']},id:{type:'string'},module:{type:'object',properties:{id:{type:'string'},name:{type:'string'},description:{type:'string'},subject:{type:'string'},mode:{type:'string',enum:['manual','summary','mvu']},enabled:{type:'boolean'},inject:{type:'boolean'},fields:{type:'array',items:{type:'object',properties:{id:{type:'string'},label:{type:'string'},type:{type:'string',enum:['text','number','boolean']},path:{type:'array',items:{type:'string'}}},required:['id','label','type'],additionalProperties:false}}},required:['name','mode','fields'],additionalProperties:false},explanation:{type:'string'}}, ['action']),

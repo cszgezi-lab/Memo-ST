@@ -23,13 +23,6 @@ const CODES = {
   QUALITY_RESPONSE_INVALID:'校对结果的格式、对象或原文证据未通过验证；原总结保留，可在内容校对中单独重试。',
   RECOVERY_LIMIT:'本批自动恢复已达到 2 次，已返回的结果暂存保留。可继续未完成任务；不会无上限调用模型。',
   RESUME_UNAVAILABLE:'本批没有可续跑的暂存任务（旧版本或已过保留期），请点击重新生成；旧记忆不会提前删除。',
-  VECTOR_RESPONSE_COUNT:'向量返回数量与输入不符；已保存的索引保留，请在向量页重试未完成项。',
-  VECTOR_RESPONSE_INDEX:'服务返回的向量序号缺失、重复或越界，无法安全对应记忆。',
-  VECTOR_RESPONSE_INVALID:'服务没有返回有效的浮点向量；请确认选择的是向量模型。',
-  VECTOR_DIMENSION_MISMATCH:'向量维度发生变化；旧记忆保留，请在索引维护中重建索引。',
-  VECTOR_INPUT_EMPTY:'这条记忆没有可编码的文字，请修改原记忆后重试。',
-  VECTOR_INPUT_TOO_LARGE:'单条记忆过长，未自动发送，请在向量列表检查原记忆。',
-  VECTOR_INDEX_INCOMPLETE:'部分向量未完成；成功项已保存，可一键重试未完成项，无需重新总结。',
   PROVIDER_REQUEST_FAILED:'模型服务返回异常，未得到可用结果。请查看运行日志后重试。',
   MERGE_RESPONSE_INVALID:'合并接口返回的判断或依据不完整。总结已经保存，可以只重试合并。',
   CHAT_REF_UNAVAILABLE:'未能取得 TT 当前聊天。请确认已进入具体对话、正文加载完成后重试；不会读取其他聊天。',
@@ -56,7 +49,7 @@ const CODES = {
 };
 const HTTP = {400:'服务拒绝请求参数，请检查所选模型、接口格式和输入长度。',413:'服务拒绝过大的输入，请减少本次输入或检查模型限制。',422:'服务无法处理这些输入参数，请检查模型和接口格式。',401:'认证失败，请检查本模型的 Key 和认证方式。',403:'服务拒绝访问，请检查账号权限。',404:'接口不存在，请检查地址和资源路径；不会自动添加 /v1。',408:'服务处理超时，请重试。',429:'服务限流或额度不足，请稍后重试或检查余额。',500:'模型服务内部错误，请稍后重试。',502:'模型服务网关错误，请稍后重试。',503:'模型服务暂时不可用，请稍后重试。',504:'模型服务网关超时，请重试或减少本次输入。'};
 const SAFE_CODES=new Set([...Object.keys(CODES),...Object.keys(NETWORK),'OPERATION_FAILED','PROVIDER_HTTP_ERROR','PROVIDER_STREAM_ERROR','PROVIDER_FETCH_UNAVAILABLE','PROVIDER_RESOURCE_INVALID','COVERAGE_INCOMPLETE','HOST_CONTRACT_INVALID','RETROSPECTIVE_INVALID','RETROSPECTIVE_BUDGET','RETROSPECTIVE_BUSY']);
-const MODEL_LABELS={summary:'总结模型',supplement:'辅助整理模型',dynamicPersona:'动态人设模型',personaReview:'人设辅助精修',assistant:'配置助手',embedding:'向量模型',rerank:'重排模型',knowledge:'知识库分析模型'};
+const MODEL_LABELS={summary:'总结模型',supplement:'辅助整理模型',dynamicPersona:'动态人设模型',personaReview:'人设辅助精修',assistant:'配置助手',rerank:'重排模型',knowledge:'知识库分析模型'};
 function modelLocation(role){return Object.hasOwn(MODEL_LABELS,role)?`API → ${MODEL_LABELS[role]}`:'API 中本次使用的模型卡';}
 const FAILURE_LOG='请打开“日志”→“只看失败”，导出日志交给开发者检查。';
 const PERSON_DELETE_FAILURES=Object.freeze({
@@ -265,10 +258,8 @@ const LOCAL_VALIDATION_MESSAGES = new Map([
   "正文已修改，先重新整理",
   "记忆正在更新，请稍后检索",
   "记忆或设置已更新，请重新检索",
-  "向量索引尚未建立或已过期",
   "重排结果数量不匹配",
   "重排索引无效",
-  "向量索引正在更新",
   "正在准备本轮记忆，请稍后更新索引",
   "记忆已更新，本次索引任务停止",
   "批次不存在或已删除",
@@ -418,9 +409,6 @@ export function productFailure(error) {
     const label=({502:'网关错误',503:'暂时不可用',504:'网关超时'})[status];
     message=`模型服务${label}。${cause}已保存批次保留，在批次管理中继续未完成任务即可，不必重新总结成功批次。${error?.details?.streaming===false&&hint==='timeout'?'可在 API → 请求设置开启总结流式接收后再试；不会自动追加收费请求。':''}`;
   }
-  if(code==='PERSISTENCE_ERROR'&&['vector_jobs','vector_index','vector_staging'].includes(error?.details?.storageArtifact)){
-    message='向量本机保存未通过校验，已保存的故事记忆不受影响。可在召回 → 向量重试未完成项，无需重新总结；具体保存阶段见日志。';
-  }
   if(['unsupported_parameter','output_limit'].includes(error?.details?.upstreamHint)){const d=error.details;message=`${d.upstreamHint==='unsupported_parameter'?'接口不支持请求参数':'接口拒绝回复上限'}${d.upstreamParam?` ${d.upstreamParam}`:''}${Number.isSafeInteger(d.upstreamLimit)?`，服务上限 ${d.upstreamLimit}`:''}${Number.isSafeInteger(d.upstreamRequested)?`，本次 ${d.upstreamRequested}`:''}。请在 API 设置中调整，已保存批次保留。`;}
   if(error?.details?.upstreamHint==='content_blocked')message='渠道因内容过滤拒绝本次请求。请检查输入内容或向渠道反馈；已保存的记忆保留。';
   if(error?.details?.upstreamHint==='context_limit')message='服务报文明确提到上下文超限；请核对该接口实际支持的上下文及日志中的输入体积。增大回复上限不能解决输入超限。已保存批次保留。';
@@ -457,10 +445,6 @@ export function productFailure(error) {
     }else if(error.details.reason==='stream_error'&&!status&&error.details.nativeErrorCode==='network.dns_failed'){
       message='找不到动态人设模型服务的地址，本批没有得到完整回答。请检查 API → 动态人设模型的服务地址及运行设备的网络；旧档案和成功批次保留，恢复后只继续未完成批次。';
     }
-  }
-  if((error?.details?.purpose==='embeddings'||error?.details?.modelRole==='embedding')&&message){
-    message=message.replace('在批次管理中继续未完成任务即可，不必重新总结成功批次。','').replace('已保存批次保留，','');
-    message+= ' 故事记忆已保存的部分不受影响；请在批次或召回页补建未完成索引，只调用向量模型，不重新总结。';
   }
   if(error?.details?.modelRole==='dynamicPersona'&&message){
     const field=PERSONA_ISSUES[error.details.personaIssue]??({name:'姓名无法唯一对应本批人物',text:'档案正文或局部修改未通过检查',sourceFloors:'来源楼号缺失或不在本批原文中'})[error.details.personaField];

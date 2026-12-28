@@ -1,4 +1,4 @@
-import { defaultProductSettings, splitProductSettings, validateProductPatch } from './product-settings.js';
+import { defaultProductSettings, splitProductSettings, validateStoredProductPatch, validateProductPatch } from './product-settings.js';
 import { clone, stableStringify } from './utils.js';
 
 export const API_SETTINGS_ADDRESS = Object.freeze({namespace:'shiyi-product-api',key:'connections-v1'});
@@ -17,7 +17,7 @@ export function createApiSettings({getStore,onApply=()=>{}}) {
       const found=await read();
       if(found.found){
         if(found.value?.version!==1||!found.value.settings||typeof found.value.settings!=='object')throw new Error('API 配置格式异常，未覆盖原数据');
-        const {api,chat}=splitProductSettings(validateProductPatch(found.value.settings));
+        const {api,chat}=splitProductSettings(validateStoredProductPatch(found.value.settings));
         if(Object.keys(chat).length)throw new Error('API 配置中含有非连接字段，未覆盖原数据');
         saved=api;
       }

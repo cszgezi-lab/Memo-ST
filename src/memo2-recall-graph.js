@@ -1,12 +1,10 @@
-/**
- * Memo 2.0 Recall Stage 1: Entity-Concept Graph, Query Expansion & Scene Signal Preparation.
- */
+
 
 import { directTerms } from './memo2-context.js';
 import { tokenizeChinese } from './retrieval.js';
-import { dictionaryQuery } from './product-dictionary.js';
+import { addressStem, dictionaryQuery } from './product-dictionary.js';
 import { sourceFloors, narrativeText } from './product-narrative.js';
-import { extractSceneSignals, classifyPersonIntent, SCENE_BRANCH } from './product-recall-packing.js';
+import { extractSceneSignals, classifyPersonIntent, sceneBranches, SCENE_BRANCH } from './product-recall-packing.js';
 import { characterRecordSubjects } from './product-person-profiles.js';
 import { foldName } from './persona-identity.js';
 import { memoryHistoryIntent } from './memory-current-state.js';
@@ -15,7 +13,6 @@ import { stripNonStoryRpgBlocks } from './memo2-summary.js';
 export const BOOK_TITLE_RE = /《([^《》]{2,24})》/gu;
 const POSSESSIVE_CONCEPT_RE = /([一-鿿]{2,8})(?:的|之|里|那边的?)([一-鿿]{2,8})/gu;
 
-// Standard Chinese grammar stop-words + universal RP OOC meta-words (zero story-specific terms!)
 export const STOP_QUERY_WORDS = new Set([
   '什么', '怎么', '怎样', '如何', '为什么', '为何', '现在', '刚才', '刚刚', '一下', '这个', '那个', '这些', '那些',
   '我们', '你们', '他们', '她们', '自己', '这里', '那里', '那边', '这边', '事情', '问题', '情况', '东西', '地方', '时候',
@@ -28,8 +25,7 @@ export const STOP_QUERY_WORDS = new Set([
   '剧情', '时间', '时间线', '人物', '重心', '原作', '扭转', '随后', '设定', '主线', '发展',
 ]);
 
-// Pure Chinese grammatical glue particles: filters sliding n-gram artifacts
-// like "的时间", "作的时", "把自己" without touching dictionary entities or concept nouns.
+
 const GLUE_PARTICLE_RE = /[的了着过得是在有把被给对向从和与跟让叫替于之以而及或但也都被就还又再才只很太最更蛮这那我你他她它谁怎哪么呢吗吧啊呀哦嗯嘛哈别没不]/u;
 const STOP_WORDS_BY_LEN = [...STOP_QUERY_WORDS].sort((a, b) => b.length - a.length);
 
@@ -37,10 +33,7 @@ export function titleFamilyRoot(title) {
   return String(title ?? '').split(/[·・:：\-—]/u)[0].trim();
 }
 
-/**
- * Automatically build an archive-level Entity <-> Concept / Proper-Title graph
- * plus earliest origin floors for every proper title & entity (zero story hardcoding).
- */
+
 export function buildEntityConceptGraph(cards, lexicon) {
   const arr = Array.isArray(cards) ? cards : [];
   const ownerToTitles = new Map();
@@ -49,7 +42,8 @@ export function buildEntityConceptGraph(cards, lexicon) {
   const titleToClusters = new Map();
   const entityOriginFloor = new Map();
 
-  // Map clan/surname roots & full names from dictionary
+  let latestSummarizedFloor = 0;
+  const events = [], macros = [], commitments = [], records = [];
   const nonPersonDictTerms = new Set();
   for (const entry of lexicon?.entries ?? []) {
     if (entry.disabled) continue;
@@ -78,11 +72,26 @@ export function buildEntityConceptGraph(cards, lexicon) {
     if (prev === undefined || floor < prev) entityOriginFloor.set(key, floor);
   };
 
+  const floorMemo = new WeakMap();
+  const concepts = new Map();
+  for (const term of nonPersonDictTerms) {
+    const prefix = term.slice(0,2);
+    if (!concepts.has(prefix)) concepts.set(prefix,[]);
+    concepts.get(prefix).push(term);
+  }
   for (const card of arr) {
-    if (!card || !['events','summaryView','commitmentChanges'].includes(card.category)) continue;
+    if (!card) continue;
+    if (card.category === 'events') events.push(card);
+    else if (card.category === 'commitmentChanges') commitments.push(card);
+    else records.push(card);
+    if (card.category === 'summaryView' && card.summaryTier === 'macro') macros.push(card);
+    if (!['events','summaryView','commitmentChanges'].includes(card.category)) continue;
+    const floors = sourceFloors(card);
+    floorMemo.set(card,floors);
+    if (card.category !== 'commitmentChanges') latestSummarizedFloor = Math.max(latestSummarizedFloor,floors.at(-1) ?? cardMaxFloor(card));
     const blob = `${card.title ?? ''} ${card.description ?? ''} ${(card.searchCues ?? card.tags ?? []).join(' ')}`;
     if (!blob.trim()) continue;
-    const cardFloor = card.category === 'events' ? cardMinFloor(card) : -1;
+    const cardFloor = card.category === 'events' ? floors[0] ?? cardMinFloor(card) : -1;
     const titles = [];
     for (const m of blob.matchAll(BOOK_TITLE_RE)) {
       const t = foldName(m[1].trim());
@@ -99,8 +108,9 @@ export function buildEntityConceptGraph(cards, lexicon) {
       .filter(s => s.length >= 2 && s.length <= 20);
     if (card.category === 'events') {
       const titleFold = foldName(card.title ?? '');
-      for (const np of nonPersonDictTerms) {
-        if (titleFold.includes(np)) recordOrigin(np, cardFloor);
+      for (let offset=0;offset+1<titleFold.length;offset++) {
+        const bucket = concepts.get(titleFold.slice(offset,offset+2));
+        if (bucket) for (const term of bucket) if (titleFold.startsWith(term,offset)) recordOrigin(term,cardFloor);
       }
     }
     if (!titles.length && !cues.length) continue;
@@ -121,20 +131,13 @@ export function buildEntityConceptGraph(cards, lexicon) {
     }
   }
 
-  const graph = { events: arr.filter(c => c.category === 'events'), ownerToTitles, ownerToCues, ownerAliases, titleToClusters, entityOriginFloor };
+  const graph = { floorMemo, events, macros, commitments, records, latestSummarizedFloor, ownerToTitles, ownerToCues, ownerAliases, titleToClusters, entityOriginFloor };
   return graph;
 }
 
-/**
- * Expand a user query into structured multi-signal facets:
- * - ownerAnchors: specific people/clans/factions mentioned (excluding casual off-stage mentions!)
- * - conceptTerms: expanded concept cluster terms
- * - associatedTitles: proper titles (《...》) linked in the archive to owner + concept
- * - ownerConceptPairs: explicit (owner, conceptCluster) pairs like (家族/组织/人物, 概念簇)
- * - rareQueryTerms: substantive 2+ char terms from the query
- */
-export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = new Set(), excludedTerms = new Set(), dictResult = null } = {}) {
-  const cleanQuery = stripNonStoryRpgBlocks(String(query ?? ''), { stripBilingual: true });
+
+export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = new Set(), excludedTerms = new Set(), dictResult = null, cleaned = false } = {}) {
+  const cleanQuery = cleaned ? query : stripNonStoryRpgBlocks(String(query ?? ''));
   const folded = foldName(cleanQuery);
   const ownerAnchors = new Set();
   const conceptClusterIds = new Set();
@@ -173,7 +176,6 @@ export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = 
     });
   }
 
-  // 3. Also harvest dictionary-matched owners (SKIP casual off-stage people!)
   const dictHit = dictResult ?? dictionaryQuery(cleanQuery, lexicon, { expandTopics: false });
   const dictEntityTerms = new Set();
   for (const term of dictHit.terms ?? []) {
@@ -182,7 +184,7 @@ export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = 
     dictEntityTerms.add(root);
     ownerAnchors.add(root);
   }
-  // Link owner anchors to archive-discovered proper titles (ONLY when concept/possessive query is active!)
+
   const pairOwnerRoots = new Set(ownerConceptPairs.flatMap(p => [p.rawOwner, ...p.owners]));
   const targetOwners = pairOwnerRoots.size ? [...pairOwnerRoots] : (conceptClusterIds.size ? [...ownerAnchors] : []);
   const scoredTitles = new Map();
@@ -204,7 +206,6 @@ export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = 
   const rankedTitles = [...scoredTitles.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
   for (const [title] of rankedTitles) associatedTitles.add(title);
 
-  // Also capture explicit 《titles》 or known archive titles mentioned directly in the query
   const explicitTitleRoots = new Set();
   for (const m of cleanQuery.matchAll(BOOK_TITLE_RE)) {
     const t = foldName(m[1].trim());
@@ -213,7 +214,7 @@ export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = 
       explicitTitleRoots.add(titleFamilyRoot(t));
     }
   }
-  // Check if query text directly names any known archive title root (even without 《》)
+
   for (const knownTitle of graph.entityOriginFloor.keys()) {
     if (knownTitle.length >= 3 && folded.includes(knownTitle) && !isExcludedOwner(knownTitle)) {
       associatedTitles.add(knownTitle);
@@ -221,8 +222,7 @@ export function expandConceptualQuery(query, lexicon, graph, { excludedOwners = 
     }
   }
 
-  // 4. Substantive query tokens: mask stop-words & casual mentions to whitespace BEFORE sliding n-grams
-  // so cross-boundary junk like "后继续", "转回", "作的时" is never generated!
+
   const isCasualOverlap = tok => {
     if (excludedTerms.has(tok)) return true;
     for (const ex of excludedTerms) {
@@ -334,7 +334,7 @@ export function prepareSceneAndQueryExpansion({
   settings,
   view,
 }) {
-  // Build canonical name resolver
+
   const canonMap = new Map();
   for (const e of lexicon.entries ?? []) {
     if (e.disabled) continue;
@@ -344,17 +344,16 @@ export function prepareSceneAndQueryExpansion({
       if (!amb.has(k)) canonMap.set(k, e.name);
     }
   }
-  const canonical = name => canonMap.get(foldName(name)) ?? name;
+  const canonical = name => canonMap.get(foldName(name)) ?? canonMap.get(addressStem(name)) ?? name;
 
-  // Clean RPG noise from sceneContext & query before extracting on-stage actors
-  const cleanedScene = String(sceneContext??'').split(SCENE_BRANCH).map(part=>stripNonStoryRpgBlocks(part, { stripBilingual: true })).join(SCENE_BRANCH);
-  const cleanedFocusQuery = stripNonStoryRpgBlocks(focusQuery, { stripBilingual: true });
-  const sceneSignals = extractSceneSignals(cleanedScene, lexicon, dossierPeople, cleanedFocusQuery);
+  const parts = sceneBranches(sceneContext).map(part=>stripNonStoryRpgBlocks(part, { stripBilingual: settings.stripBilingual, autoStripRpgBlocks: settings.autoStripRpgBlocks, extraExcludedTags: settings.excludedTags }));
+  const cleanedFocusQuery = stripNonStoryRpgBlocks(focusQuery, { stripBilingual: settings.stripBilingual, autoStripRpgBlocks: settings.autoStripRpgBlocks, extraExcludedTags: settings.excludedTags });
+  const cleanedScene = parts[0];
+  const sceneSignals = extractSceneSignals(parts.join(SCENE_BRANCH), lexicon, dossierPeople, cleanedFocusQuery);
   const historyIntent = memoryHistoryIntent(cleanedFocusQuery) ||
     /\b(?:history of|back then|in the past|used to|what (?:was|were|happened)|previously|how did .+ change)\b/iu.test(cleanedFocusQuery);
   const pendingCast = new Set(sceneSignals.pendingPeople.map(n=>foldName(canonical(n))));
 
-  // Determine on-stage / active people & quarantine casual off-stage mentions BEFORE conceptual expansion!
   const activePeople = new Set();
   const presentPeople = new Set();
   const casualPeople = new Set();
@@ -386,7 +385,7 @@ export function prepareSceneAndQueryExpansion({
       else casualPeople.add(foldName(entry.name));
     }
   }
-  // Collect all substrings of casual off-stage people (not shared by any active person!) so 2-char bigrams cannot leak
+
   const activeSubstrings = new Set();
   for (const ap of activePeople) {
     for (let i = 0; i <= ap.length - 2; i++) activeSubstrings.add(ap.slice(i, i + 2));
@@ -406,18 +405,16 @@ export function prepareSceneAndQueryExpansion({
     }
   }
 
-  // Build Entity-Concept Graph & Conceptual Query Expansion (casual off-stage mentions quarantined!)
   const graph = view.graph ??= buildEntityConceptGraph(activeCards, lexicon);
   const expansion = expandConceptualQuery(cleanedFocusQuery, lexicon, graph, {
-    dictResult: preDictHit,
+    dictResult: preDictHit, cleaned: true,
     excludedOwners: casualPeople,
     excludedTerms: excludedCasualTerms,
   });
 
-  // Pronoun / short follow-up carry-over: if the user's message has no explicit entity/title
-  // ("他当年是怎么参透的？"), carry over explicitly discussed people & 《titles》 from prior scene.
+
   const hasPronounRef = /[他她它那这]|刚才|当年|上次|之前|后来/u.test(cleanedFocusQuery);
-  if (cleanedScene && hasPronounRef && !(expansion.dictEntityTerms?.length) && !expansion.associatedTitles.length) {
+  if (cleanedScene && (hasPronounRef || cleanedFocusQuery.length <= 8) && !(expansion.dictEntityTerms?.length) && !expansion.associatedTitles.length) {
     for (const p of sceneSignals.discussedPeople ?? []) {
       const k = foldName(canonical(p));
       if (k.length >= 2 && !casualPeople.has(k) && !expansion.rareQueryTerms.includes(k)) {
@@ -431,17 +428,14 @@ export function prepareSceneAndQueryExpansion({
     }
   }
 
-  // Anchor Hot/Warm/Cold boundaries to latestSummarizedFloor (fixes F942 vs F860 gap!)
-  const storyCards = activeCards.filter(c => !c.isFocusArchive && ['events', 'summaryView'].includes(c.category));
-  const latestSummarizedFloor = storyCards.reduce((f, c) => Math.max(f, cardMaxFloor(c)), 0);
+  const {latestSummarizedFloor} = graph;
   const hotSpan = Math.max(10, Number(settings.hotWindowFloors) || 50);   // ~25 rounds
   const warmSpan = Math.max(hotSpan + 20, Number(settings.warmWindowFloors) || 200); // ~100 rounds
   const hotCutoff = Math.max(0, latestSummarizedFloor - hotSpan + 1);
   const warmCutoff = Math.max(0, latestSummarizedFloor - warmSpan + 1);
 
-  // Carry over newly triggered external/Worldbook non-person topics (`triggeredTopics`, zero 1-turn lag!)
-  // and active prior-scene non-person topics (`sceneSignals.sceneTopics`, ONLY when the player's own turn
-  // does not specify a concrete non-person topic, preserving anti-echo-chamber isolation on topic pivots!).
+
+
   const knownPersonFoldSet = new Set(
     (lexicon.entries ?? [])
       .filter(e => !e.disabled && e.kind === '人物')
@@ -471,16 +465,15 @@ export function prepareSceneAndQueryExpansion({
   if (supplementalSources.length) {
     const eventMeta = view.eventMeta ??= (graph.events ?? []).map(c => ({
       maxFloor: cardMaxFloor(c),
-      isFocus: Boolean(c.isFocusArchive || c.isFocusEvent),
       blob: foldName([c.title, c.location, c.description, ...(c.searchCues ?? [])].join(' ')),
     }));
-    const coldEventBlobs = eventMeta.filter(m => m.isFocus || m.maxFloor < warmCutoff).map(m => m.blob);
-    const recentEventBlobs = eventMeta.filter(m => !m.isFocus && m.maxFloor >= warmCutoff).map(m => m.blob);
+    const coldEventBlobs = eventMeta.filter(m => m.maxFloor < warmCutoff).map(m => m.blob);
+    const recentEventBlobs = eventMeta.filter(m => m.maxFloor >= warmCutoff).map(m => m.blob);
     const maxColdTopicDf = Math.max(4, Math.floor(coldEventBlobs.length * 0.2));
     const hasGroundedColdEvidence = (terms, sourceKind) => {
       if (!coldEventBlobs.length || !terms.length) return false;
-      // Filter out ambient current-setting fixtures already covered in Hot/Warm recent events
-      // so routine daily turns in the current city/house never spam old cold events!
+
+
       const maxRecentAllowed = sourceKind === 'prompt_delta' ? 2 : 0;
       let recentDf = 0;
       for (const blob of recentEventBlobs) {

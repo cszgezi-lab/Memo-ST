@@ -1,8 +1,8 @@
 /**
- * Memo 2.0 Zero-API Raw Floor Detail Sniper (`原文细节补录`).
+ * Memo 3.0 Zero-API Raw Floor Detail Sniper (`原文细节补录`).
  *
  * Bridges summary compression loss for legacy & long-running chats WITHOUT
- * re-summarizing old batches or running slow 10s+ embedding models.
+ * re-summarizing old batches or running slow 10s+ external models.
  *
  */
 
@@ -54,11 +54,12 @@ function getCleanChatEntries(liveChat, {
   scopeKey = 'default',
   narrativeExtraction = '',
   autoStripRpgBlocks = true,
+  stripBilingual = true,
   excludedTags = [],
 } = {}) {
   if (!Array.isArray(liveChat) || !liveChat.length) return [];
   const tagHash = narrativeExtraction ? sha256(narrativeExtraction).slice(0, 12) : '0';
-  const cacheKey = `${scopeKey}|${tagHash}|${autoStripRpgBlocks ? 1 : 0}|${excludedTags.join(',')}`;
+  const cacheKey = String(stripBilingual) + `${scopeKey}|${tagHash}|${autoStripRpgBlocks ? 1 : 0}|${excludedTags.join(',')}`;
   let bucket = CLEAN_CHAT_LRU.get(cacheKey);
   if (!bucket) {
     bucket = { rows: [] };
@@ -88,7 +89,7 @@ function getCleanChatEntries(liveChat, {
 
     const cleaned = extractCleanNarrativeText(
       { id: msg.id ?? `raw-${i}`, index: i, text: raw },
-      { narrativeExtraction, autoStripRpgBlocks, excludedTags, stripBilingual: true },
+      { narrativeExtraction, autoStripRpgBlocks, excludedTags, stripBilingual },
     );
     const clean = stripProvenanceFloors(stripSceneHud(cleaned))
       .replace(/【平行线剧情】/gu, ' ')
@@ -248,6 +249,7 @@ export function snipeRawFloorDetails({
   scopeKey = 'default',
   narrativeExtraction = '',
   autoStripRpgBlocks = true,
+  stripBilingual = true,
   excludedTags = [],
   recentSkipFloors = 12,
   maxSnippets = 1,
@@ -255,14 +257,14 @@ export function snipeRawFloorDetails({
   maxTotalChars = 420,
 } = {}) {
   if (!Array.isArray(liveChat) || liveChat.length <= recentSkipFloors || !(maxSnippets >= 1 && maxTotalChars > 0 && maxSnippetChars > 0)) return [];
-  const cleanQuery = stripNonStoryRpgBlocks(stripSceneHud(focusQuery), { stripBilingual: true }).trim();
+  const cleanQuery = stripNonStoryRpgBlocks(stripSceneHud(focusQuery), { stripBilingual }).trim();
   if (!cleanQuery || cleanQuery.length < 2) return [];
 
   const getSearchableRows = () => {
     const allEntries = getCleanChatEntries(liveChat, {
       scopeKey,
       narrativeExtraction,
-      autoStripRpgBlocks,
+      autoStripRpgBlocks, stripBilingual,
       excludedTags,
     });
     const cutoffFloor = Math.max(0, liveChat.length - recentSkipFloors);

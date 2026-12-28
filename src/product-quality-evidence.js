@@ -19,7 +19,7 @@ export function qualityEvidenceCatalog(sources,records,readingConfig=''){
     if(paragraphs.reduce((n,p)=>n+p.text.length,0)<=2400||!terms.length)paragraphs.forEach((_,i)=>selected.add(i));
     else{
       let topicalHits=0;
-      paragraphs.forEach((p,i)=>{const hit=terms.some(t=>p.text.toLocaleLowerCase().includes(t));if(hit)topicalHits++;if(hit||/time_format|sy_private|sy_context|\d{4}[年/\-]\d{1,2}[月/\-]\d{1,2}/u.test(p.text))for(let n=Math.max(0,i-1);n<=Math.min(paragraphs.length-1,i+1);n++)selected.add(n);});
+      paragraphs.forEach((p,i)=>{const hit=terms.some(t=>p.text.toLocaleLowerCase().includes(t));if(hit)topicalHits++;if(hit||/sy_private|sy_context|\d{4}[年/\-]\d{1,2}[月/\-]\d{1,2}/u.test(p.text))for(let n=Math.max(0,i-1);n<=Math.min(paragraphs.length-1,i+1);n++)selected.add(n);});
       if(!topicalHits)paragraphs.forEach((_,i)=>selected.add(i));
     }
     catalog.push(...paragraphs.filter((_,i)=>selected.has(i)));

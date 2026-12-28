@@ -2,7 +2,7 @@ import { validateProductPatch } from './product-settings.js';
 import { ProviderClient, resolveProviderEndpoint } from './provider.js';
 import { modelListFailure } from './product-feedback.js';
 
-export const API_KINDS = Object.freeze(['summary', 'focusSummary', 'supplement', 'assistant', 'embedding', 'rerank','dynamicPersona','personaReview','knowledge']);
+export const API_KINDS = Object.freeze(['summary', 'supplement', 'assistant', 'rerank','dynamicPersona','personaReview','knowledge']);
 export function productApiProfile(settings, kind, keys = {}, patch = {}) {
   if (!API_KINDS.includes(kind)) throw new Error('未知模型用途');
   const s = { ...settings, ...validateProductPatch(patch) };
@@ -10,11 +10,11 @@ export function productApiProfile(settings, kind, keys = {}, patch = {}) {
   // A fresh installation can share the main connection. Any independent
   // persona field or key keeps that profile separate, including partial ones.
   const personaFollowsSummary = kind==='dynamicPersona'&&!s.dynamicPersonaEndpoint&&!s.dynamicPersonaModel&&!keys.dynamicPersona&&!keys.dynamicPersonaCredentialPresent;
-  const effectiveKind = personaFollowsSummary || ['assistant','supplement','focusSummary'].includes(kind) && s[`${kind}FollowSummary`] ? 'summary' : kind;
+  const effectiveKind = personaFollowsSummary || ['assistant','supplement'].includes(kind) && s[`${kind}FollowSummary`] ? 'summary' : kind;
   const prefix = effectiveKind === 'summary' ? 'provider' : effectiveKind;
-  return { endpoint: s[`${prefix}Endpoint`], model: (kind==='supplement'&&s.supplementFollowSummary)?(s.supplementModel||s.providerModel):(kind==='focusSummary'&&s.focusSummaryFollowSummary)?(s.focusSummaryModel||s.providerModel):s[`${prefix}Model`],
+  return { endpoint: s[`${prefix}Endpoint`], model: (kind==='supplement'&&s.supplementFollowSummary)?(s.supplementModel||s.providerModel):s[`${prefix}Model`],
     endpointMode: s[`${prefix}EndpointMode`], authMode: s[`${prefix}AuthMode`],
-    apiKey: keys[effectiveKind] ?? '', timeoutMs: kind==='focusSummary'?(s.focusSummaryDeadlineMs??s.summaryDeadlineMs??s.deadlineMs):kind==='personaReview'?s.personaReviewDeadlineMs:kind==='dynamicPersona'?s.dynamicPersonaDeadlineMs:['summary','supplement'].includes(kind)?(s.summaryDeadlineMs??s.deadlineMs):s.deadlineMs };
+    apiKey: keys[effectiveKind] ?? '', timeoutMs: kind==='personaReview'?s.personaReviewDeadlineMs:kind==='dynamicPersona'?s.dynamicPersonaDeadlineMs:['summary','supplement'].includes(kind)?(s.summaryDeadlineMs??s.deadlineMs):s.deadlineMs };
 }
 
 // Model discovery is a separate GET, never a change to the saved inference URL.
@@ -30,8 +30,8 @@ export function modelListEndpoint(profile, explicit = '') {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('模型列表地址必须是无内嵌凭据的 HTTP(S) 地址');
   if (explicit.trim()) return url.toString();
   const path = url.pathname.replace(/\/+$/, '');
-  if (/\/(?:chat\/completions|embeddings|rerank|models|messages|responses)$/.test(path)) {
-    url.pathname = path.replace(/\/(?:chat\/completions|embeddings|rerank|models|messages|responses)$/, '/models');
+  if (/\/(?:chat\/completions|rerank|models|messages|responses)$/.test(path)) {
+    url.pathname = path.replace(/\/(?:chat\/completions|rerank|models|messages|responses)$/, '/models');
     return url.toString();
   }
   if (profile.endpointMode === 'exact') throw new Error('此完整端点无法推导模型列表，请展开地址选项填写列表地址，或直接输入模型名称');

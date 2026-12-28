@@ -12,7 +12,6 @@ import { clone, sha256, makeId, stableStringify } from '../utils.js';
 import { editKeepsakePatch } from '../character-journal.js';
 import { normalizeTags } from '../product-dictionary.js';
 import { factSubject, factKey, factValue } from '../product-person-profiles.js';
-import { FOCUS_ARCHIVE_STORE_KEY, normalizeFocusArchive, projectFocusArchiveCards } from '../product-focus-archive.js';
 import { STARRED_FLOORS_STORE_KEY, normalizeStarredFloor, normalizeStarredFloorList, extractStarFloorSnapshot } from '../product-starred-floors.js';
 import { DIRECTORY_OVERRIDES_STORE_KEY, normalizeDirectoryOverrides } from '../memo2-directory.js';
 import { extractCleanNarrativeText } from '../memo2-summary.js';
@@ -73,15 +72,13 @@ async function refresh({savedOnly=false,recheckSources=false,boundOnly=false,sum
     appScope.state.deletedRecords=[...new Map(all.filter(r=>view.controls?.deletedRecords?.[r.id]).map(r=>[r.id,r])).values()];
     appScope.state.rawRecords=filtered;appScope.state.memoryControls=view.controls??{};
     appScope.state.summaryHold=view.controls?.automation?.summaryHold??null;
-    const [loadedQuality,loadedRetrospective,loadedMerges,loadedFocusArchives,loadedStarredFloors,loadedDirectoryOverrides]=await Promise.all([
+    const [loadedQuality,loadedRetrospective,loadedMerges,loadedStarredFloors,loadedDirectoryOverrides]=await Promise.all([
       bound.read(QUALITY_STORE_KEY,{}),
       bound.read(RETROSPECTIVE_STORE_KEY,null),
       bound.read(MERGE_STORE_KEY,{}),
-      bound.read(FOCUS_ARCHIVE_STORE_KEY,[]),
       bound.read(STARRED_FLOORS_STORE_KEY,[]),
       bound.read(DIRECTORY_OVERRIDES_STORE_KEY,{}),
     ]);check();
-    appScope.state.focusArchives=Array.isArray(loadedFocusArchives)?loadedFocusArchives.map(normalizeFocusArchive):[];
     appScope.state.starredFloors=normalizeStarredFloorList(loadedStarredFloors);
     appScope.state.directoryOverrides=normalizeDirectoryOverrides(loadedDirectoryOverrides);
     appScope.qualitySaved=loadedQuality;
@@ -106,8 +103,7 @@ async function refresh({savedOnly=false,recheckSources=false,boundOnly=false,sum
       openingCards.set(cardKey,cachedCards??clone(cards));
       if(openingCards.size>2)openingCards.delete(openingCards.keys().next().value);
     }
-    const focusCards=projectFocusArchiveCards(appScope.state.focusArchives);
-    check();appScope.state.cards = [...focusCards, ...projectMergedCards(appScope.modules.cards(cards),appScope.state.records,appScope.mergeDecisions,appScope.state.merges)].filter(c=>!appScope.state.hidden.includes(c.id));
+    check();appScope.state.cards = [...projectMergedCards(appScope.modules.cards(cards),appScope.state.records,appScope.mergeDecisions,appScope.state.merges)].filter(c=>!appScope.state.hidden.includes(c.id));
     await readBatches(view,{check,rows:openingBatchRows});check();
     if(summaryCommit&&!savedOnly){
       try{
@@ -134,7 +130,7 @@ async function refresh({savedOnly=false,recheckSources=false,boundOnly=false,sum
     if(appScope.memoryMutationKey()!==mutationKey||appScope.memoryMutationGuards.get(mutationKey)!==mutation||mutation&&(mutation.pending.size||mutation.revision!==mutationRevision))throw appScope.pendingMemoryMutation();
     if(mutation)appScope.memoryMutationGuards.delete(mutationKey);
     appScope.committedRecall=appScope.captureRecallSnapshot();
-    appScope.rememberModuleSources();
+    appScope.rememberModuleSources({cold:savedOnly});
     appScope.notify(); return view;
     } finally { appScope.recallBusy--; }
   }
@@ -290,7 +286,7 @@ function patchRecords(records, controls, added, restored, ids) {
   return next;
 }
 
-function publishMemory({ added = {}, patch = {}, restored = {}, focusArchives, ids = [] }) {
+function publishMemory({ added = {}, patch = {}, restored = {}, ids = [] }) {
   const state = appScope.state;
   const controls = { ...state.memoryControls };
   for (const key of ['edits','deletedRecords']) controls[key] = { ...controls[key], ...patch[key] };
@@ -316,10 +312,8 @@ function publishMemory({ added = {}, patch = {}, restored = {}, focusArchives, i
   const merged = affected.has('events') ? projectMergedCards(localCards, projected, appScope.mergeDecisions, state.merges) : localCards;
   const byId = new Map(merged.filter(c=>!hidden.includes(c.id)).map(c=>[c.id,c]));
   const cards = [];
-  const archives = focusArchives ?? state.focusArchives ?? [];
   const previous = state.cards ?? [];
   for (const card of previous) {
-    if (card.isFocusArchive) continue;
     if (card.customModuleId || card.readonly || !affected.has(card.category)) {
       cards.push(card);
       byId.delete(card.id);
@@ -334,18 +328,17 @@ function publishMemory({ added = {}, patch = {}, restored = {}, focusArchives, i
   state.records = projected;
   state.deletedRecords = deleted;
   state.memoryControls = controls;
-  state.focusArchives = archives;
-  state.cards = [...projectFocusArchiveCards(archives).filter(c=>!hidden.includes(c.id)), ...cards];
+  state.cards = [...cards];
   if (state.batches?.length) state.batches = state.batches.map(batch => {
     if (!Object.values(batch.records ?? {}).some(rows => rows.some(r => changed.has(r.id)))) return batch;
     const records = patchRecords(batch.records, controls, {}, {}, changed);
     return { ...batch, records, counts:Object.fromEntries(MEMORY_CATEGORIES.map(k => [k, records[k]?.length ?? 0])) };
   });
-  appScope.recallChanged({clear:true, deferVectors:true});
+  appScope.recallChanged({clear:true});
   appScope.committedRecall = appScope.captureRecallSnapshot();
   const categories = new Set();
   for (const list of [previous,state.cards]) for (const card of list) if (linked(card)) categories.add(card.category);
-  if (focusArchives || categories.has('awarenessChanges')) categories.add('events');
+  if (categories.has('awarenessChanges')) categories.add('events');
   for (const listener of patchListeners) {
     try { listener({ids:[...changed], categories:[...categories], revision:appScope.committedRecall?.revision}); }
     catch (error) { void appScope.reportError(error,{task:'operation',stage:'display'}); }
@@ -365,7 +358,7 @@ async function writeMemory(task) {
     return { status:'saved', ids, id:change.result?.eventId ?? ids[0] };
   } catch (error) {
     if (op.token === appScope.epoch && (error.code === 'PERSISTENCE_ERROR' || error.code === 'CANCELED')) {
-      appScope.recallChanged({clear:true, deferVectors:true});
+      appScope.recallChanged({clear:true});
       appScope.state.stale = true;
     }
     throw error;
@@ -501,46 +494,6 @@ async function saveCharacterKeepsake(input){
 async function hideRecord(id){appScope.assertCurrent();const ids=appScope.state.cards.find(c=>c.id===id)?.mergedIds??[id];appScope.recallBusy++;appScope.recallChanged();try{appScope.state.hidden=await appScope.workspace.update('hidden',list=>[...new Set([...list,...ids])],[]);await refresh();}finally{appScope.recallBusy--;}}
 
 async function restoreHidden(){appScope.assertCurrent();appScope.state.hidden=await appScope.workspace.write('hidden',[]);await refresh();}
-async function saveFocusArchive(input){
-    appScope.assertCurrent();
-    const token=appScope.epoch;
-    const item=normalizeFocusArchive(input);
-    const list=await appScope.workspace.update(FOCUS_ARCHIVE_STORE_KEY,rows=>{
-      const arr=Array.isArray(rows)?rows.map(normalizeFocusArchive):[];
-      const idx=arr.findIndex(x=>x.id===item.id);
-      if(idx>=0)arr[idx]={...arr[idx],...item,updatedAt:Date.now()};
-      else arr.unshift(item);
-      return arr;
-    },[]);
-    appScope.assertCurrent(token);
-    publishMemory({focusArchives:list,ids:[item.id]});
-    return item;
-  }
-
-
-async function editFocusArchive(id,patch={}){
-    appScope.assertCurrent();
-    const existing=(appScope.state.focusArchives??[]).find(x=>x.id===id);
-    if(!existing)throw new Error('找不到这条重点事件');
-    return saveFocusArchive({...existing,...patch,id,createdAt:existing.createdAt,updatedAt:Date.now()});
-  }
-
-async function deleteFocusArchive(id){
-    appScope.assertCurrent();
-    const token=appScope.epoch;
-    const list=await appScope.workspace.update(FOCUS_ARCHIVE_STORE_KEY,rows=>(Array.isArray(rows)?rows:[]).filter(x=>x.id!==id),[]);
-    appScope.assertCurrent(token);
-    publishMemory({focusArchives:list,ids:[id]});
-    return {deleted:id};
-  }
-
-
-async function togglePinFocusArchive(id){
-    appScope.assertCurrent();
-    const existing=(appScope.state.focusArchives??[]).find(x=>x.id===id);
-    if(!existing)throw new Error('找不到这条重点事件');
-    return saveFocusArchive({...existing,pinned:!existing.pinned,updatedAt:Date.now()});
-  }
 
 async function updateThreadStatus(id,state){
     appScope.assertCurrent();
@@ -611,8 +564,8 @@ async function toggleStarFloor(input={}){
         const msg=(range.messages??[]).find(m=>m.index===floorIndex);
         if(!msg?.text)return;
         const prev=(range.messages??[]).find(m=>m.index===floorIndex-1);
-        const cleanBody=extractCleanNarrativeText(msg,{narrativeExtraction,autoStripRpgBlocks:stripRpg,excludedTags:extraExcludedTags});
-        const prevClean=prev?.text?extractCleanNarrativeText(prev,{narrativeExtraction,autoStripRpgBlocks:stripRpg,excludedTags:extraExcludedTags}):'';
+        const cleanBody=extractCleanNarrativeText(msg,{narrativeExtraction,autoStripRpgBlocks:stripRpg,stripBilingual:settings.stripBilingual,excludedTags:extraExcludedTags});
+        const prevClean=prev?.text?extractCleanNarrativeText(prev,{narrativeExtraction,autoStripRpgBlocks:stripRpg,stripBilingual:settings.stripBilingual,excludedTags:extraExcludedTags}):'';
         const prevWho=prev?.speaker||(prev?.role==='user'?'玩家':'前文');
         const contextBefore=prevClean?`【第${floorIndex-1}楼｜${prevWho}】：${prevClean.length>340?`…${prevClean.slice(-340)}`:prevClean}`.slice(0,400):'';
         const listNow=normalizeStarredFloorList(appScope.state.starredFloors??[]);
@@ -643,28 +596,6 @@ async function toggleStarFloor(input={}){
     return {floorIndex,starred:true,entry:appScope.state.starredFloors.find(x=>x.floorIndex===floorIndex)??entry};
   }
 
-async function markStarFloorsFocused(floorIndices=[],archiveId=null){
-    if(!Array.isArray(floorIndices)||!floorIndices.length||!appScope.workspace?.isCurrent())return;
-    const targetSet=new Set(floorIndices.map(Number).filter(Number.isInteger));
-    if(!targetSet.size)return;
-    const current=normalizeStarredFloorList(appScope.state.starredFloors??[]);
-    let changed=false;
-    const nextList=current.map(item=>{
-      if(!targetSet.has(item.floorIndex)||item.focusedArchiveId===archiveId)return item;
-      changed=true;
-      return {...item,focusedArchiveId:archiveId,updatedAt:Date.now()};
-    });
-    if(!changed)return;
-    appScope.state.starredFloors=nextList;
-    const bound=appScope.workspace,token=appScope.epoch;
-    starWriteChain=starWriteChain.catch(()=>{}).then(async()=>{
-      if(appScope.epoch!==token||appScope.workspace!==bound||!bound.isCurrent())return;
-      await bound.write(STARRED_FLOORS_STORE_KEY,normalizeStarredFloorList(appScope.state.starredFloors??[]));
-    });
-    await starWriteChain;
-    appScope.notify();
-  }
-
 async function saveDirectoryOverride(id,patch={}){
     appScope.assertCurrent();
     const key=String(id??'').trim();
@@ -683,5 +614,5 @@ async function saveDirectoryOverride(id,patch={}){
     appScope.setMessage(patch?.reset?'已恢复该条大事记速查默认内容':'大事记速查已更新，后续召回自动生效');
     return merged[key]??null;
   }
-  return Object.freeze({ subscribeMemoryPatch, rememberMemory, quickAddMemory, migrateWorkspace, refresh, syncModulesQuietly, normalizeBatchRanges, readBatches, deleteRecord, deletePerson, deleteRecords, restoreRecord, editRecord, editPersonProfile, saveCharacterKeepsake, hideRecord, restoreHidden, saveFocusArchive, editFocusArchive, deleteFocusArchive, togglePinFocusArchive, updateThreadStatus, toggleStarFloor, markStarFloorsFocused, saveDirectoryOverride });
+  return Object.freeze({ subscribeMemoryPatch, rememberMemory, quickAddMemory, migrateWorkspace, refresh, syncModulesQuietly, normalizeBatchRanges, readBatches, deleteRecord, deletePerson, deleteRecords, restoreRecord, editRecord, editPersonProfile, saveCharacterKeepsake, hideRecord, restoreHidden, updateThreadStatus, toggleStarFloor, saveDirectoryOverride });
 }

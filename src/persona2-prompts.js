@@ -17,7 +17,7 @@ import { tierExampleCap } from './persona2-yaml.js';
 // pass checks many characters against the same floors; cleaning each floor once
 // instead of once per character keeps background scans linear.
 const CLEAN_CACHE = new WeakMap();
-const PARALLEL_RE = /<parallel_line\b|【平行线[｜|]/u;
+const PARALLEL_RE = /<parallel_line\b|【平行线[｜|]/iu;
 
 export const DYNAMIC_PERSONA_PROMPT = `你是中文小说人物设定与对话习惯分析师，每次聚焦整理 1 位角色，输出规范的中文 YAML。本指导适用于任意世界观与题材，不偏向特定风格。
 
@@ -45,6 +45,8 @@ export const DYNAMIC_PERSONA_PROMPT = `你是中文小说人物设定与对话�
 1. 人剧分离：剧情只用来提炼性格、处事习惯、说话方式和心态变化，跳过单次琐碎流水、随身物件、临时伤势和楼层章节号，具体情节交给记忆模块记。
 2. 保留已有设定：原本设定已经比较齐全的角色，以留住原设、补缺和记录新变化为主，不要清空或缩略覆盖作者原先写好的细节。`;
 
+const PERSONA_COT_TAIL = '动笔前的后台暗想省掉提前默写整份人设草稿，也不用把原设定、对话切片或格式要求逐条复读核对。后台只要快速看清这个角色在这批互动里有没有真实的态度或声口变化，拿不准的细枝末节不钻牛角尖；心里大致有数就早点收住暗想，直接落笔写正式 YAML，反而更凝练准确。';
+
 /**
  * Extract contiguous, speaker-context-preserved Scene Clips (`f-1` preceding turn + matched floor `f`)
  * for ONE target character, 100% filtered via user Tag Management (`extractCleanNarrativeText`).
@@ -55,6 +57,7 @@ export function extractCharacterSceneClips(messages = [], {
   starredFloors = [],
   narrativeExtraction = '',
   autoStripRpgBlocks = true,
+  stripBilingual = true,
   excludedTags = [],
   maxChars = 16000,
 } = {}) {
@@ -79,11 +82,11 @@ export function extractCharacterSceneClips(messages = [], {
       return foldedNeedles.some(n => fb.includes(n)) ? block : ' ';
     };
     return s
-      .replace(/<parallel_line\b[^>]*>[\s\S]*?<\/parallel_line\s*>/giu, m => keepIfTarget(m))
+      .replace(/<parallel_line\b[^>]*>[\s\S]*?(?:<\/parallel_line\s*>|$)/giu, block => keepIfTarget(block))
       .replace(/(?:^|\n)\s*【平行线[｜|][\s\S]*$/u, m => keepIfTarget(m));
   };
 
-  const configKey = JSON.stringify([narrativeExtraction, autoStripRpgBlocks, excludedTags]);
+  const configKey = JSON.stringify([narrativeExtraction, autoStripRpgBlocks, stripBilingual, excludedTags]);
   const needleKey = foldedNeedles.join('|');
   const cleanOf = msg => {
     const rawBody = String(msg?.text ?? msg?.mes ?? msg?.content ?? '');
@@ -94,7 +97,7 @@ export function extractCharacterSceneClips(messages = [], {
     const body = key === configKey ? rawBody : stripUnrelatedParallel(rawBody);
     const cleaned = extractCleanNarrativeText({ ...msg, text: body, mes: body }, {
       narrativeExtraction,
-      autoStripRpgBlocks,
+      autoStripRpgBlocks, stripBilingual,
       excludedTags,
     });
     if (msg && typeof msg === 'object') {
@@ -244,6 +247,7 @@ export function buildPersonaBootstrapRequest({
       ? `## 该角色专属出场互动原文切片\n${sceneClips.join('\n\n')}`
       : '## 出场原文\n（暂无额外对话切片，仅依据原设定素材完成标准化建基）',
     `请输出角色「${name}」的标准 YAML 人物与声口档案。`,
+    PERSONA_COT_TAIL,
   ];
 
   return {
@@ -321,6 +325,7 @@ export function buildPersonaEvolutionRequest({
     ...(memoryContext ? [`## 近期相关事件与关系线索（只用来理解心理与态度转折，勿写事件流水账）\n${memoryContext}`] : []),
     `## ${rangeLabel}该角色专属出场互动原文切片\n${sceneClips.join('\n\n')}`,
     `请承接前序演进底稿，评估「${name}」在${rangeLabel}对手戏中是否出现真实的气韵软标签（acting_archetype）、性格/处事/说话方式演变，或对在场具体对象的态度与称呼变化，输出极简增量 YAML 补丁（无实质变化则返回 status: unchanged）。`,
+    PERSONA_COT_TAIL,
   ];
 
   return {
@@ -415,7 +420,7 @@ export function buildPersonaBatchRequest({
   const user = [
     `请按【填表式增量补丁】一次性打包处理${rangeLabel}的以下 ${items.length} 位活跃角色：仅填写有真实演进或待补齐的槽位，未变字段一律省略（不重抄底稿），无实质变化者直接标 \`status: unchanged\`：`,
     ...sections,
-  ].join('\n\n---\n\n');
+  ].join('\n\n---\n\n') + '\n\n' + PERSONA_COT_TAIL;
 
   return {
     ...(model ? { model } : {}),

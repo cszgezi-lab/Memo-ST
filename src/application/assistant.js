@@ -71,7 +71,7 @@ async function assistant(input) {
         for(const call of response.tool_calls){op.check();let result;try{const args=JSON.parse(call.function.arguments??'{}');
           if(call.function.name==='settings')result=assistantSettings(appScope.core.settings);
           else if(call.function.name==='read_skill')result=readAssistantSkill(args.id);
-          else if(call.function.name==='inspect_recall'){const inspected=appScope.workspace;const recent=appScope.injectionLog?await appScope.injectionLog.export():null;op.check();result=inspected===appScope.workspace&&appScope.workspace?.isCurrent()&&!appScope.state.stale?{dictionary:appScope.activeDictionary(),vectorIndex:appScope.state.vectorIndex,recentInjections:recent?.entries.slice(-3)??[],boundary:'诊断只表示请求准备，未确认服务收到。'}:{status:'no_current_chat'};}
+          else if(call.function.name==='inspect_recall'){const inspected=appScope.workspace;const recent=appScope.injectionLog?await appScope.injectionLog.export():null;op.check();result=inspected===appScope.workspace&&appScope.workspace?.isCurrent()&&!appScope.state.stale?{dictionary:appScope.activeDictionary(),recentInjections:recent?.entries.slice(-3)??[],boundary:'诊断只表示请求准备，未确认服务收到。'}:{status:'no_current_chat'};}
           else if(call.function.name==='list_modules')result=appScope.state.modules;
           else if(call.function.name==='inspect_mvu')result=await appScope.modules.inspect();
           else if(call.function.name==='propose_module')result=await appScope.modules.propose(args);

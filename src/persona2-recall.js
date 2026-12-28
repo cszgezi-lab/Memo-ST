@@ -1,3 +1,4 @@
+import { stripNonStoryRpgBlocks } from './memory-evidence.js';
 /**
  * Memo Persona 2.0 — Two-Stage Precision On-Stage Recall & Target-Attitude Slicing.
  *
@@ -28,6 +29,7 @@ export function buildPersonaInjection({
   dictionary = { entries: [] },
   aliases = '',
   sceneQuery = '',
+  cleaning = {},
   playerSpeaker = '',
   identity: providedIdentity = null,
   replacedWorldbookIds = new Set(),
@@ -50,15 +52,9 @@ export function buildPersonaInjection({
     return identity.resolve(clean)?.name ?? clean;
   };
 
-  // 1. Identify strictly ON-STAGE characters (reusing Memo 2.1 main-scene vs casual-mention filter)
-  // Strip <parallel_line>, 【平行线｜...】, <pending_threads>, <status_bar>, <UpdateVariable>,
-  // <summary>, <action_choices>, <think>, and RPG meta tags so off-site threads NEVER ghost on-stage!
-  const mainSceneText = String(sceneQuery ?? '')
-    .replace(/<(parallel_line|pending_threads|mainline_status|status_bar|action_choices|UpdateVariable|JSONPatch|status_current_variable|summary|think|thinking|ooc|options|wave_plan|qj_think|kyoko_note|kyoko1_note|kyoko_director|check_report|combat_options|scene_lookahead|original_node_synopsis|wave_weather|dice_system|system_dice_pool|cultivation_forecast|breakthrough_check|dw_battle_summary|dw_battle_actor|dw_battle_actor_unknown|dw_rpg_recap)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, ' ')
-    .replace(/<(?:parallel_line|pending_threads|mainline_status|status_bar|action_choices|UpdateVariable|JSONPatch|status_current_variable|summary|think|thinking|ooc|options|wave_plan|qj_think|kyoko_note|kyoko1_note|kyoko_director|check_report|combat_options|scene_lookahead|original_node_synopsis|wave_weather|dice_system|system_dice_pool|cultivation_forecast|breakthrough_check|dw_battle_summary|dw_battle_actor|dw_battle_actor_unknown|dw_rpg_recap)\b[^>]*>[\s\S]*$/giu, ' ')
-    .replace(/(?:^|\n)\s*【平行线[｜|][\s\S]*$/u, ' ')
-    .replace(/^[ \t]*\[Opt\d+:[^\]\r\n]*\][^\r\n]*/gmu, ' ')
-    .trim();
+  const mainSceneText = stripNonStoryRpgBlocks(String(sceneQuery ?? '').split('\u2029')[0]
+    .replace(/<parallel_line\b[^>]*>[\s\S]*?(?:<\/parallel_line\s*>|$)/giu, ' ')
+    .replace(/(?:^|\n)\s*【平行线[｜|][\s\S]*$/u, ' '), cleaning);
 
   // Merge activeProfiles & directive names into a synthetic dictionary so extractSceneSignals
   // applies its exact outside-quotes + offstage-before/after filter to ALL Persona 2.0 characters too!
@@ -227,9 +223,10 @@ export function buildPersonaInjection({
   });
   const globalShares = allocate('globalDemand', free - targetExtras);
   actors.forEach((a, i) => {
-    const block = a.renderGlobal(globalShares[i]);
+    const cap = globalShares[i];
+    const block = a.renderGlobal(cap);
     if (block) supplementalGlobals.push(block);
-    Object.assign(trace[i], { globalDemand: a.globalDemand, globalCap: globalShares[i], globalChars: block.length });
+    Object.assign(trace[i], { globalDemand: a.globalDemand, globalCap:cap, globalChars: block.length });
   });
   const rawGlobalBlockText = supplementalGlobals.length
     ? globalPrefix + supplementalGlobals.join('\n\n')

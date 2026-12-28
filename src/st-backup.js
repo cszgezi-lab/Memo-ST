@@ -19,9 +19,9 @@ function jsonValue(value) {
 }
 async function envelope(value) {
   if (!value || typeof value !== 'object') return;
-  if (['shiyi-lossless-json', 'shiyi-vector-document'].includes(value.kind)) {
+  if (['shiyi-lossless-json'].includes(value.kind)) {
     if (value.version !== 1 || typeof value.payload !== 'string' || !HASH.test(value.checksum) ||
-      await sha256Async(value.payload) !== value.checksum) throw fail('备份中的数值或向量存档校验失败。');
+      await sha256Async(value.payload) !== value.checksum) throw fail('备份中的数值存档校验失败。');
     let parsed;
     try { parsed = JSON.parse(value.payload); } catch { throw fail('备份中的存档信封不是有效 JSON。'); }
     jsonValue(parsed);

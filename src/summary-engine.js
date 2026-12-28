@@ -1,11 +1,12 @@
-import { applySummaryArmor, bufferMemo2Response, memo2ResponseContent } from './summary-armor.js';
+import {localEvidence,deltaRecords,reconcileWindow} from './v4-ingest.js';
+import { applySummaryArmor, bufferMemo2Response } from './summary-armor.js';
 import { parseWithResponseEvidence } from './summary-response-evidence.js';
 import {
   DRAFT_CATEGORIES,
   SUMMARY_OUTPUT_CONTRACT,
   bindDraftBundle,
   coverageState,
-  splitSummaryBatch,
+  splitSummaryBatch,prepareBindingSources,
   validateDraftBundle,
 } from './contracts.js';
 import { ScopeConflictError, ShiyiError, SummaryResponseError, ValidationError } from './errors.js';
@@ -15,16 +16,19 @@ import { diagnosticRequestId, errorDiagnostics } from './diagnostics.js';
 import { resolveEventMerges } from './event-consolidation.js';
 import { normalizeSummaryEnums, normalizePersonaValidity, normalizeRecordIdentifiers, deferCommitmentStates, quarantineInvalidEnums } from './summary-enum-repair.js';
 import { transientSummaryError, recoveryAttemptLimit, recoveryDelay } from './summary-recovery.js';
-import { summaryTransportOptions, summaryReasoningOptions } from './summary-transport.js';
+import { summaryTransportOptions } from './summary-transport.js';
 import { selectSummaryContextAsync, summarySources } from './summary-context.js';
 import { planSummaryRequests } from './summary-planner.js';
 import { summaryPresetFromRules } from './summary-presets.js';
 import { discardInvalidDetailRows, discardInvalidFloorEventLinks, withSummaryRowIsolation } from './summary-row-isolation.js';
 import { summaryKnowledgeSources } from './summary-knowledge-evidence.js';
 import { assertNarrativeReadingContent, isNarrativeRegexConfig } from './narrative-reading.js';
-import { parseCompleteMemo2Yaml } from './memo2-yaml.js';
+import { recoverSummary } from './yaml-recovery.js';
 import { memo2ToDraftBundle } from './memo2-schema.js';
 import { MEMO2_SUMMARY_SYSTEM_PROMPT, extractCleanNarrativeText, buildSummaryStateSnapshot, formatMemo2BatchSourceMessages } from './memo2-summary.js';
+
+const SUMMARY_COT_TAIL = '动笔前的后台暗想省掉提前默写完整草稿，也不用把旧记忆、新对话或格式要求逐条复读一遍来回验算。后台只要快速拎出这批对话里真正新增的事实、有变动的设定和已经推进的线索，对无关紧要的琐碎措辞不反复纠结；心里大致有数就早点收住暗想，直接开始写正式总结，在正文里顺着条理一次整理到位，省时间也不容易绕晕写乱。';
+
 
 const invalidResponseSource = validation => validation?.validationIssues?.some(issue =>
   !/^(events|awarenessChanges|entityFactChanges|relationshipChanges|personaChanges|commitmentChanges|performanceHints|conflicts)\[/.test(issue.path ?? '')
@@ -65,7 +69,6 @@ function modelInvoker(model, { preferBuffered = false, preferStreaming = false }
     invoke.providerPayload = request => {
       let payload = {
         model: model.profile?.model,
-        ...summaryReasoningOptions(model.profile),
         ...(preferStreaming ? { stream: true } : preferBuffered ? { stream: false } : summaryTransportOptions(model.profile)),
         ...(Number.isSafeInteger(request?.effectiveMaxTokens) && request.effectiveMaxTokens > 0
           ? { max_tokens: request.effectiveMaxTokens }
@@ -76,7 +79,7 @@ function modelInvoker(model, { preferBuffered = false, preferStreaming = false }
         ],
       };
       payload = applySummaryArmor(payload);
-      Object.defineProperty(payload, '_outputContract', { value: { format: 'memo2-yaml-v2' } });
+      Object.defineProperty(payload, '_outputContract', { value: { format: 'memo-yaml-v3' } });
       Object.defineProperty(payload, '_sourceInputUnits', { value: estimateUnits(request.memo2Payload?.sourceText ?? '') });
       return payload;
     };
@@ -161,12 +164,13 @@ function isSavedDraftBundle(value) {
   return isPlainObject(value) && Array.isArray(value.events) && isPlainObject(value.coverage);
 }
 
-/** Memo 2.0 single-request-per-segment YAML summary orchestration with atomic bundle commits. */
+/** Memo 3.0 single-request-per-segment YAML summary orchestration with atomic bundle commits. */
 export class SummaryEngine {
   constructor({
     model,
     supplementModel = null,
     autoStripRpgBlocks = true,
+    stripBilingual = true,
     proseCleanEnabled = true,
     customModules = [],
     starredFloors = [],
@@ -176,7 +180,7 @@ export class SummaryEngine {
     isolateIds = false,
     packRequests = false,
     repository,
-    maxInputUnits = 12000,
+    maxInputUnits = 250000,
     maxSourceUnits = null,
     requestSafetyUnits = null,
     outputReserveUnits = null,
@@ -188,6 +192,7 @@ export class SummaryEngine {
     now = () => Date.now(),
   } = {}) {
     this.memo2Enabled = true;
+    this.stripBilingual = stripBilingual !== false;
     this.autoStripRpgBlocks = autoStripRpgBlocks !== false;
     this.proseCleanEnabled = proseCleanEnabled !== false;
     this.customModules = Array.isArray(customModules) ? customModules : [];
@@ -225,7 +230,7 @@ export class SummaryEngine {
 
   async _prepareRequest(child, batch, { relevantRecords = null, authoritativeRecords = null, signal } = {}) {
     throwIfAborted(signal);
-    const currentOnly = child.rules?.summaryCurrentOnly === true, bridgeMessages = currentOnly ? [] : child.bridgeMessages ?? [];
+    const currentOnly = child.rules?.summaryCurrentOnly === true, bridgeMessages = child.bridgeMessages ?? [];
     const focusForChild = focusGate(child.focusSpec);
     const wireFocusSpec = serializableFocusSpec(child.focusSpec);
     const effectiveRules = child.rules ?? child.focusSpec?.rules ?? child.focusSpec?.focusRules ?? null;
@@ -236,12 +241,12 @@ export class SummaryEngine {
       ...m,
       text: extractCleanNarrativeText(m, {
         narrativeExtraction: readingConfig,
-        autoStripRpgBlocks: this.autoStripRpgBlocks,
+        autoStripRpgBlocks: this.autoStripRpgBlocks, stripBilingual:this.stripBilingual,
         excludedTags: this.excludedTags,
       }),
     });
-    const visibleSources = summarySources(child.sourceMessages).map(cleanMsg);
-    const visibleBridge = summarySources(bridgeMessages).map(cleanMsg);
+    const sources=summarySources(child.sourceMessages), bridge=summarySources(bridgeMessages);
+    const visibleSources=sources.map(cleanMsg), visibleBridge=bridge.slice(-2).map(cleanMsg).map(row=>({...row,text:row.text.slice(-600)}));
     const sourceUnits = estimateUnits(JSON.stringify(visibleSources));
     const bridgeUnits = estimateUnits(JSON.stringify(visibleBridge));
     const focusRules = { focusSpec: wireFocusSpec, focus: focusForChild.focus, rules: effectiveRules, configVersion: child.configVersion, rulesVersion: child.rulesVersion };
@@ -254,9 +259,7 @@ export class SummaryEngine {
     const declaredLimit = explicitInputBudget ? Number(child.budgets.inputUnits) : (Number(this.maxInputUnits) || 12000);
     const configuredLimit = Math.min(declaredLimit, this.requestSafetyUnits ?? declaredLimit);
     const contentQuota = Math.max(0, configuredLimit - sourceUnits - bridgeUnits - focusRulesUnits - 1500);
-    const context = relevantRecords
-      ? await this._existingContext(child.scope, { sourceMessages: visibleSources, bridgeMessages: visibleBridge, budgetUnits: contentQuota, currentOnly, relevantRecords, authoritativeRecords, signal })
-      : await this._existingContext(child.scope, { sourceMessages: visibleSources, bridgeMessages: visibleBridge, budgetUnits: contentQuota, currentOnly, authoritativeRecords, signal });
+    const context = await this._existingContext(child.scope, { sourceMessages: visibleSources, bridgeMessages: visibleBridge, budgetUnits: contentQuota, currentOnly, relevantRecords, authoritativeRecords, signal });
     const committedRevision = typeof this.repository.getCommittedRevision === 'function' ? await this.repository.getCommittedRevision(child.scope) : child.expectedRevision;
     const budget = {
       limitUnits: configuredLimit,
@@ -304,39 +307,41 @@ export class SummaryEngine {
       outputContract,
       budget,
     };
+    let local;
     let snapshotPlan, snapshotView, snapshotParts;
     const request = {
       kind: 'ShiyiSummaryRequest',
       instructions: writingPreset?.memo2Instructions || MEMO2_SUMMARY_SYSTEM_PROMPT,
       memo2Payload: (() => {
         if (!currentOnly) {
-          snapshotPlan = buildSummaryStateSnapshot(context.authoritativeRecords ?? {}, visibleSources, this.customModules, this.dictionary, {
+          snapshotPlan = buildSummaryStateSnapshot(deltaRecords(context.authoritativeRecords ?? {},visibleSources,this.dictionary,local ??= localEvidence(visibleSources,this.dictionary)), visibleSources, this.customModules, this.dictionary, {
             starredFloors: this.starredFloors, castingOverrides: this.castingOverrides, returnPlan: true,
           });
-          snapshotView = snapshotPlan.at(snapshotPlan.max);
+          snapshotView = snapshotPlan.initial;
         }
         const existingEventIndex = snapshotView?.existingEventIndex ?? { items: [], byCode: new Map(), byTitle: new Map() };
         const stateSnapshot = currentOnly
-          ? '本次为独立本批正文整理，不附带旧状态快照。'
+          ? '这次只记下面这段。'
           : snapshotView.text;
         const customRuleText = typeof effectiveRules === 'string'
           ? effectiveRules
           : (typeof effectiveRules?.recordingRules === 'string' ? effectiveRules.recordingRules : '');
-        const { sourceText, starGuidance, starSalienceBlock } = formatMemo2BatchSourceMessages(visibleSources, this.starredFloors);
+        const { sourceText, starGuidance, starSalienceBlock } = formatMemo2BatchSourceMessages(visibleSources, this.starredFloors, local ??= localEvidence(visibleSources,this.dictionary));
         const system = [
           writingPreset?.memo2Instructions || MEMO2_SUMMARY_SYSTEM_PROMPT,
           focusForChild.focus ? `本批关注侧重点：${focusForChild.focus}` : '',
           customRuleText && !customRuleText.startsWith('保存有来源的事实和细节') ? `补充记录偏好：${customRuleText}` : '',
         ].filter(Boolean).join('\n\n');
         snapshotParts = [
-          '## 已有事件与当前状态（请先对照已有事件，延续的走「事件更新」，新的走「新增事件」）',
+          '## 前情（接着上次的事写进「事件更新」，新发生的事写进「新增事件」）',
           stateSnapshot,
-          '## 本批待整理剧情正文',
+          '## 这次的正文',
           sourceText,
           ...(starGuidance ? ['## 重点关注提示', starGuidance] : []),
-          ...(starSalienceBlock ? ['## 重点关注楼层（请优先精读并保留关键细节与原话）', starSalienceBlock] : []),
-          '提示：叙述字段用平常直白的现代白话记事，顺手把原文里的叠词套话和儿化尾音改顺；引号里的原话照录。',
-        ];
+          '只写有内容的字段。关键原话用编号，每条最后写依据楼层。', starSalienceBlock,
+          SUMMARY_COT_TAIL,
+        ].filter(Boolean);
+        if(visibleBridge.length) snapshotParts.splice(2,0,'前面几句只帮你认清谁在说话，不用再记一遍。',visibleBridge.map(m=>m.text.slice(-600)).join('\n'));
         const user = snapshotParts.join('\n\n');
         return { system, user, sourceText, existingEventIndex };
       })(),
@@ -346,11 +351,12 @@ export class SummaryEngine {
       expectedRevision: child.expectedRevision,
       parentRange: clone(child.parentRange),
       childRange: clone(child.childRange),
-      sourceMessages: this.packRequests ? summarySources(child.sourceMessages) : clone(child.sourceMessages),
-      bridgeMessages: this.packRequests ? summarySources(bridgeMessages) : clone(bridgeMessages),
+      sourceMessages: this.packRequests ? sources : clone(child.sourceMessages),
+      bridgeMessages: this.packRequests ? bridge : clone(bridgeMessages),
       relevantRecords: clone(context.records),
       extractionContext,
     };
+    Object.defineProperty(request,'localEvidence',{get:()=>local??=localEvidence(visibleSources,this.dictionary)});
     defineModelAlias(request, 'outputContract', extractionContext.outputContract);
     defineModelAlias(request, 'outputCategories', [...DRAFT_CATEGORIES]);
     defineModelAlias(request, 'focusSpec', extractionContext.focusSpec);
@@ -428,8 +434,8 @@ export class SummaryEngine {
     return { request, context, configuredLimit };
   }
 
-  async process(batch, { signal, relevantRecords = null, onProgress = null, onSourcePlan = null, onDiagnostic = () => {}, correctionAuthorizations = [] } = {}) {
-    const emit = (phase, details = {}, level = 'info') => { try { onDiagnostic({ phase, level, details: safeLogDetails(details) }); } catch { /* log failure must not affect a commit */ } };
+  async process(batch, { signal, relevantRecords = null, onProgress = null, onSourcePlan = null, onDiagnostic = null, correctionAuthorizations = [] } = {}) {
+    const emit = (phase, details = {}, level = 'info') => { try { onDiagnostic?.({ phase, level, details: safeLogDetails(details) }); } catch { /* log failure must not affect a commit */ } };
     const focus = focusGate(batch?.focusSpec);
     if (!focus.confirmed) {
       return {
@@ -466,7 +472,7 @@ export class SummaryEngine {
           const buildStarted = Date.now();
           const prepared = await this._prepareRequest(child, batch, { relevantRecords, authoritativeRecords, signal });
           emit('preparation', { prepareStep: 'select_and_build', elapsedMs: Date.now() - buildStarted, startIndex: child.childRange?.startIndex, endIndex: child.childRange?.endIndex });
-          if (child.childRange.childIndex === 0) plannedFirstRequest = { key: sha256(child), prepared };
+          if (child.childRange.childIndex === 0) plannedFirstRequest = { child, prepared };
           return prepared;
         },
       }) : splitSummaryBatch(batch, { maxInputUnits: this.maxSourceUnits ?? this.maxInputUnits });
@@ -541,10 +547,10 @@ export class SummaryEngine {
       if (completed.size === children.length) return state;
 
       let recoveryCalls = 0, verifyBeforeRequest = null;
-      const invoke = async (request, baseDetails, { allowTransientRetry = true } = {}) => {
+      const invoke = async (request, baseDetails, { allowTransientRetry = true, verify=verifyBeforeRequest,windowGroup } = {}) => {
         let compacted = false;
         for (;;) {
-          if (verifyBeforeRequest) await verifyBeforeRequest();
+          if (verify) await verify();
           throwIfAborted(signal);
           Object.assign(baseDetails, { requestId: diagnosticRequestId(), purpose: 'summary', requestNumber: state.requests + 1 });
           const providerPayload = typeof this.model.providerPayload === 'function' ? this.model.providerPayload(request) : null;
@@ -555,11 +561,19 @@ export class SummaryEngine {
           const units = estimateModelInputUnits(providerPayload ?? request);
           const requestLimit = this.requestSafetyUnits ?? this.maxInputUnits;
           if (units > requestLimit) throw new ShiyiError('本次模型输入超过设置的输入预算；已返回结果保留，尚未发送该请求', 'INPUT_BUDGET_EXCEEDED', { ...baseDetails, reason: 'input_budget_exceeded', stage: 'prepare', inputLimit: requestLimit, inputUnits: units });
-          const serializedProvider = providerPayload ? JSON.stringify(providerPayload) : null;
+          const serializedProvider = onDiagnostic && providerPayload ? JSON.stringify(providerPayload) : null;
           emit('request', { ...baseDetails, ...(serializedProvider === null ? {} : { requestChars: serializedProvider.length }), modelRole: 'summary', streaming: providerPayload?.stream === true, inputUnits: units, maxTokens: providerPayload?.max_tokens ?? 0, ...(recoveryCalls ? { recoveryCalls } : {}) });
           const started = this.now(); state.requests++;
           try {
-            try { return await this.model(request, { signal, requestId: baseDetails.requestId, purpose: 'summary', bypassForeground: true }); }
+            try {
+              const result = await this.model(request, { signal, requestId: baseDetails.requestId, purpose: 'summary', bypassForeground: true,windowGroup });
+              const elapsed = Math.max(0, this.now() - started);
+              const first = result?._shiyiStream?.firstTokenAt;
+              const ttftMs = Number.isFinite(first) ? Math.min(elapsed, Math.max(0, first - started)) : null;
+              const inputChars = request.memo2Payload.system.length + request.memo2Payload.user.length;
+              metrics.set(baseDetails.childIndex, {inputChars, ttftMs, generateMs: elapsed - (ttftMs ?? 0)});
+              return result;
+            }
             finally { emit('wait_complete', { ...baseDetails, modelMs: Math.max(0, Math.round(this.now() - started)) }); }
           } catch (error) {
             error.details = { ...error.details, elapsedMs: error.details?.requestElapsedMs ?? Math.max(0, Math.round(this.now() - started)), requestId: baseDetails.requestId, purpose: 'summary' };
@@ -588,6 +602,23 @@ export class SummaryEngine {
         }
       };
 
+      const metrics = new Map();
+      const decodeWindow=(value,part,preparedPart,details)=>this.parseResponseEvidence(value, {
+        parse: async answer => {
+          if (isSavedDraftBundle(answer)) return clone(answer);
+          const buffered = await bufferMemo2Response(answer);
+          const {parsed, partial, repairedOrSalvaged} = recoverSummary(buffered, preparedPart.request.localEvidence);
+          const metric = metrics.get(part.childRange.childIndex);
+          if (metric) Object.assign(metric, {partial, repairedOrSalvaged});
+          return memo2ToDraftBundle(parsed, {
+            sourceMessages: part.sourceMessages, evidence:preparedPart.request.localEvidence, bridgeMessages: part.bridgeMessages,
+            customModules: this.customModules, starredFloors: this.starredFloors,
+            existingEventIndex: preparedPart.request.memo2Payload?.existingEventIndex ?? null,
+            existingFacts: preparedPart.context.authoritativeRecords?.entityFactChanges ?? [], proseCleanEnabled: this.proseCleanEnabled,
+          });
+        },
+        onFailure: (responseExcerpt, error) => emit('response_excerpt', { ...details, ...errorDiagnostics(error), responseExcerpt }, 'warning'),
+      });
       for (const child of children) {
         const childIndex = child.childRange.childIndex;
         if (completed.has(childIndex)) continue;
@@ -617,30 +648,23 @@ export class SummaryEngine {
               firstContext = authoritativeRecords;
             } else if (await this.repository.getCommittedRevision(child.scope) === initialContextRevision) firstContext = authoritativeRecords;
           }
-          const prepared = summaryContext && firstContext && plannedFirstRequest?.key === sha256(child) ? plannedFirstRequest.prepared : null;
+          const prepared = firstContext && plannedFirstRequest?.child === child ? plannedFirstRequest.prepared : null;
           plannedFirstRequest = null;
           releaseContext();
           const { request, context, configuredLimit } = prepared ?? await this._prepareRequest(child, batch, { relevantRecords, authoritativeRecords: firstContext, signal });
           this.requestLog.push({ operationId: child.operationId, parentOperationId: batch.operationId, childIndex, sourceIds: child.sourceMessages.map(message => message.id) });
           baseDetails.inputLimit = configuredLimit;
           resultBinding = sha256({ sourceRevision: child.sourceRevision, scope: child.scope, rules: child.rules, focus: child.focusSpec, configVersion: child.configVersion });
-          const prior = this.recoveryEnabled ? await this.repository.readPrivateTask?.(child.scope, child.operationId) : null;
+          const prior = (this.recoveryEnabled ? await this.repository.readPrivateTask?.(child.scope, child.operationId) : null);
           if (prior?.binding && prior.binding !== resultBinding) throw new ScopeConflictError('saved response source or rules changed');
-          let skippedDetailRows = false;
-          const reportSkipped = details => { skippedDetailRows = true; emit('records_skipped', { ...baseDetails, skippedRecords: details.skippedRecords ?? 0, skippedLinks: details.skippedLinks ?? 0, validationIssueCount: details.validationIssues.length, validationIssues: details.validationIssues }, 'warning'); };
-          const keepResponse = async raw => {
+          const reportSkipped = details => emit('records_skipped', {
+            ...baseDetails, skippedRecords: details.skippedRecords ?? 0, skippedLinks: details.skippedLinks ?? 0,
+            validationIssueCount: details.validationIssues.length, validationIssues: details.validationIssues
+          }, 'warning');
+          const keepResponse = raw => {
             throwIfAborted(signal);
-            if (skippedDetailRows || !this.recoveryEnabled || !this.repository.savePrivateTask) return;
-            const previousPhase = phase; phase = 'response_saved';
-            const patch = { binding: resultBinding, raw, retryModel: false };
-            this.repository.retainPrivateResponse?.(child.scope, child.operationId, patch);
-            try {
-              await this.repository.savePrivateTask(child.scope, child.operationId, patch);
-              emit('response_saved', baseDetails, 'info');
-            } catch (error) {
-              emit('checkpoint_warning', { ...baseDetails, ...errorDiagnostics(error), storageArtifact: 'response-cache' }, 'warning');
-            }
-            phase = previousPhase;
+            if (this.recoveryEnabled) this.repository.retainPrivateResponse?.(child.scope, child.operationId,
+              {binding:resultBinding, raw, partial:metrics.get(childIndex)?.partial, retryModel:false});
           };
 
           let raw, cachedForeignSource = false;
@@ -687,22 +711,8 @@ export class SummaryEngine {
             const value = cached ?? await invoke(preparedPart.request, details, { allowTransientRetry: false });
             phase = 'response';
             throwIfAborted(signal);
-            const bundle = await this.parseResponseEvidence(value, {
-              parse: async answer => {
-                if (isSavedDraftBundle(answer)) return clone(answer);
-                const buffered = await bufferMemo2Response(answer);
-                const text = memo2ResponseContent(buffered);
-                const parsed = parseCompleteMemo2Yaml(text);
-                return memo2ToDraftBundle(parsed, {
-                  sourceMessages: part.sourceMessages, bridgeMessages: part.bridgeMessages,
-                  customModules: this.customModules, starredFloors: this.starredFloors,
-                  existingEventIndex: preparedPart.request.memo2Payload?.existingEventIndex ?? null,
-                  existingFacts: preparedPart.context.authoritativeRecords?.entityFactChanges ?? [], proseCleanEnabled: this.proseCleanEnabled,
-                });
-              },
-              onFailure: (responseExcerpt, error) => emit('response_excerpt', { ...details, ...errorDiagnostics(error), responseExcerpt }, 'warning'),
-            });
-            if (cached === undefined) await keepResponse(bundle);
+            const bundle=await decodeWindow(value,part,preparedPart,details);
+            if (cached === undefined) keepResponse(bundle);
             return bundle;
           };
 
@@ -736,8 +746,10 @@ export class SummaryEngine {
           const counts = { ...(normalizedIdentifiers ? { normalizedIdentifiers } : {}), ...enumCounts, ...personaCounts };
           if (Object.values(counts).some(n => n > 0)) emit('normalize', { ...baseDetails, ...counts }, counts.misplacedEvidenceKinds || counts.unknownEvidenceTypes || counts.unknownKnowledgeMetadata || counts.unknownPersonaContexts || counts.restrictedPersonaScopes || counts.unknownEventPerspectives ? 'warning' : 'success');
           ensureAllCategories(output);
+          if(!child.rules?.summaryCurrentOnly)reconcileWindow(output,context.authoritativeRecords);
 
           const sourceRefs = sourceRefsFor(child);
+          const sources=await prepareBindingSources(child);
           const bindOutput = value => bindDraftBundle(this.isolateIds ? isolateDraftIds(value, child.scope, child.operationId, request.relevantRecords.events) : value, {
             scope: child.scope,
             operationId: child.operationId,
@@ -745,8 +757,7 @@ export class SummaryEngine {
             parentRange: child.parentRange,
             childRange: child.childRange,
             sourceRefs: evidenceRefsFor(child),
-            sourceFloorIndices: [...child.sourceMessages, ...child.bridgeMessages].map(m => ({ sourceId: m.id, fragmentId: m.fragmentId, index: m.index })),
-            sourceTexts: [...child.sourceMessages, ...child.bridgeMessages].map(m => ({ sourceId: m.id, fragmentId: m.fragmentId, text: m.text })),
+            ...sources,
             readingConfig: child.rules?.narrativeExtraction,
             requireKnowledgeEvidence: false,
             sourceRevision: child.sourceRevision,
@@ -756,13 +767,8 @@ export class SummaryEngine {
             correctionAuthorizations,
           });
           let bundle = withSummaryRowIsolation(output, bindOutput, reportSkipped);
-          const detailRows = DRAFT_CATEGORIES.flatMap(k => Array.isArray(bundle[k]) ? bundle[k] : []);
-          const timeCorrections = detailRows.flatMap(r => (r.timeCorrections ?? []).map(c => ({ recordId: r.id, path: c.path, sourceId: c.sourceId, method: c.method })));
-          if (timeCorrections.length) emit('validate', { ...baseDetails, sourceTimeCorrections: timeCorrections.length }, 'info');
-          emit('character_details', { ...baseDetails, journalCount: detailRows.filter(r => r.innerLife?.text).length, stageObservations: detailRows.filter(r => r.innerLife?.origin === 'stage_observation').length, rejectedDialogues: detailRows.reduce((n, r) => n + (r.detailWarnings?.rejectedDialogues ?? 0), 0) }, detailRows.some(r => r.detailWarnings?.rejectedDialogues) ? 'warning' : 'info');
           resolveEventMerges(bundle, request.relevantRecords, { deferUnresolved: true, stageCrossBatch: this.stageCrossBatchMerges, onDeferred: ({ eventIndex, reason }) => emit('merge_deferred', { ...baseDetails, validationIssueCount: 1, validationIssues: [{ path: `events[${eventIndex}].mergeInto`, reason }] }, 'info') });
 
-          emit('validate', baseDetails);
           bundle.coverage.sourceRefs = clone(sourceRefs);
           const validationOptions = {
             expectedBinding: { scope: child.scope, operationId: child.operationId, expectedRevision: child.expectedRevision },
@@ -781,14 +787,14 @@ export class SummaryEngine {
             if (!quarantined.paths.length) return;
             bundle = quarantined.output;
             validation = validateDraftBundle(bundle, validationOptions);
-            await keepResponse(bundle);
+            keepResponse(bundle);
             emit('records_deferred', { ...baseDetails, deferredRecords: quarantined.paths.length, enumQuarantined: quarantined.paths.length }, 'warning');
           };
           const deferred = deferCommitmentStates(bundle, validation);
           if (deferred.paths.length) {
             bundle = deferred.output;
             validation = validateDraftBundle(bundle, validationOptions);
-            await keepResponse(bundle);
+            keepResponse(bundle);
           }
           const deferredCommitments = (bundle.commitmentChanges ?? []).filter(r => r.state === 'unknown').length;
           const deferredKnowledge = (bundle.awarenessChanges ?? []).filter(r => r.knowledgeReview?.status === 'pending').length;
@@ -808,6 +814,15 @@ export class SummaryEngine {
           }
           await tryQuarantineEnums();
           if (!validation.valid) throw new ValidationError('summary DraftBundle failed validation', validation);
+          const measurement = metrics.get(childIndex);
+          const partial = measurement?.partial ?? prior?.partial;
+          if (partial) {
+            const saved = new Set(state.partialSummary?.savedFloors);
+            const missing = new Set(state.partialSummary?.missingFloors);
+            for (const index of partial.savedFloors) saved.add(index);
+            for (const index of partial.missingFloors) missing.add(index);
+            state.partialSummary = {savedFloors:[...saved], missingFloors:[...missing]};
+          }
           const coverage = coverageState(bundle.coverage, sourceRefs);
           if (!coverage.complete && !state.partialSummary) {
             const incomplete = new ValidationError('summary coverage is incomplete; unprocessed source range must be resumed', { coverage });
@@ -817,26 +832,16 @@ export class SummaryEngine {
           throwIfAborted(signal);
           if (state.partialSummary && !DRAFT_CATEGORIES.some(k => k !== 'coverage' && bundle[k]?.length)) throw new ValidationError('no source-verified content remains');
 
-          phase = 'commit'; emit('commit', baseDetails);
+          phase = 'commit';
           const receipt = await this.repository.commitBundle(bundle, { scope: child.scope, expectedRevision: child.expectedRevision, sourceRevision: child.sourceRevision });
           state.receipts.push(receipt);
           completed.add(childIndex);
           state.completedChildren = [...completed].sort((a, b) => a - b);
-          if (typeof this.repository.saveCheckpoint === 'function') await this.repository.saveCheckpoint(batch.operationId, {
-            status: 'running',
-            scope: clone(batch.scope),
-            sourceRevision: batch.sourceRevision,
-            configVersion: String(batch.configVersion),
-            rulesVersion: String(batch.rulesVersion),
-            focusVersion: checkpointBinding.focusVersion,
-            splitPlanFingerprint,
-            splitPlan: clone(splitPlan),
-            parentRange: clone(batch.parentRange),
-            completedChildIndexes: state.completedChildren,
-            failedChildIndexes: state.failedChildren,
-            totalChildren: children.length,
-            receipts: clone(state.receipts), ...(state.partialSummary ? { partialSummary: clone(state.partialSummary) } : {}),
-          }).catch(error => emit('checkpoint_warning', { ...baseDetails, ...errorDiagnostics(error), storageArtifact: 'checkpoint' }, 'warning'));
+          emit('batch', {
+            ...baseDetails, inputChars: measurement?.inputChars ?? 0, ttftMs: measurement?.ttftMs ?? null,
+            generateMs: measurement?.generateMs ?? 0, repairedOrSalvaged: Boolean(measurement?.repairedOrSalvaged || partial),
+            outcome: partial ? 'salvaged' : measurement ? 'committed' : 'resumed'
+          }, partial ? 'warning' : 'success');
           if (typeof onProgress === 'function') await onProgress(clone(state));
         } catch (error) {
           if (this.recoveryEnabled && !signal?.aborted && (phase === 'response' || (phase === 'request' && ['MODEL_OUTPUT_TRUNCATED', 'MODEL_OUTPUT_BLOCKED'].includes(error?.code))) && ['MODEL_OUTPUT_TRUNCATED', 'SUMMARY_RESPONSE_ERROR', 'SUMMARY_RESPONSE_INVALID', 'MODEL_OUTPUT_BLOCKED'].includes(error?.code)) {
@@ -872,7 +877,7 @@ export class SummaryEngine {
       }
       state.status = 'done';
       state.completedAt = this.now();
-      if (typeof this.repository.saveCheckpoint === 'function') await this.repository.saveCheckpoint(batch.operationId, {
+      if ((children.length > 1 || state.partialSummary || checkpoint) && typeof this.repository.saveCheckpoint === 'function') await this.repository.saveCheckpoint(batch.operationId, {
         status: 'done', scope: clone(batch.scope), sourceRevision: batch.sourceRevision, configVersion: String(batch.configVersion), rulesVersion: String(batch.rulesVersion), focusVersion: checkpointBinding.focusVersion, splitPlanFingerprint, splitPlan: clone(splitPlan), parentRange: clone(batch.parentRange), completedChildIndexes: state.completedChildren, failedChildIndexes: [], totalChildren: children.length, receipts: clone(state.receipts), ...(state.partialSummary ? { partialSummary: clone(state.partialSummary) } : {}),
       }).catch(e => emit('checkpoint_warning', { ...errorDiagnostics(e), storageArtifact: 'checkpoint' }, 'warning'));
       if (this.recoveryEnabled) for (const child of children) if (child.operationId !== batch.operationId) await this.repository.clearPrivateTask?.(batch.scope, child.operationId).catch(error => emit('checkpoint_warning', { ...errorDiagnostics(error), storageArtifact: 'checkpoint' }, 'warning'));

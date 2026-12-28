@@ -36,6 +36,54 @@ function locatorFloor(ref) {
   return floor;
 }
 
+export function validFloorRange(card) {
+  const range = card?.floorRange;
+  if (!Array.isArray(range) || !Number.isSafeInteger(range[0]) || !Number.isSafeInteger(range[1])) return null;
+  return range[0] >= 0 && range[1] >= range[0] ? range : null;
+}
+
+export class FloorDependencies extends Map {
+  #ranges = [];
+  #tree;
+  index(card, key, floors = sourceFloors(card)) {
+    const range = validFloorRange(card);
+    if (range && range[1] - range[0] >= 256) {
+      this.#ranges.push({start:range[0], end:range[1], key});
+      this.#tree = null;
+    }
+    for (const floor of floors) {
+      const bucket = super.get(floor);
+      if (bucket) bucket.push(key);
+      else super.set(floor, [key]);
+    }
+  }
+  get(floor) {
+    const direct = super.get(floor);
+    if (!this.#ranges.length || !Number.isInteger(floor)) return direct;
+    if (!this.#tree) {
+      const ranges = this.#ranges.sort((a,b)=>a.start-b.start);
+      function build(lo, hi) {
+        if (lo >= hi) return null;
+        const mid = (lo + hi) >>> 1;
+        const left = build(lo, mid), right = build(mid + 1, hi);
+        return {entry:ranges[mid],left,right,max:Math.max(ranges[mid].end,left?.max ?? -1,right?.max ?? -1)};
+      }
+      this.#tree = build(0, ranges.length);
+    }
+    let result;
+    function visit(node) {
+      if (!node || node.max < floor) return;
+      visit(node.left);
+      if (node.entry.start > floor) return;
+      if (node.entry.end >= floor) (result ??= new Set(direct)).add(node.entry.key);
+      visit(node.right);
+    }
+    visit(this.#tree);
+    return result ? [...result] : direct;
+  }
+  has(floor) { return this.get(floor) !== undefined; }
+}
+
 export function sourceFloors(card) {
   const floors=[];
   let ordered=true;
@@ -59,16 +107,27 @@ export function sourceFloors(card) {
   if(Array.isArray(card.floorSpans)){
     for(const sp of card.floorSpans){
       if(Array.isArray(sp)&&sp.length>=2&&Number.isSafeInteger(sp[0])&&Number.isSafeInteger(sp[1])&&sp[0]>=0&&sp[1]>=sp[0]){
-        const cap=Math.min(sp[1],sp[0]+500);
+        const cap=Math.min(sp[1],sp[0]+9999);
         const last=floors[floors.length-1];
         const covered=ordered&&sp[0]>=floors[0]&&last-floors[0]+1===floors.length;
         for(let f=covered?Math.max(sp[0],last+1):sp[0];f<=cap;f++)add(f);
+        if(cap<sp[1])add(sp[1]);
       }
+    }
+  }
+  const range = validFloorRange(card);
+  if (range) {
+    const [start,end] = range;
+    if (end - start < 256) {
+      for (let floor=start; floor<=end; floor++) add(floor);
+    } else {
+      add(start);
+      add(end);
     }
   }
   add(card.floorIndex);
   // Older TT host locators included the absolute floor; arbitrary IDs don't.
-  for(const ref of card.sourceRefs??[])add(locatorFloor(ref));
+  if(!card.sourceOrderResolved)for(const ref of card.sourceRefs??[])add(locatorFloor(ref));
   return ordered?floors:[...new Set(floors)].sort((a,b)=>a-b);
 }
 export function sourceLabel(card) {
@@ -119,5 +178,25 @@ export function recallExplanation(trace={}){
   const matched=(trace.dictionary?.matched??[]).map(t=>`${t.matched.join('、')} → ${t.name}`);
   const tags=(trace.tags?.lanes??[]).map(l=>l.tag);
   const status=s=>({passed:'完成',disabled:'未启用',fallback:'未完成，已降级',skipped:'已跳过'})[s]??'未使用';
-  return [`字典匹配：${matched.join('；')||'没有命中词条'}`,`标签辅助：${tags.join('、')||'本轮没有触发相关标签'}`,`关键词候选：${trace.local?.count??0} 条；语义检索：${status(trace.vector?.status)}；重排：${status(trace.rerank?.status)}`,...(trace.characters?.mode==='full'?[`人物档案全量：${trace.characters.people.join('、')||'未匹配人物'}；${trace.characters.records} 项，不受历史记忆条数或篇幅限制。`]:[]),...(trace.knowledgeContext?[`知情关联背景：补入 ${trace.knowledgeContext.eventIds.length} 件明确关联事件；${trace.knowledgeContext.units} 估算单位（随人物知情带入，不占历史候选名额）；未关联事件的知情 ${trace.knowledgeContext.unresolvedRecordIds.length} 条，可能是独立命题或属性知情，不自动猜测关联。`]:[]),`本轮注入：${trace.packing?.selected??0} 项，补充相关经过 ${trace.packing?.excerpts??0} 条，省去重复记录 ${trace.packing?.duplicates??0} 条。`,`耗时：关键词 ${Math.round(trace.timings?.localMs??0)} ms · 向量 ${Math.round(trace.timings?.vectorMs??0)} ms · 重排 ${Math.round(trace.timings?.rerankMs??0)} ms`,...(trace.packing?.decisions??[]).map(d=>`${({selected:'已选',duplicate:'已去重',name_only:'无当前主题依据',low_relevance:'相关性过低',budget:'篇幅不足',limit:'数量上限'})[d.status]??'候选'} · ${d.title}：${d.reason}${d.detailOmitted?'；相关经过未能放入':''}`),'相关人物按在场与议题分级带入；历史事件按相关性门槛与去重规则检索。没有把全部字典和标签发送给聊天模型。'].join('\n');
+  return [`字典匹配：${matched.join('；')||'没有命中词条'}`,`标签辅助：${tags.join('、')||'本轮没有触发相关标签'}`,`关键词候选：${trace.local?.count??0} 条；重排：${status(trace.rerank?.status)}`,...(trace.characters?.mode==='full'?[`人物档案全量：${trace.characters.people.join('、')||'未匹配人物'}；${trace.characters.records} 项，不受历史记忆条数或篇幅限制。`]:[]),...(trace.knowledgeContext?[`知情关联背景：补入 ${trace.knowledgeContext.eventIds.length} 件明确关联事件；${trace.knowledgeContext.units} 估算单位（随人物知情带入，不占历史候选名额）；未关联事件的知情 ${trace.knowledgeContext.unresolvedRecordIds.length} 条，可能是独立命题或属性知情，不自动猜测关联。`]:[]),`本轮注入：${trace.packing?.selected??0} 项，补充相关经过 ${trace.packing?.excerpts??0} 条，省去重复记录 ${trace.packing?.duplicates??0} 条。`,`耗时：关键词 ${Math.round(trace.timings?.localMs??0)} ms · 重排 ${Math.round(trace.timings?.rerankMs??0)} ms`,...(trace.packing?.decisions??[]).map(d=>`${({selected:'已选',duplicate:'已去重',name_only:'无当前主题依据',low_relevance:'相关性过低',budget:'篇幅不足',limit:'数量上限'})[d.status]??'候选'} · ${d.title}：${d.reason}${d.detailOmitted?'；相关经过未能放入':''}`),'相关人物按在场与议题分级带入；历史事件按相关性门槛与去重规则检索。没有把全部字典和标签发送给聊天模型。'].join('\n');
+}
+
+const relativeTimes = {
+  今天:'事发当天', 今晚:'事发当晚', 今夜:'事发当夜', 刚才:'当时稍早', 刚刚:'当时刚', 今早:'事发当天早上',
+  昨晚:'事发前一晚', 昨天:'事发前一天', 明天:'事发次日', 明早:'次日早上', 明晚:'次日晚间'
+};
+
+export function anchorStoryTime(text) {
+  if (typeof text !== 'string') return text;
+  return text.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|今天|今晚|今夜|刚才|刚刚|今早|昨晚|昨天|明天|明早|明晚/gu,
+    term => relativeTimes[term] ?? term);
+}
+
+export function anchorNarrative(row) {
+  const qualified = {...row};
+  for (const key of ['title','time','summary','body','content','description','infoGap','origin','progress','history','latest','delta','trigger','originText','threadTitle']) {
+    if (typeof row[key] === 'string') qualified[key] = anchorStoryTime(row[key]);
+  }
+  if (Array.isArray(row.evolution)) qualified.evolution = row.evolution.map(anchorStoryTime);
+  return qualified;
 }

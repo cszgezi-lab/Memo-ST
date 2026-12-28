@@ -1,6 +1,6 @@
+import { localEvidence, continuityNotes } from './v4-ingest.js';
 /**
- * Memo 2.0 fixed-field schema, lossless DraftBundle mapping,
- * and read-time projection for legacy Memo 1.x archives.
+ * Memo 3.0 fixed-field schema, lossless DraftBundle mapping,
  */
 
 import { sha256, clone } from './utils.js';
@@ -9,7 +9,7 @@ import { activeModules, moduleField, checkValue } from './product-custom-modules
 import { parseFloorSpan, parseInlineList, sanitizeKeyDialogues, threadIds, validThreadId, priorityValue } from './memo2-yaml.js';
 import { scopedGap } from './memo2-context.js';
 import { clipNarrative, clipItemList } from './memo2-render.js';
-import { sourceFloors, narrativeText, recordTitle } from './product-narrative.js';
+import { anchorNarrative, sourceFloors, narrativeText, recordTitle } from './product-narrative.js';
 import { factKey, factValue } from './product-person-profiles.js';
 import { nameMentionAt } from './name-fold.js';
 import { isScenePerson } from './product-dictionary.js';
@@ -230,7 +230,7 @@ export function renderThreadParts(record, cap = 260) {
   const pins = [a.naming_constraints, a.triggers, a.terms].flat().filter(x => typeof x === 'string');
   const originTick = a.origin_tick;
   const latestTick = record.mutable_progress?.tick ?? lastObserved(record);
-  const longEvolved = !pins.length && Number.isSafeInteger(originTick) && Number.isSafeInteger(latestTick)
+  const longEvolved = Number.isFinite(cap) && !pins.length && Number.isSafeInteger(originTick) && Number.isSafeInteger(latestTick)
     && latestTick - originTick >= 200 && (record.history?.length ?? 0) >= 3;
   const initial = longEvolved ? '' : unique([...pins, a.origin_text]).join('\n');
   const latest = String(record.mutable_progress?.delta || record.content || '');
@@ -448,6 +448,26 @@ function stripOuterQuotes(s) {
   return text;
 }
 
+function quoteResolver(evidence) {
+  const spans = evidence.flatMap(row => row.quotes);
+  const byId = new Map(spans.map(span => [span.id,span]));
+  return (list, floors) => sanitizeKeyDialogues(list).flatMap(item => {
+    const raw = String(item.text ?? item).trim();
+    const code = raw.match(/^\[?(Q\d+\.\d+)\]?$/u)?.[1];
+    let span = byId.get(code);
+    if (code && !span) return [];
+    if (!code && raw.length <= 20) {
+      const matches = spans.filter(candidate => candidate.text.includes(raw)
+        && (!Array.isArray(floors) || !floors.length || floors.includes(candidate.floor))
+        && (!item.speaker || !candidate.explicit || candidate.speaker === item.speaker));
+      if (matches.length === 1) span = matches[0];
+    }
+    if (!span) return [item];
+    return [{ ...(typeof item === 'object' ? item : {}), text:span.text,
+      speaker:span.explicit ? span.speaker : item.speaker || span.speaker, span }];
+  });
+}
+
 function parseDialogueCandidates(rawList, defaultSpeaker = '') {
   const items = sanitizeKeyDialogues(rawList);
   const parsed = [];
@@ -457,13 +477,13 @@ function parseDialogueCandidates(rawList, defaultSpeaker = '') {
     if (typeof item === 'object') {
       const speaker = String(item.speaker || defaultSpeaker || '').trim();
       const to = String(item.to || '').trim();
-      const text = stripOuterQuotes(item.text);
+      const text = item.span ? item.text : stripOuterQuotes(item.text);
       const context = String(item.context || '').trim();
       const meaning = String(item.meaning || '').trim();
       if (!text) continue;
       const payload = /[\r\n]/u.test(item.text) ? item.text : text;
       displayStrings.push((speaker ? speaker + (to ? '对' + to : '') + '：' : '') + payload);
-      if (speaker) parsed.push({ speaker, to, text, context, meaning, floors: item.floors });
+      if (speaker) parsed.push({ speaker, to, text, context, meaning, span:item.span, floors: item.floors });
       continue;
     }
     const rawStr = String(item).trim();
@@ -499,7 +519,10 @@ function resolveVerifiedDialogues(candidates, sourceMessages = []) {
   for (const cand of candidates ?? []) {
     if (!cand?.speaker || !cand?.text) continue;
     let matchedText = cand.text;
-    let hits = (sourceMessages ?? []).filter(m => hasSpeechEvidence(m.text, matchedText, cand.speaker));
+    let hits = sourceMessages.filter(m => cand.span
+      ? m.index === cand.span.floor && String(m.text).includes(matchedText)
+      : hasSpeechEvidence(m.text, matchedText, cand.speaker));
+    if (cand.span && !hits.length) continue;
     if (!hits.length) {
       for (const seg of cand.text.split(/[。！？；\n]+/u).map(s => stripOuterQuotes(s)).filter(s => s.length >= 4)) {
         const subHits = (sourceMessages ?? []).filter(m => hasSpeechEvidence(m.text, seg, cand.speaker));
@@ -605,14 +628,17 @@ function compactAnchorRefs(refs, sourceMessages, {
 }
 
 /**
- * Convert parsed Memo 2.0/2.2 Event-Centric YAML into a valid standard DraftBundle
+ * Convert parsed Memo 3.0 Event-Centric YAML into a valid standard DraftBundle
  * compatible with MemoryRepository, validateDraftBundle, batch management & archives.
  */
-export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages = [], customModules = [], starredFloors = [], existingEventIndex = null, existingFacts = [], proseCleanEnabled = true } = {}) {
-  if (parsed?._format === 'legacy_json' && parsed.rawBundle) {
-    return clone(parsed.rawBundle);
-  }
+export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = localEvidence(sourceMessages), bridgeMessages = [], customModules = [], starredFloors = [], existingEventIndex = null, existingFacts = [], proseCleanEnabled = true } = {}) {
 
+  const resolveQuotes = quoteResolver(evidence);
+  parsed = {...parsed};
+  for (const key of ['microSummaries','eventUpdates','relationshipShifts','longThreads']) {
+    if (Array.isArray(parsed[key])) parsed[key] = parsed[key].map(anchorNarrative);
+  }
+  if (parsed.macroSummary) parsed.macroSummary = anchorNarrative(parsed.macroSummary);
   const starredFloorSet = new Set();
   const starredIdSet = new Set();
   for (const s of Array.isArray(starredFloors) ? starredFloors : []) {
@@ -623,6 +649,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
     if (m?.id && starredIdSet.has(String(m.id)) && Number.isInteger(m.index)) starredFloorSet.add(m.index);
   }
 
+  const evidenceByFloor = new Map(evidence.map(row=>[row.index,row]));
   const allSourceRefs = matchSourceRefs([], sourceMessages);
   const bridgeRefs = (bridgeMessages ?? []).map(m => ({
     sourceId: m.id,
@@ -659,10 +686,10 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
     const searchCues = parseInlineList(rawEv.searchCues);
     const knownBy = parseInlineList(rawEv.knownBy);
     const infoGap = String(rawEv.infoGap ?? '').trim();
-    const location = normalizeLocation(rawEv.location);
-    const time = String(rawEv.time ?? '').trim();
+    let location = normalizeLocation(rawEv.location);
+    let time = String(rawEv.time ?? '').trim();
     const evolutionSteps = normalizeEvolutionSteps(rawEv.evolution);
-    const { parsed: dialogueCands, displayStrings: focusDialogues } = parseDialogueCandidates(rawEv.keyDialogues ?? rawEv.QUOTES, '');
+    const { parsed: dialogueCands, displayStrings: focusDialogues } = parseDialogueCandidates(resolveQuotes(rawEv.keyDialogues ?? rawEv.QUOTES,rawEv.floors), '');
     const { verified: verifiedEventDialogues, extraRefs: dialogueRefs } = resolveVerifiedDialogues(dialogueCands, sourceMessages);
     const fullRefs = mergeUniqueRefs(baseRefs, dialogueRefs);
     const eventStatus = normalizeEventStatus(rawEv.status);
@@ -684,6 +711,15 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
     const sourceSpans = [...new Set([rawEv.source_spans].flat().flatMap(parseFloorSpan).filter(n => refFloors.includes(n)))];
     const quoteRefs = threadIds(rawEv.quote_refs).filter(id => dialogueRefs.some(r => r.sourceId === id));
     const sourceIds = threadIds(rawEv.source_refs).filter(id => refs.some(r => r.sourceId === id));
+    if (/^(?:到|抵达|返回|回|离开|走出|进入|抵达|赶到|到达).{1,22}(?:以后|之后|后)$|^after (?:arriving|returning|leaving)/iu.test(time)) {
+      const sources = refFloors.map(floor=>evidenceByFloor.get(floor)?.sourceText).filter(Boolean);
+      const milestone = time.replace(/(?:以后|之后|后)$/u,'');
+      if (sources.length && !sources.some(text=>text.includes(milestone))) {
+        if (location && milestone.includes(location)) location = '';
+        time = '';
+      }
+    }
+    const continuity = continuityNotes(evidenceByFloor,refFloors,body || title || "",searchCues);
     const recallSummaryText = clipNarrative(body || evolutionSteps.at(-1) || title, 180,
       { beats: [{ description: body, starred: hasStar, salience }] });
     events.push({
@@ -706,6 +742,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
       title,
       description: body || evolutionSteps.join('\n') || title,
       recallSummary: recallSummaryText,
+      ...(continuity.length ? {continuity} : {}),
       participants: effectiveParticipants,
       ...(rawEv.subjects != null ? { subjects: eventSubjects(parseInlineList(rawEv.subjects), effectiveParticipants) } : {}),
       location: location || undefined,
@@ -927,7 +964,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
       starredFloorSet,
       maxRefs: 3,
     });
-    const { parsed: dialogueCands } = parseDialogueCandidates(cu.keyDialogues, name);
+    const { parsed: dialogueCands } = parseDialogueCandidates(resolveQuotes(cu.keyDialogues,cu.floors), name);
     const { verified: verifiedDialogues, extraRefs: dialogueRefs } = resolveVerifiedDialogues(dialogueCands, sourceMessages);
     const mergedRefs = mergeUniqueRefs(baseRefs, dialogueRefs);
     let charFloorTime = '';
@@ -949,7 +986,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
       ? Object.entries(cu.attributes)
       : [];
     for (const [rawField, rawVal] of attrEntries) {
-      const field = canonicalLegacyFieldLabel(String(rawField ?? '').trim());
+      const field = canonicalFieldLabel(String(rawField ?? '').trim());
       const object = rawVal && typeof rawVal === 'object' ? rawVal : null;
       const source = object ?? (attrEntries.length === 1 ? cu : null);
       const meta = { ...factMetadata(source), ...(facetKey(field) === 'K_ITEMS' ? itemMetadata(source) : {}),
@@ -1116,7 +1153,6 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], bridgeMessages
 }
 
 /**
- * Extract concise knownBy actor list for any Memo 2.0 OR legacy 1.x record.
  */
 export function extractKnownBy(record) {
   if (Array.isArray(record?.knownBy) && (record.knownBy.length || (record.memo2Version === 2 && record.eventKey))) {
@@ -1134,7 +1170,6 @@ export function extractKnownBy(record) {
 }
 
 /**
- * Extract explicit infoGap / unawareness notes from Memo 2.0 or legacy awareness.
  */
 export function extractInfoGap(record) {
   if (typeof record?.infoGap === 'string' && record.infoGap.trim()) return record.infoGap.trim();
@@ -1241,7 +1276,7 @@ function projectionFacet(label) {
   if (known[0][0] === 'K_SKILL') return ['K_SKILL',label,'compound'];
 }
 
-export function canonicalLegacyFieldLabel(label) {
+export function canonicalFieldLabel(label) {
   return facetSpec(label)?.[1] ?? String(label ?? '').trim();
 }
 
@@ -1294,7 +1329,7 @@ function custodyProofs(history,latest,now) {
   return notes;
 }
 
-export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, asOf, liveFacts = [], excludeLive = false,
+export function projectCharacterFacts(factCards, { query = '', limit = 6, asOf, liveFacts = [], excludeLive = false,
   includeHistorical = false, itemChanges = [], retainedIds, projection = false } = {}) {
   const qLower = String(query ?? '').toLowerCase();
   const rows = [factCards, liveFacts].flatMap((list, source) => (list ?? [])
@@ -1414,46 +1449,35 @@ export function cleanLegacyCharacterFacts(factCards, { query = '', limit = 6, as
 }
 
 /**
- * Consolidate event-centric overwriting updates (plus Focus high-weight events)
+ * Consolidate event-centric overwriting updates
  * into ONE clean evolving Event record per real-world storyline, while keeping
  * immutable per-batch records intact for lossless batch rollback/deletion.
- * 100% backward-compatible with legacy Memo 1.x / 2.0 event archives.
  */
-export function consolidateEvolvingEvents(cards = [], { includeFocus = true, lazySummary = false, lexicon } = {}) {
+export function visitEventSeries(cards, visit, {lexicon, floorMemo=new WeakMap()}={}) {
   const rawEvents = (Array.isArray(cards) ? cards : []).filter(c =>
     c &&
     c.category === 'events' &&
     c.summaryTier !== 'macro' &&
-    !['retracted', 'superseded'].includes(c.lifecycleState) &&
-    (includeFocus || !c.isFocusArchive)
+    !['retracted', 'superseded'].includes(c.lifecycleState)
   ).flatMap(c => c.beats?.length ? c.beats : [c]);
   if (!rawEvents.length) return [];
 
   const names = subjectNames(lexicon);
-  const floorMemo = new WeakMap();
   const floorsOf = c => {
     let fl = floorMemo.get(c);
     if (!fl) {
       fl = sourceFloors(c);
-      if (!fl.length && Array.isArray(c.floorRange) && c.floorRange.length >= 2) {
-        const lo = Number(c.floorRange[0]), hi = Number(c.floorRange[1]);
-        if (Number.isInteger(lo) && Number.isInteger(hi) && hi >= lo) {
-          const cap = Math.min(hi, lo + 200);
-          fl = [];
-          for (let i = lo; i <= cap; i++) fl.push(i);
-        }
-      }
       floorMemo.set(c, fl);
     }
     return fl;
   };
   const maxFloorOf = c => {
     const fl = floorsOf(c);
-    return fl.length ? Math.max(...fl) : -1;
+    return fl.at(-1) ?? -1;
   };
   const minFloorOf = c => {
     const fl = floorsOf(c);
-    return fl.length ? Math.min(...fl) : -1;
+    return fl[0] ?? -1;
   };
 
   // Sort chronologically so parent events are registered before overwriting updates
@@ -1500,11 +1524,10 @@ export function consolidateEvolvingEvents(cards = [], { includeFocus = true, laz
     groups.get(group).push(card);
   }
 
-  return [...groups.values()].map(members => {
+  for(const members of groups.values()){
     let chosenBody = '';
     const sorted = members.sort((a, b) =>
       (maxFloorOf(a) - maxFloorOf(b)) ||
-      (Number(Boolean(a.isFocusArchive)) - Number(Boolean(b.isFocusArchive))) ||
       ((a.updatedAt ?? a.createdAt ?? 0) - (b.updatedAt ?? b.createdAt ?? 0))
     ).map(m => {
       const text = String(m.rawDescription || m.description || m.text || m.recallSummary || '').trim();
@@ -1522,8 +1545,14 @@ export function consolidateEvolvingEvents(cards = [], { includeFocus = true, laz
         ...(priorityValue(m.salience) ? { salience: priorityValue(m.salience) } : {}),
       };
     });
-    const latest = sorted.at(-1);
-    const focusMember = sorted.findLast(m => m.isFocusArchive || m.priorityTier === 'focus');
+    visit(sorted,chosenBody,names);
+  }
+}
+
+export function consolidateEvolvingEvents(cards=[],options={}){
+  const results=[],{lazySummary=false}=options;
+  visitEventSeries(cards,(sorted,chosenBody,names)=>{
+    const latest=sorted.at(-1);
     const allFloors = sorted.length === 1 ? latest.sourceFloors.slice() : [...new Set(sorted.flatMap(m => m.sourceFloors))].sort((a, b) => a - b);
     const participants = [...new Set(sorted.flatMap(m => m.participants ?? []).filter(Boolean))];
     const searchCues = [...new Set(sorted.flatMap(m => [...(m.searchCues ?? []), ...(m.tags ?? [])]).filter(Boolean))];
@@ -1537,7 +1566,7 @@ export function consolidateEvolvingEvents(cards = [], { includeFocus = true, laz
     const evolutionSteps = unique(sorted.flatMap(m => m.evolutionSteps?.length
       ? m.evolutionSteps : [m.description]));
 
-    const chosenTitle = String(latest.title || focusMember?.title || recordTitle(latest)).trim();
+    const chosenTitle = String(latest.title || recordTitle(latest)).trim();
     const summary = () => clipNarrative(chosenBody, 180, { beats: sorted, provenance: latest.provenance });
     const result = {
       ...latest,
@@ -1559,9 +1588,7 @@ export function consolidateEvolvingEvents(cards = [], { includeFocus = true, laz
       focusDialogues,
       evolutionSteps,
       eventStatus: latest.eventStatus || (latest.state === 'completed' ? '已完结' : latest.state === 'canceled' ? '已取消' : '进行中'),
-      isFocusArchive: Boolean(focusMember),
-      isFocusEvent: Boolean(focusMember),
-      priorityTier: focusMember ? 'focus' : latest.priorityTier,
+      priorityTier: latest.priorityTier,
       pinned: sorted.some(m => Boolean(m.pinned)),
       starred: sorted.some(m => Boolean(m.starred)),
       importance: sorted.length === 1 ? latest.importance : Math.max(...sorted.map(m => Number(m.importance) || 7)),
@@ -1580,77 +1607,8 @@ export function consolidateEvolvingEvents(cards = [], { includeFocus = true, laz
         set(value) { cached = value; },
       });
     }
-    return result;
-  });
+    results.push(result);
+  },options);
+  return results;
 }
 
-/**
- * Group legacy 1.x events into synthetic warm-tier macro summaries when a
- * floor window lacks native Memo 2.0 macro cards.
- */
-export function synthesizeLegacyMacroWindows(cards, { startFloor, endFloor, windowSize = 20 } = {}) {
-  const floorCache = new WeakMap();
-  const floorsOf = c => {
-    let fl = floorCache.get(c);
-    if (!fl) {
-      fl = sourceFloors(c);
-      floorCache.set(c, fl);
-    }
-    return fl;
-  };
-  const eligible = (cards ?? []).flatMap(c => c.beats?.length ? c.beats : [c]).filter(c => {
-    if (c.category !== 'events' || c.isFocusArchive) return false;
-    const floors = floorsOf(c);
-    if (!floors.length) return false;
-    const maxF = Math.max(...floors);
-    return maxF >= startFloor && maxF <= endFloor;
-  });
-  if (!eligible.length) return [];
-
-  const buckets = new Map();
-  for (const card of eligible) {
-    const maxF = Math.max(...floorsOf(card));
-    const bucketKey = Math.floor(maxF / Math.max(5, windowSize));
-    if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
-    buckets.get(bucketKey).push(card);
-  }
-
-  return [...buckets.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([, group]) => {
-      const sorted = [...group].sort((a, b) => {
-        const fa = Math.min(...floorsOf(a)), fb = Math.min(...floorsOf(b));
-        return fa - fb;
-      });
-      // Keep top-importance or chronological key events to form a rich, lossless batch arc
-      const picked = sorted.length <= 5
-        ? sorted
-        : [...sorted]
-          .sort((a, b) => Number(Boolean(b.provenance?.linked)) - Number(Boolean(a.provenance?.linked))
-            || (b.salience ?? 3) - (a.salience ?? 3)
-            || (b.importanceLevel ?? 3) - (a.importanceLevel ?? 3)
-            || (b.importance ?? 7) - (a.importance ?? 7))
-          .slice(0, 5)
-          .sort((a, b) => Math.min(...floorsOf(a)) - Math.min(...floorsOf(b)));
-      const participants = [...new Set(picked.flatMap(e => e.participants ?? []))].slice(0, 10);
-      const locations = [...new Set(picked.map(e => String(e.location ?? '').trim()).filter(Boolean))].slice(0, 4);
-      const times = [...new Set(picked.map(e => narrativeText(e.temporal?.occurredAt ?? e.temporal)).filter(Boolean))];
-      const timeRange = times.length >= 2 ? `${times[0]} 至 ${times.at(-1)}` : (times[0] || '');
-      const summary = picked.map(e => {
-        const title = recordTitle(e);
-        const clipped = clipNarrative(e.description || e.recallSummary || '', 100);
-        return title && !clipped.startsWith(title) ? `【${title}】${clipped}` : clipped;
-      }).join('\n');
-      const allFloors = picked.flatMap(floorsOf);
-      return {
-        id: `legacy-macro-${Math.min(...allFloors)}-${Math.max(...allFloors)}`,
-        synthetic: true,
-        floorRange: [Math.min(...allFloors), Math.max(...allFloors)],
-        time: timeRange,
-        location: locations.join('、'),
-        participants,
-        summary,
-        cardIds: picked.map(e => e.id),
-      };
-    });
-}

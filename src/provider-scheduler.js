@@ -68,7 +68,8 @@ export function createProviderScheduler({requestsPerMinute=()=>0,now=()=>Date.no
     const spacingUntil=lane.lastStart===null?0:lane.lastStart+minimumInterval;
     const rateUntil=Math.max(rpmUntil,spacingUntil);
     const until=Math.max(rateUntil,lane.cooldownUntil);
-    const busy=lane.active.size>0;
+    const parallel=selected?.windowGroup&&[...lane.active].every(x=>x.windowGroup===selected.windowGroup);
+    const busy=lane.active.size>=(parallel?3:1);
     const reason=selectedIndex<0?'queue_foreground':busy?'queue_busy':until>now()?(lane.cooldownUntil>=rateUntil?'queue_cooldown':'queue_rpm'):null;
     if(reason){
       lane.pending.forEach((item,i)=>{
@@ -117,13 +118,13 @@ export function createProviderScheduler({requestsPerMinute=()=>0,now=()=>Date.no
   return {
     cancelAll,
     setForeground(value){foreground=Boolean(value);for(const lane of lanes.values())pump(lane);},
-    acquire(key,{signal,onWait,rpmLimit=0,minIntervalMs=0,priority=0,bypassForeground=false}={}){
+    acquire(key,{signal,onWait,rpmLimit=0,minIntervalMs=0,priority=0,bypassForeground=false,windowGroup}={}){
       if(disposed||signal?.aborted)return Promise.reject(canceled());
       sweep();
       let lane=lanes.get(key);
       if(!lane){lane={active:new Set(),pending:[],starts:[],lastStart:null,cooldownUntil:0,failures:0,stop:null};lanes.set(key,lane);}
       return new Promise((resolve,reject)=>{
-        const item={signal,onWait,rpmLimit,minIntervalMs,priority,bypassForeground:bypassForeground===true,
+        const item={signal,onWait,rpmLimit,minIntervalMs,priority,windowGroup,bypassForeground:bypassForeground===true,
           resolve,reject,queuedAt:now()};
         item.abort=()=>{const i=lane.pending.indexOf(item);if(i<0)return;lane.pending.splice(i,1);signal?.removeEventListener('abort',item.abort);reject(canceled());pump(lane);};
         signal?.addEventListener('abort',item.abort,{once:true});lane.pending.push(item);lane.pending.sort((a,b)=>b.priority-a.priority);pump(lane);

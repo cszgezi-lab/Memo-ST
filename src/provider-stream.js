@@ -173,7 +173,8 @@ export function createEventStreamFraming(onData){
 }
 // One decoder for byte streams and native buffered SSE. No partial answer is
 // exposed to the business layer; errors can terminate an open connection early.
-export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
+export function createChatEventStreamParser({allowUnmarkedJson=false,summary=false}={}){
+  let firstTokenAt;
   let done=false,finish=null,usage,model,chunks=0,refusal='',tool=null;
   const content=[];
   let native='',nativeStop=false,chat=false;
@@ -281,7 +282,9 @@ export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
     chat=true;
     const choice=value.choices[0];
     if(!choice||typeof choice!=='object'||choice.index!==undefined&&choice.index!==0)invalid();
-    checkOutputEnvelope(choice);
+    if (summary && /^(?:length|max_tokens|max_output_tokens)$/i.test(choice.finish_reason ?? choice.finishReason)) {
+      checkOutputEnvelope({ ...choice, finish_reason: null, finishReason: null });
+    } else checkOutputEnvelope(choice);
     const rawReason=choice.finish_reason??choice.finishReason;
     const reason=typeof rawReason==='string'&&(!rawReason.trim()||/^(?:null|none)$/i.test(rawReason.trim()))?null:rawReason;
     const delta=choice.delta??choice.message??(reason!=null||value.usage||Object.keys(choice).every(k=>['index','delta','finish_reason','finishReason','logprobs'].includes(k))?{}:null);
@@ -289,7 +292,7 @@ export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
     if(!delta||typeof delta!=='object'||Array.isArray(delta)||delta.function_call!=null&&!emptyLegacyCall(delta.function_call))invalid();
     const text=visible(delta.content);
     if(finish&&text)invalid();
-    if(text)content.push(text);
+    if (text) { firstTokenAt ??= Date.now(); content.push(text); }
     if(delta.tool_calls!=null){
       if(!Array.isArray(delta.tool_calls)||delta.tool_calls.length>1)invalid('stream_invalid',{streamChunks:chunks});
       for(const part of delta.tool_calls){
@@ -343,7 +346,7 @@ export function createChatEventStreamParser({allowUnmarkedJson=false}={}){
     if((typeof finish!=='string'||!finish.trim())&&!jsonComplete&&!yamlFenceComplete)dropped();
     if(!text.trim()&&!tool)dropped();
     if(tool&&finish!=='tool_calls'&&finish!=='function_call'&&finish!=='stop'&&finish!=='length'&&finish!=='content_filter')invalid('stream_invalid',{streamChunks:chunks});
-    return {object:'chat.completion',...(model?{model}:{}),choices:[{index:0,message:{role:'assistant',content:text,...(tool?{tool_calls:[tool]}:{}),...(refusal?{refusal}:{})},finish_reason:finish}],...tokenUsage({usage}),_shiyiStream:{streaming:true,streamChunks:chunks}};
+    return {object:'chat.completion',...(model?{model}:{}),choices:[{index:0,message:{role:'assistant',content:text,...(tool?{tool_calls:[tool]}:{}),...(refusal?{refusal}:{})},finish_reason:finish}],...tokenUsage({usage}),_shiyiStream:{streaming:true,streamChunks:chunks,firstTokenAt}};
   }};
 }
 export function parseChatEventStream(text){const parser=createChatEventStreamParser();parser.push(text);return parser.finish();}

@@ -426,11 +426,11 @@ export async function prepareRecallIndex(cache, cards, settings, { scopeKey, rev
   return cache.prepare(selected, { scopeKey, revision: { snapshot: revision, persona: settings.personaEnabled, performance: settings.performanceEnabled, knowledge: settings.knowledgeEnabled,journal:settings.journalEnabled,reading:settings.narrativeExtraction??'' }, k1: settings.bm25K1, b: settings.bm25B, signal });
 }
 
-export async function recallMemory(cards, query, settings, { vectorAdapter = null, reranker = null, signal, indexCache = null, scopeKey, revision, dictionary = null, focusQuery = query, sceneContext = '', dossierPeople = [], playerName = '', playerSpeaker = '', castingOverrides = {}, customModules = [], starredFloors = [], directoryOverrides = {}, excludeCardIds = null, includeDirectory = true, liveChat = null, deliveredState = null, triggeredCast = [], triggeredPairs = [], triggeredTopics = [] } = {}) {
+export async function recallMemory(cards, query, settings, { reranker = null, signal, indexCache = null, scopeKey, revision, dictionary = null, focusQuery = query, sceneContext = '', dossierPeople = [], playerName = '', playerSpeaker = '', castingOverrides = {}, customModules = [], starredFloors = [], directoryOverrides = {}, excludeCardIds = null, includeDirectory = true, liveChat = null, deliveredState = null, triggeredCast = [], triggeredPairs = [], triggeredTopics = [] } = {}) {
   if (settings.sceneClock) settings = { ...settings, storyDate: settings.sceneClock.status === 'known' ? settings.sceneClock.date ?? '' : '' };
   throwIfAborted(signal);
   let index = null;
-  if (indexCache && !vectorAdapter && !reranker) {
+  if (indexCache && !reranker) {
     if (typeof scopeKey !== 'string' || !scopeKey || revision === undefined) throw new Error('recall cache requires scope and snapshot revision');
     const ids = new Set();
     for (const card of selectRecallCards(cards, settings, { projectSource: false })) {
@@ -438,13 +438,7 @@ export async function recallMemory(cards, query, settings, { vectorAdapter = nul
       ids.add(card.id);
     }
   }
-  if (vectorAdapter || reranker) {
-    index = indexCache
-      ? (await prepareRecallIndex(indexCache, cards, settings, { scopeKey, revision, signal })).index
-      : new LocalBM25Index(await selectRecallCardsAsync(cards, settings, { signal }), { k1: settings.bm25K1, b: settings.bm25B });
-  }
   return recallMemoryMemo2(cards, query, settings, {
-    vectorAdapter,
     reranker,
     signal,
     index,

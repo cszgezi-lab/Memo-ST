@@ -24,7 +24,7 @@ export function geminiModel(value){
 export function geminiEndpoint(base,resource,{model,stream}={}){
   const url=geminiBase(base);
   if(resource==='models')return url+'/models';
-  if(resource!=='chat'&&resource!=='chatCompletions')throw invalidProfile('Gemini 原生连接用于聊天模型，请单独配置向量和重排');
+  if(resource!=='chat'&&resource!=='chatCompletions')throw invalidProfile('Gemini 原生连接用于聊天模型，请单独配置重排');
   return url+'/models/'+geminiModel(model)+(stream===true?':streamGenerateContent?alt=sse':':generateContent');
 }
 
@@ -119,8 +119,8 @@ function mappedFinish(reason,hasTool){
 
 /** TT may forward Gemini frames or emit its own OpenAI error frame. Convert
  * each Gemini data event and keep the existing stream completion checks. */
-export function createGeminiEventStreamParser(){
-  const parser=createChatEventStreamParser();
+export function createGeminiEventStreamParser({summary=false}={}){
+  const parser=createChatEventStreamParser({summary});
   let protocol=null,hasTool=false;
   const send=value=>parser.push('data: '+JSON.stringify(value)+'\n\n');
   const framing=createEventStreamFraming(data=>{
@@ -153,7 +153,7 @@ export function createGeminiEventStreamParser(){
       hasTool=true;
       send({choices:[{index:0,delta:{...(text?{content:text}:{}),tool_calls:[{index:0,id:call.id??'gemini-call-0',type:'function',function:{name:call.name,arguments:JSON.stringify(call.args)}}]}}]});
     }else if(text)send({choices:[{index:0,delta:{content:text}}]});
-    checkOutputEnvelope(candidate);
+    checkOutputEnvelope(summary && candidate?.finishReason === 'MAX_TOKENS' ? {...candidate,finishReason:null} : candidate);
     const reason=candidate?.finishReason??candidate?.finish_reason;
     const blockReason=value.promptFeedback?.blockReason;
     const finish=blockReason&&blockReason!=='BLOCK_REASON_UNSPECIFIED'?'content_filter':mappedFinish(reason,hasTool);

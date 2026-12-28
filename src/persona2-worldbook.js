@@ -20,7 +20,7 @@ import { mvuContext } from './product-custom-modules.js';
 import { foldName, personaIdentity, personaSharedTitle, personaCategoryTitle } from './persona-identity.js';
 import { isStandardPersonaYaml, parsePersona2Yaml, renderPersonaGlobalYaml } from './persona2-yaml.js';
 
-const RAW_EJS_SCRIPT_RE = /<%|%>|\b(?:getvar|setvar|getwi|include)\s*\(|<!--\s*dw-final:\d+:stage\s*-->|<!--\s*\[EJS\b|\{\{\s*(?:format_message_variable|getvar|setvar|get_message_variable)\b|<(?:UpdateVariable|JSONPatch|mvu_update_rules|mvu_card_contract|status_current_variable|rpg_rules|npc_dossier|ability_record|equipment_record|current_local_context|worldline_override|canon_reference_identity)\b/iu;
+const RAW_EJS_SCRIPT_RE = /<%|%>|\b(?:getvar|setvar|getwi|include)\s*\(|<!--\s*\[EJS\b|\{\{\s*(?:format_message_variable|getvar|setvar|get_message_variable)\b/iu;
 const SYSTEM_OR_STAGE_TITLE_RE = /(?:\[|【)\s*(?:体系|规则|規則|RPG规则|数据接口|數據接口|核心(?:[·・]常驻)?|当前资料|當前資料|系统|系統|状态|狀態|世界(?:观|觀|线|線)?|地图|地圖|势力|勢力|阶段|階段|能力|功法|道具|物品|装备|裝備|事件|剧情|劇情|初始化|变量|變量|指令|模板|协议|人物关系|人物關係)\s*(?:\]|】)|^(?:变量列表|状态栏|系统规则|世界总纲)$|(?:^|\n)\s*\[阶段解锁/iu;
 const CHARACTER_TITLE_PREFIX_RE = /^(?:\[|【)\s*(?:人物|角色|人设|人設|NPC|npc|档案|檔案|核心人物|配角|主角)\s*(?:\]|】)\s*(.+)$/u;
 const PERSONAL_HINT_RE = /人物|角色|人设|人設|档案|檔案|外貌|性格|口吻|语料|語料|衣着|衣著|爱好|愛好|属性|屬性|profile|appearance/iu;

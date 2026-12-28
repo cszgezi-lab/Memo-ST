@@ -43,15 +43,14 @@ export function eventMemoryHTML(ev, open = false) {
   const beats = ev.beats?.length > 1 ? ev.beats : [ev];
   const body = beats.length > 1
     ? beats.map(row => '<div class="memo-memory-beat" data-memory-id="' + esc(row.id) + '"><div class="memo-narrative memo-macro-summary">' + esc(plainMemory(row.description || row.recallSummary)) + '</div>'
-        + (row.isFocusArchive || row.readonly ? '' : memoryActions(row.id)) + '</div>').join('')
+        + (row.readonly ? '' : memoryActions(row.id)) + '</div>').join('')
     : '<div class="memo-memory-beat" data-memory-id="' + esc(ev.id) + '"><div class="memo-narrative memo-macro-summary">' + esc(plainMemory(ev.description || ev.recallSummary)) + '</div>'
-        + (ev.isFocusArchive || ev.readonly ? '' : memoryActions(ev.id)) + '</div>';
+        + (ev.readonly ? '' : memoryActions(ev.id)) + '</div>';
   return '<details class="memo-card memo-event-card memo-memory-card" data-memory-id="' + esc(ev.eventKey || ev.id) + '"'
-    + (ev.isFocusEvent ? ' data-focus-event="true"' : '') + (ev.pinned ? ' data-pinned="true"' : '') + (open ? ' open' : '') + '>'
+    + (ev.pinned ? ' data-pinned="true"' : '') + (open ? ' open' : '') + '>'
     + '<summary>'
     + '<div class="memo-event-head">'
     + (ev.user_authored ? '<span class="memo-tag">手记</span>' : '')
-    + (ev.isFocusEvent ? '<span class="memo-tag">' + (ev.pinned ? '置顶重点' : '重点') + '</span>' : '')
     + '<span class="memo-tag">' + esc(ev.eventStatus || '进行中') + '</span>'
     + '<strong>' + esc(plainMemory(ev.title || recordTitle(ev))) + '</strong>'
     + '</div>'
@@ -120,7 +119,7 @@ export function mountMemo2Timeline({ panel, app, run, host } = {}) {
     const q = ($('[data-timeline-search]')?.value ?? '').trim().toLocaleLowerCase();
     const filtered = cachedEvents
       .filter(ev => {
-        if (filter === 'focus') return Boolean(ev.isFocusEvent || ev.isFocusArchive || ev.pinned);
+        if (filter === 'focus') return Boolean(ev.pinned);
         if (filter === 'completed') return ev.eventStatus === '已完结' || ev.eventStatus === '已取消';
         if (filter === 'active') return ev.eventStatus !== '已完结' && ev.eventStatus !== '已取消';
         return true;

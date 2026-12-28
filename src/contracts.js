@@ -1,5 +1,5 @@
 import { ValidationError } from './errors.js';
-import { bindOriginalSource } from './source-recall-evidence.js';
+import { bindOriginalSource,prepareOriginalSource } from './source-recall-evidence.js';
 import { validationDetails, valueType } from './validation-diagnostics.js';
 import { normalizeTerms, normalizeTags,enrichRetrievalMetadata } from './product-dictionary.js';
 import { bindCharacterDetails,bindDialogueSources } from './event-consolidation.js';
@@ -15,7 +15,7 @@ import {
   isPlainObject,
   makeId,
   normalizeText,
-  sha256,
+  sha256, sha256Async,
   stableStringify,
   uniqueStrings,
 } from './utils.js';
@@ -476,6 +476,16 @@ function bindEvidenceRef(ref, candidates, field) {
  * Bind model business fields to host-owned execution metadata.  Model values
  * for scope/operationId/expectedRevision are deliberately ignored.
  */
+const preparedTimelines=new WeakMap();
+export async function prepareBindingSources(child){
+  const messages=[...child.sourceMessages,...child.bridgeMessages];
+  const sourceTexts=Object.freeze(messages.map(({id:sourceId,fragmentId,text})=>Object.freeze({sourceId,fragmentId,text})));
+  const sourceFloorIndices=Object.freeze(messages.map(({id:sourceId,fragmentId,index})=>Object.freeze({sourceId,fragmentId,index})));
+  const pending=sourceTexts.slice(0,child.sourceMessages.length).map(prepareOriginalSource);
+  preparedTimelines.set(sourceTexts,{sourceFloorIndices,timeline:sourceTimeline(sourceTexts,sourceFloorIndices)});
+  await Promise.all(pending);
+  return {sourceTexts,sourceFloorIndices};
+}
 export function bindDraftBundle(modelOutput, {
   scope,
   operationId,
@@ -499,7 +509,8 @@ export function bindDraftBundle(modelOutput, {
   const source = isPlainObject(modelOutput) ? modelOutput : {};
   validateRawBundleShape(source);
   const boundEvidenceRefs = normalizeSourceRefs(sourceRefs);
-  const timeline=sourceTimeline(sourceTexts,sourceFloorIndices);
+  const prior=preparedTimelines.get(sourceTexts);
+  const timeline=prior?.sourceFloorIndices===sourceFloorIndices?prior.timeline:sourceTimeline(sourceTexts,sourceFloorIndices);
   const evidenceBySource = new Map();
   for (const ref of boundEvidenceRefs) {
     const list = evidenceBySource.get(ref.sourceId) ?? [];
@@ -1054,10 +1065,16 @@ export function validateSummaryBatch(batch) {
   return { valid: errors.length === 0, errors };
 }
 
-export function splitSummaryBatch(batch, { maxInputUnits = 12000, groups = null, measureUnits = null } = {}) {
+export const splitSummaryBatch=(batch,options)=>planChildren(batch,options,sha256);
+export async function planSummaryChildren(batch,options){
+  const children=planChildren(batch,options,sha256Async);
+  await Promise.all(children.map(async c=>{c.sourceRevision=await c.sourceRevision}));
+  return children;
+}
+function planChildren(batch, { maxInputUnits = 12000, groups = null, measureUnits = null } = {},digest) {
   const check = validateSummaryBatch(batch);
   if (!check.valid) throw new ValidationError('invalid SummaryBatch', check.errors);
-  const messages = batch.sourceMessages;
+  const {sourceMessages:messages,coverage,...metadata}=batch;
   const limit = Math.max(1, Number(maxInputUnits) || 12000);
   const children = [];
   let current = [];
@@ -1068,15 +1085,14 @@ export function splitSummaryBatch(batch, { maxInputUnits = 12000, groups = null,
     const last = current[current.length - 1];
     const childIndex = children.length;
     children.push({
-      ...clone(batch),
+      ...clone(metadata),
       operationId: `${batch.operationId}/child-${childIndex + 1}`,
       expectedRevision: batch.expectedRevision + childIndex,
       parentOperationId: batch.operationId,
-      parentRange: clone(batch.parentRange),
       childRange: { startIndex: first.index, endIndex: last.index, childIndex, totalChildren: null },
       sourceMessages: clone(current),
       coverage: {
-        ...clone(batch.coverage),
+        ...clone(coverage),
         sourceRefs: current.map((message) => ({ sourceId: message.id, version: message.version, hash: message.hash, contentHash: message.contentHash, fragmentId: message.fragmentId })),
         processed: [],
       },
@@ -1113,27 +1129,16 @@ export function splitSummaryBatch(batch, { maxInputUnits = 12000, groups = null,
     }
   }
   flush();
-  for (const child of children) {
-    child.childRange.totalChildren = children.length;
-    child.sourceRevision = sha256({
-      scope: child.scope,
-      parentRange: child.parentRange,
-      sourceMessages: child.sourceMessages.map((message) => ({ id: message.id, role: message.role, text: message.text, version: message.version, hash: message.hash, contentHash: message.contentHash, fragmentId: message.fragmentId })),
-      bridgeMessages: (child.bridgeMessages ?? []).map((message) => ({ id: message.id, role: message.role, text: message.text, version: message.version, hash: message.hash, contentHash: message.contentHash, fragmentId: message.fragmentId })),
-    });
-  }
-  for (let index = 1; index < children.length; index += 1) {
-    const previous = children[index - 1].sourceMessages.at(-1);
-    children[index].bridgeMessages = [
-      ...clone(batch.bridgeMessages ?? []),
-      { ...clone(previous), contextOnly: true },
-    ];
-    children[index].sourceRevision = sha256({
-      scope: children[index].scope,
-      parentRange: children[index].parentRange,
-      sourceMessages: children[index].sourceMessages.map((message) => ({ id: message.id, role: message.role, text: message.text, version: message.version, hash: message.hash, contentHash: message.contentHash, fragmentId: message.fragmentId })),
-      bridgeMessages: children[index].bridgeMessages.map((message) => ({ id: message.id, role: message.role, text: message.text, version: message.version, hash: message.hash, contentHash: message.contentHash, fragmentId: message.fragmentId })),
-    });
+  const revisionRow=({id,role,text,version,hash,contentHash,fragmentId})=>({id,role,text,version,hash,contentHash,fragmentId});
+  for(const [index,child] of children.entries()){
+    child.childRange.totalChildren=children.length;
+    if (index) {
+      const preceding = [...(batch.bridgeMessages ?? []), ...children[index-1].bridgeMessages ?? [], ...children[index-1].sourceMessages];
+      const unique = new Map(preceding.filter(message => message.index < child.sourceMessages[0].index).map(message => [message.index, message]));
+      child.bridgeMessages = [...unique.values()].slice(-2).map(message => ({...clone(message),contextOnly:true}));
+    }
+    child.sourceRevision=digest({scope:child.scope,parentRange:child.parentRange,
+      sourceMessages:child.sourceMessages.map(revisionRow),bridgeMessages:(child.bridgeMessages??[]).map(revisionRow)});
   }
   if (children.length === 1) {
     children[0].operationId = batch.operationId;

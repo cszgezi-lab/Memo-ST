@@ -56,9 +56,9 @@ const DEFAULT_USER_EXTRACTORS = {
     enabled: true,
     mode: 'keep',
     weight: 0.8,
-    include: /<time_format>([\s\S]*?)<\/time_format>/i,
+    include: /<time>([\s\S]*?)<\/time>/i,
     fallback: /时间[：:]\s*([^\n]+)/i,  // 摘要里的"时间："行
-    note: '<time_format>...</time_format>，缺则从摘要里抓"时间："',
+    note: '<time>...</time>，缺则从摘要里抓"时间："',
   },
 
   // ④ 摘要（详情折叠）
@@ -84,7 +84,7 @@ const DEFAULT_USER_EXTRACTORS = {
     enabled: true,
     mode: 'drop',                   // ← 默认 drop，不注入
     weight: 0.0,
-    include: /<konatan_planning~>([\s\S]*?)<\/konatan_planning~>/i,
+    include: /<think>([\s\S]*?)<\/think>/i,
     note: '默认丢弃；如需保留作为参考，改 mode 为 keep、weight 0.0',
   },
 
@@ -176,7 +176,7 @@ const PROMPT_LABELS = {
       { name: 'AI <htmlcontent> UI', weight: 0.6 },
       { name: 'AI <summary> 摘要', weight: 0.5 },
       { name: 'AI <tucao>/<options>', weight: 0.3 },
-      { name: 'AI <konatan_planning~> 思维链', weight: 0.0 },
+      { name: 'AI <think> 思维链', weight: 0.0 },
       { name: 'UPDATE / 破甲尾部', weight: 0.0 },
     ],
     rules: [
@@ -184,7 +184,7 @@ const PROMPT_LABELS = {
       '- 用户（<user>）的直接台词、动作、内心独白是最高优先级的事实来源',
       '- 优先按"用户做了什么 / 说了什么 / 想了什么"组织总结',
       '- AI 复述 / 转述过的内容只作参考，不要当独立事实',
-      '- 时间、地点从 time_format / 摘要里抓，没有则记"未指定"',
+      '- 时间、地点从 time / 摘要里抓，没有则记"未指定"',
     ],
     dropLabel: '已丢弃',
   },
@@ -199,7 +199,7 @@ const PROMPT_LABELS = {
       { name: 'AI <htmlcontent> UI', weight: 0.6 },
       { name: 'AI <summary> 要約', weight: 0.5 },
       { name: 'AI <tucao>/<options>', weight: 0.3 },
-      { name: 'AI <konatan_planning~> 思考連鎖', weight: 0.0 },
+      { name: 'AI <think> 思考連鎖', weight: 0.0 },
       { name: 'UPDATE / 破甲末尾', weight: 0.0 },
     ],
     rules: [
@@ -207,7 +207,7 @@ const PROMPT_LABELS = {
       '- ユーザー（<user>）の直接のセリフ・動作・内心は最優先の事実',
       '- 「ユーザーが何をした/言った/考えたか」を軸に要約',
       '- AI の言い換え・描写は参考のみ、独立事実としない',
-      '- 時間・場所は time_format / 要約から取得。無ければ「未指定」',
+      '- 時間・場所は time / 要約から取得。無ければ「未指定」',
     ],
     dropLabel: '破棄済',
   },

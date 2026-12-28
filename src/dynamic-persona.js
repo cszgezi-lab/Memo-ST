@@ -25,7 +25,7 @@ import {
   canceled,
   currentPersonaProfiles,
   personaBatchKey,
-  migrateLegacyV1Data,
+  restorePersonaState,
   createPersonaWorldbookSync,
 } from './persona2-worldbook-sync.js';
 import { createPersonaSculptor } from './persona2-sculptor.js';
@@ -144,10 +144,9 @@ export function createDynamicPersona({
   }
 
   function publishedState() {
-    const { profiles: _profiles, legacyV1Profiles, ...rest } = data;
+    const { profiles: _profiles, ...rest } = data;
     return {
       ...clone(rest),
-      legacyV1Count: Array.isArray(legacyV1Profiles) ? legacyV1Profiles.length : 0,
       profiles: publishedProfiles(),
       ...view,
       busy: Boolean(job || manualOwner),
@@ -305,7 +304,7 @@ export function createDynamicPersona({
     checkGeneration(token);
     check(bound);
     if (saved && saved.version !== 1) throw new Error('人物档案版本无法读取，未覆盖');
-    data = migrateLegacyV1Data(saved);
+    data = restorePersonaState(saved);
     if (data.manualPlan?.status === 'running') data.manualPlan = interruptedPlan(data.manualPlan);
     data = finishManualState(data);
     paused = Boolean(data.paused);
@@ -367,7 +366,7 @@ export function createDynamicPersona({
       check(bound);
       const saved = await bound.read('dynamic-persona', null);
       check(bound);
-      data = migrateLegacyV1Data(saved);
+      data = restorePersonaState(saved);
       paused = Boolean(data.paused);
       ready = true;
       view = { ...view, status: paused ? 'paused' : 'ready', message: '已重新读取动态人设档案' };
@@ -807,6 +806,7 @@ export function createDynamicPersona({
       aliases: aliasText,
       identity: recallIdentity(available, dict, aliasText),
       sceneQuery: query,
+      cleaning: {autoStripRpgBlocks:settings().autoStripRpgBlocks, stripBilingual:settings().stripBilingual, extraExcludedTags:settings().excludedTags},
       playerSpeaker: playerSpeaker || playerName(),
       replacedWorldbookIds,
       canonPresent,
@@ -874,7 +874,7 @@ export function createDynamicPersona({
   }
 
   // Harmless no-op shims for retired v1 refinement/factualReview/legacy batch APIs
-  const noopAsync = async () => ({ status: 'retired', message: '旧版 1.x 功能已随动态人设 2.0 架构重构下线' });
+  const noopAsync = async () => ({ status: 'retired', message: '请在动态人设 2.0 中管理人物' });
   const noop = () => {};
 
   return {

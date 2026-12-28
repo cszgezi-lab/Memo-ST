@@ -2,16 +2,15 @@ import {clone,sha256,sha256Async,stableStringify,makeId,yieldLocalWork} from './
 import {scopeKey,normalizeScope} from './contracts.js';
 import {MemoryRepository} from './repository.js';
 import {losslessStore,verifiedWrite} from './reliable-storage.js';
-import {optionalLegacyRead} from './memo-legacy-memory.js';
+import {readOptionalEntry} from './optional-store.js';
 import {normalizeHostMessage} from './product-host-adapters.js';
 import {memoStorageLock} from './memo-storage-lock.js';
 import {summaryFrontier,summaryOrigin} from './product-auto-summary.js';
 import {applyPersonaCasting} from './persona-casting.js';
 import {savedBatchOperation} from './product-batches.js';
-import {decodeVectorDocumentAsync} from './product-vector-storage.js';
 
-const NS='shiyi-memory-archives',MEMORY='shiyi-product-memory',WORK='shiyi-product-workspace';
-const roots=['ui','hidden','auto-progress','summary-batches','dynamic-persona','vector-excluded','event-merge-decisions-v1','memory-quality-v1','memory-retrospective-v1','custom-mvu-snapshots','focus-archives-v1','starred-floors-v1','directory-overrides-v1'];
+const NS='shiyi-memory-archives-3.0',MEMORY='shiyi-product-memory',WORK='shiyi-product-workspace';
+const roots=['ui','hidden','auto-progress','summary-batches','dynamic-persona','event-merge-decisions-v1','memory-quality-v1','memory-retrospective-v1','custom-mvu-snapshots','focus-archives-v1','starred-floors-v1','directory-overrides-v1'];
 const versionFields=new Set(['versionId','baseVersionId','archiveId','appliedVersionId']);
 const fail=message=>Object.assign(new Error(message),{code:'MEMORY_ARCHIVE_INVALID'});
 const addressKey=a=>stableStringify([a.namespace,a.key]);
@@ -27,7 +26,7 @@ export function archiveBranchStore(global,branchId){
  if(!/^[a-f0-9]{32}$/.test(branchId))throw fail('档案分支标识无效');
  const a=args=>({namespace:NS+'-'+branchId,key:`data-${sha256([args.namespace,args.key])}`});
  return Object.freeze({
-  getJson:args=>global.getJson(a(args)),tryGetJson:args=>optionalLegacyRead(global,a(args)),
+  getJson:args=>global.getJson(a(args)),tryGetJson:args=>readOptionalEntry(global,a(args)),
   setJson:args=>global.setJson({...a(args),value:args.value}),deleteJson:args=>global.deleteJson(a(args)),
  });
 }
@@ -59,16 +58,15 @@ function savedRows(rows,view){return rows.map(b=>{
  return active?{...b,status:'saved',operationId:operation,savedOperationId:operation,...(b.operationId!==operation?{archivePreviousAttempt:b.operationId}:{}),error:null}:b;
 });}
 
-export async function collectArchiveDocuments(store,scope,check=()=>{},vectorKeys=[]){
+export async function collectArchiveDocuments(store,scope,check=()=>{}){
  store=losslessStore(store);const entries=new Map(),queue=[],ops=new Set(),seen=new Set();
  const add=(namespace,key,required=false)=>{if(typeof key!=='string'||key.length>600)throw fail('档案引用无效');queue.push({namespace,key,required});};
  const op=id=>{if(typeof id!=='string'||!id||ops.has(id))return;ops.add(id);add(MEMORY,keyOf('operation',id));};
- const scan=(v,optionalVersions=false)=>{if(!v||typeof v!=='object')return;if(Array.isArray(v)){v.forEach(item=>scan(item,optionalVersions));return;}for(const[k,x]of Object.entries(v)){if(['operationId','savedOperationId','previousOperation'].includes(k))op(x);if(k==='attempts'&&Array.isArray(x))x.forEach(op);if(versionFields.has(k)&&typeof x==='string'&&x)add(WORK,workKey(scope,x),!(optionalVersions||/^persona-v2-/i.test(x)||k==='versionId'&&Number.isSafeInteger(v.startIndex)&&Number.isSafeInteger(v.endIndex)));if(k==='batchSnapshotId'&&typeof x==='string'&&x)add(WORK,workKey(scope,x),false);scan(x,optionalVersions||k==='legacyV1Profiles');}
+ const scan=(v,optionalVersions=false)=>{if(!v||typeof v!=='object')return;if(Array.isArray(v)){v.forEach(item=>scan(item,optionalVersions));return;}for(const[k,x]of Object.entries(v)){if(['operationId','savedOperationId','previousOperation'].includes(k))op(x);if(k==='attempts'&&Array.isArray(x))x.forEach(op);if(versionFields.has(k)&&typeof x==='string'&&x)add(WORK,workKey(scope,x),!(optionalVersions||/^persona-v2-/i.test(x)||k==='versionId'&&Number.isSafeInteger(v.startIndex)&&Number.isSafeInteger(v.endIndex)));if(k==='batchSnapshotId'&&typeof x==='string'&&x)add(WORK,workKey(scope,x),false);scan(x,optionalVersions);}
   if(Number.isSafeInteger(v.startIndex)&&Number.isSafeInteger(v.endIndex))add(WORK,workKey(scope,`persona-result-${v.startIndex}-${v.endIndex}`));
   if(v.id&&Array.isArray(v.items)){for(const item of v.items)add(WORK,workKey(scope,`persona-result-${v.id}-${item.startIndex}-${item.endIndex}`));for(const p of ['persona-manual-archive-','persona-rebuild-archive-'])add(WORK,workKey(scope,p+v.id));}
  };
  add(MEMORY,memoryPointer(scope));for(const root of roots)add(WORK,workKey(scope,root));
- for(const key of vectorKeys){if(!/^vectors-[a-f0-9]{20}$/.test(key))throw fail('向量缓存标识无效');for(const name of [key,key+'-jobs-v1',key+'-rebuild-v1',key+'-response-jobs-v1'])add(WORK,workKey(scope,name));}
  let chars=0;
  while(queue.length){
   const batch=[];
@@ -78,14 +76,13 @@ export async function collectArchiveDocuments(store,scope,check=()=>{},vectorKey
    seen.add(id);batch.push({a,id,required});
   }
   await check();
-  const results=await Promise.all(batch.map(({a})=>optionalLegacyRead(store,a)));
+  const results=await Promise.all(batch.map(({a})=>readOptionalEntry(store,a)));
   await check();
   for(const [{a,id,required},row] of batch.map((entry,index)=>[entry,results[index]])){
    if(!row.found){if(required)throw fail('档案依赖缺失，原成果保留');continue;}
   chars+=stableStringify(row.value).length;if(chars>256*1024*1024||entries.size>20000)throw fail('档案超过本次导出容量');entries.set(id,{...a,value:row.value});
   if(a.namespace===MEMORY&&a.key===memoryPointer(scope)&&row.value.manifestRef)add(MEMORY,row.value.manifestRef,true);
   if(a.namespace===MEMORY&&row.value?.kind==='memory-manifest')for(const ref of row.value.chunks??[])add(MEMORY,ref.key,true);
-  if(a.namespace===WORK){const name=a.key.slice(workKey(scope,'').length);if(name.startsWith('vectors-')){const decoded=await decodeVectorDocumentAsync(name,row.value);if(decoded?.kind==='shiyi-vector-index'&&decoded.version===2)for(const entry of Object.values(decoded.entries??{}))for(const part of entry.parts??[])add(WORK,workKey(scope,part.key),true);}}
    const isPersonaV2=a.namespace===WORK&&((a.key===workKey(scope,'dynamic-persona')&&row.value?.engineVersion===2)||(typeof row.value?.kind==='string'&&row.value.kind.startsWith('persona2-')));
    scan(row.value,isPersonaV2);
   }
@@ -97,7 +94,7 @@ export async function collectArchiveDocuments(store,scope,check=()=>{},vectorKey
  for(let offset=0;offset<documents.length;offset+=4){
   await check();
   await Promise.all(documents.slice(offset,offset+4).map(async e=>{
-   const now=await optionalLegacyRead(store,e);await check();
+   const now=await readOptionalEntry(store,e);await check();
    if(!now.found||stableStringify(now.value)!==stableStringify(e.value))throw fail('导出期间成果发生变化，请重新导出');
   }));
   await yieldLocalWork({prioritized:false});
@@ -109,7 +106,7 @@ function documentStore(documents){
  return {getJson:async a=>clone(rows.get(addressKey(a))),tryGetJson:async a=>rows.has(addressKey(a))?{found:true,value:clone(rows.get(addressKey(a)))}:{found:false},setJson:async a=>{rows.set(addressKey(a),clone(a.value));},deleteJson:async a=>{rows.delete(addressKey(a));}};
 }
 function validateArchive(input){
- if(input?.kind!=='memo-memory-archive'||input.version!==1||!Array.isArray(input.documents)||!Array.isArray(input.sources)||input.documents.length>20000||input.sources.length>1000000)throw fail('请选择Memo记忆档案文件');
+ if(input?.kind!=='memo-memory-archive'||input.version!==3||!Array.isArray(input.documents)||!Array.isArray(input.sources)||input.documents.length>20000||input.sources.length>1000000)throw fail('请选择 3.0 导出的记忆档案。旧版聊天请重新总结。');
  normalizeScope(input.scope);if(input.hash!==sha256({...input,hash:undefined}))throw fail('档案内容不完整，请重新导出');
  const seen=new Set();for(const e of input.documents){if(![MEMORY,WORK].includes(e.namespace)||typeof e.key!=='string'||e.key.length>600||seen.has(addressKey(e)))throw fail('档案存储目录无效');seen.add(addressKey(e));}
  for(let i=0;i<input.sources.length;i++){const s=input.sources[i];if(s?.index!==i||typeof s.id!=='string'||!s.id||typeof s.hash!=='string'||!/^[a-f0-9]{64}$/.test(s.hash)||!['assistant','user','system'].includes(s.role)||typeof s.speaker!=='string')throw fail('档案来源索引无效');}
@@ -254,15 +251,15 @@ async function pruneArchiveDocuments(docs,scope,sourceRows,view,check){
  return [...byAddr.values()].filter(e=>keepWorkEntry(e)&&(e.namespace!==MEMORY||keptMemoryKeys.has(e.key)));
 }
 
-export async function exportMemoryArchive({session,store,cleanMessages=x=>x,check=()=>{},vectorKeys=[]}){
- const rawDocs=await collectArchiveDocuments(store,session.scope,check,vectorKeys),sourceRows=await historySnapshot(session,check);
+export async function exportMemoryArchive({session,store,cleanMessages=x=>x,check=()=>{}}){
+ const rawDocs=await collectArchiveDocuments(store,session.scope,check),sourceRows=await historySnapshot(session,check);
  const sourceStore=documentStore(rawDocs),repo=new MemoryRepository({store:sourceStore,namespace:MEMORY}),view=await repo.readScope(session.scope);await check();
- const persona=(await optionalLegacyRead(sourceStore,{namespace:WORK,key:workKey(session.scope,'dynamic-persona')})).value;
+ const persona=(await readOptionalEntry(sourceStore,{namespace:WORK,key:workKey(session.scope,'dynamic-persona')})).value;
  const personaChecks=(persona?.batches??[]).filter(b=>b.status==='saved'&&typeof b.sourceHash==='string').map(b=>({startIndex:b.startIndex,endIndex:b.endIndex,valid:b.sourceHash===sha256(cleanMessages(sourceRows.slice(b.startIndex,b.endIndex+1).map(({speaker,...m})=>m)))}));
- for(const a of [{namespace:MEMORY,key:memoryPointer(session.scope)},...[...roots,...vectorKeys.flatMap(key=>[key,key+'-jobs-v1',key+'-rebuild-v1',key+'-response-jobs-v1'])].map(name=>({namespace:WORK,key:workKey(session.scope,name)}))]){const before=await optionalLegacyRead(sourceStore,a),after=await optionalLegacyRead(store,a);await check();if(stableStringify(before)!==stableStringify(after))throw fail('导出期间档案发生变化，请重新导出');}
+ for(const a of [{namespace:MEMORY,key:memoryPointer(session.scope)},...roots.map(name=>({namespace:WORK,key:workKey(session.scope,name)}))]){const before=await readOptionalEntry(sourceStore,a),after=await readOptionalEntry(store,a);await check();if(stableStringify(before)!==stableStringify(after))throw fail('导出期间档案发生变化，请重新导出');}
  const docs=await pruneArchiveDocuments(rawDocs,session.scope,sourceRows,view,check);
  await new MemoryRepository({store:documentStore(docs),namespace:MEMORY}).readScope(session.scope);await check();
- const data={kind:'memo-memory-archive',version:1,archiveId:session.archive?.archiveId??sha256(makeId('archive')).slice(0,32),scope:clone(session.scope),createdAt:Date.now(),sources:sourceRows.map(descriptor),personaChecks,documents:docs};
+ const data={kind:'memo-memory-archive',version:3,archiveId:session.archive?.archiveId??sha256(makeId('archive')).slice(0,32),scope:clone(session.scope),createdAt:Date.now(),sources:sourceRows.map(descriptor),personaChecks,documents:docs};
  data.hash=await sha256Async({...data,hash:undefined});await check();return data;
 }
 
@@ -332,9 +329,9 @@ function unreferencedOpening(archive,current,view,rows,persona) {
 export async function previewMemoryArchive({archive,session,check=()=>{}}){
  validateArchive(archive);const store=documentStore(archive.documents);const view=await new MemoryRepository({store,namespace:MEMORY}).readScope(archive.scope);await check();
  const current=await historySnapshot(session,check);let prefix=0;while(prefix<archive.sources.length&&sameBody(archive.sources[prefix],current[prefix]))prefix++;
- const batchRoot=(await optionalLegacyRead(store,{namespace:WORK,key:workKey(archive.scope,'summary-batches')})).value;
+ const batchRoot=(await readOptionalEntry(store,{namespace:WORK,key:workKey(archive.scope,'summary-batches')})).value;
  const rows=archiveBatches(batchRoot,view,archive.sources);
- const persona=(await optionalLegacyRead(store,{namespace:WORK,key:workKey(archive.scope,'dynamic-persona')})).value;
+ const persona=(await readOptionalEntry(store,{namespace:WORK,key:workKey(archive.scope,'dynamic-persona')})).value;
  const openingChanged=prefix===0&&unreferencedOpening(archive,current,view,rows,persona);
  const through=openingChanged?Math.min(archive.sources.length,current.length)-1:prefix-1;
  let summaryThrough=through,personaThrough=through;
@@ -346,7 +343,7 @@ export async function previewMemoryArchive({archive,session,check=()=>{}}){
  // Each stream keeps its independently completed batches. A partial persona
  // batch must not discard a complete main summary over the same prefix.
  const kept=rows.filter(r=>r.status==='saved'&&r.endIndex<=summaryThrough);
- const progress=(await optionalLegacyRead(store,{namespace:WORK,key:workKey(archive.scope,'auto-progress')})).value??{};
+ const progress=(await readOptionalEntry(store,{namespace:WORK,key:workKey(archive.scope,'auto-progress')})).value??{};
  const origin=summaryOrigin(kept,{startFloor:progress.originFloor??1,originFloor:progress.originFloor});
  const nextSummaryFloor=summaryFrontier(kept,Math.min(origin,through+1));
  const plan={matchedThrough:through,summaryThrough,personaThrough,personaRestore,openingChanged,reconstructedBatches:!batchRoot?.length&&rows.length>0,identicalThrough:prefix-1,totalCount:current.length,summaryBatches:kept.length,personaBatches:(persona?.batches??[]).filter(r=>r.status==='saved'&&r.endIndex<=personaThrough).length,nextSummaryFloor,requests:0};
@@ -357,13 +354,13 @@ export async function importMemoryArchive({archive,session,global,previewHash,ch
  global=losslessStore(global);
  const hostScope=session.hostScope??session.scope,target=bindingAddress(hostScope);
  return memoStorageLock(global,'archive-import-'+sha256(hostScope),async()=>{
-  const prior=await optionalLegacyRead(global,target);await check();
+  const prior=await readOptionalEntry(global,target);await check();
   if((prior.value?.branchId??null)!==(session.archive?.branchId??null)||prior.found&&!prior.value?.branchId)throw fail('当前聊天启用的档案已变化，请重新打开聊天并比较');
   const plan=await previewMemoryArchive({archive,session,check});if(!previewHash||plan.previewHash!==previewHash)throw fail('聊天或档案已变化，请重新比较');
   if(plan.matchedThrough<0)throw fail('没有可继承的相同前缀，未创建绑定');
   const branchId=sha256(makeId('branch')).slice(0,32),store=losslessStore(archiveBranchStore(global,branchId));
   for(const e of archive.documents){await check();await verifiedWrite(store,{namespace:e.namespace,key:e.key},e.value);await yieldLocalWork({prioritized:false});}
-  const wp=name=>({namespace:WORK,key:workKey(archive.scope,name)}),read=async name=>(await optionalLegacyRead(store,wp(name))).value;
+  const wp=name=>({namespace:WORK,key:workKey(archive.scope,name)}),read=async name=>(await readOptionalEntry(store,wp(name))).value;
   const repo=new MemoryRepository({store,namespace:MEMORY}),view=await repo.readScope(archive.scope);await check();
   const indices=new Map(archive.sources.map(s=>[s.id,s.index]));const discard={};
   for(const h of view.records.history??[]){const refs=h.coverage?.sourceRefs??[];if(refs.some(r=>(indices.get(r.sourceId)??Infinity)>plan.summaryThrough&&!r.sourceId.startsWith('user-note_')))discard[h.operationId]='deleted';}
@@ -407,7 +404,7 @@ export async function importMemoryArchive({archive,session,global,previewHash,ch
   const binding={kind:'memo-archive-binding',version:1,archiveId:archive.archiveId,branchId,scope:clone(archive.scope),hostScope:clone(hostScope),sources:archive.sources.slice(0,plan.matchedThrough+1).map((s,i)=>i===0&&plan.openingChanged?plan._sources[0]:s),matchedThrough:plan.matchedThrough,createdAt:Date.now()};
   // Final pointer is the sole activation write. Interrupted staging stays inert.
   await verifiedWrite(global,{namespace:NS,key:'branch-'+branchId},binding);await check();
-  const latest=await optionalLegacyRead(global,target);await check();
+  const latest=await readOptionalEntry(global,target);await check();
   if(stableStringify(latest)!==stableStringify(prior))throw fail('当前聊天启用的档案已变化，请重新打开聊天并比较');
   await verifiedWrite(global,target,binding);return {...plan,branchId,archiveId:binding.archiveId};
  });
@@ -415,7 +412,7 @@ export async function importMemoryArchive({archive,session,global,previewHash,ch
 
 export async function resolveArchiveSession(session,global){
  global=losslessStore(global);
- const found=await optionalLegacyRead(global,bindingAddress(session.scope));if(!found.found)return session;
+ const found=await readOptionalEntry(global,bindingAddress(session.scope));if(!found.found)return session;
  const b=found.value;if(b?.kind!=='memo-archive-binding'||b.version!==1||stableStringify(b.hostScope)!==stableStringify(session.scope)||!Array.isArray(b.sources))throw fail('档案绑定无法读取，已有档案保留');normalizeScope(b.scope);
  if (b.sources.length) {
   if(typeof session.handle?.history?.tail!=='function')throw fail('HISTORY_UNAVAILABLE');

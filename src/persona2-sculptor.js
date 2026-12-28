@@ -181,7 +181,7 @@ export function createPersonaSculptor(ctx) {
           aliases,
           starredFloors: starredFloors(),
           narrativeExtraction: config.narrativeExtraction ?? '',
-          autoStripRpgBlocks: config.autoStripRpgBlocks !== false,
+          autoStripRpgBlocks: config.autoStripRpgBlocks !== false, stripBilingual: config.stripBilingual !== false,
           excludedTags,
           maxChars: maxClipChars,
         });
@@ -542,7 +542,7 @@ export function createPersonaSculptor(ctx) {
         aliases: existing?.aliases ?? [],
         starredFloors: starredFloors(),
         narrativeExtraction: config.narrativeExtraction ?? '',
-        autoStripRpgBlocks: config.autoStripRpgBlocks !== false,
+        autoStripRpgBlocks: config.autoStripRpgBlocks !== false, stripBilingual: config.stripBilingual !== false,
         excludedTags,
         maxChars: 2400,
       });
@@ -640,7 +640,7 @@ export function createPersonaSculptor(ctx) {
         const baselineCost = Math.max(canonCost, existing?.text?.length ?? 0, base ? renderFullPersonaYaml(base).length : 0);
         const { totalChars = 0 } = extractCharacterSceneClips(rawMessages, {
           characterName: name, aliases: existing?.aliases ?? [], starredFloors: starredFloors(), excludedTags,
-          narrativeExtraction: config.narrativeExtraction ?? '', autoStripRpgBlocks: config.autoStripRpgBlocks !== false,
+          narrativeExtraction: config.narrativeExtraction ?? '', autoStripRpgBlocks: config.autoStripRpgBlocks !== false, stripBilingual: config.stripBilingual !== false,
           maxChars: input,
         });
         const tier = roleTierForWeight(roleMapForPack.get(key)?.weight ?? 3);
@@ -840,7 +840,7 @@ export function createPersonaSculptor(ctx) {
               aliases,
               starredFloors: starredFloors(),
               narrativeExtraction: config.narrativeExtraction ?? '',
-              autoStripRpgBlocks: config.autoStripRpgBlocks !== false,
+              autoStripRpgBlocks: config.autoStripRpgBlocks !== false, stripBilingual: config.stripBilingual !== false,
               excludedTags,
               maxChars: perCharClipCap,
             });

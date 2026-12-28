@@ -85,7 +85,6 @@ export function initial() {
     directiveOverrides: {},
     manualPlan: null,
     mirror: { status: 'not_created' },
-    legacyV1Profiles: [],
   };
 }
 
@@ -128,7 +127,8 @@ export function extractLlmText(response, allowPrefix = false) {
   return memo2ResponseContent(response);
 }
 
-export function migrateLegacyV1Data(saved) {
+export function restorePersonaState(saved) {
+  if (saved && saved.engineVersion !== 2) throw new TypeError('请重新生成动态人设');
   return { ...initial(), ...(saved ?? {}), engineVersion: 2 };
 }
 

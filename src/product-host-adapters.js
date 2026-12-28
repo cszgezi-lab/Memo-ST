@@ -282,7 +282,7 @@ export function createProductTransport(profile = {}, { sessionApiKey = '', fetch
   }
   const publicProfile = {
       summaryRequestMode:profile.summaryRequestMode,
-      summaryStreaming:profile.summaryStreaming===true,
+      summaryStreaming:profile.summaryStreaming!==false,
       maxTokens: Number.isSafeInteger(profile.outputBudgetUnits) && profile.outputBudgetUnits>0 ? profile.outputBudgetUnits : 0,
     endpointMode: client.profile.endpointMode,
     url: client.profile.url,

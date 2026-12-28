@@ -108,7 +108,7 @@ export function mountQuickMemory({ panel, app, host }) {
   }
   const edit = (id, anchor) => {
     const card=state().cards.find(c=>c.id===id);
-    if (card && !card.readonly && !card.isFocusArchive) show(card,anchor);
+    if (card && !card.readonly) show(card,anchor);
   };
   const legacy=e=>edit(e.detail);
   const change=e=>{
@@ -125,7 +125,7 @@ export function mountQuickMemory({ panel, app, host }) {
     if (b.dataset.memoryEdit) { edit(b.dataset.memoryEdit,b.closest('.memo-actions')??b); return; }
     if (!b.dataset.memoryDelete || b.disabled) return;
     const id=b.dataset.memoryDelete, card=state().cards.find(c=>c.id===id);
-    if (!card || card.readonly || card.isFocusArchive) return;
+    if (!card || card.readonly) return;
     b.disabled=true;
     try {
       if (await host?.confirm?.('删除这条记忆？')===false) return;

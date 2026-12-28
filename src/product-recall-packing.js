@@ -5,7 +5,7 @@ import { foldName } from './persona-identity.js';
 import { nameMentionAt } from './name-fold.js';
 import { sceneClockFromMessages } from './temporal.js';
 import { narrativeEvidence, withoutPrivateSpeech } from './memory-evidence.js';
-import { narrativeReading, narrativeReadingText } from './narrative-reading.js';
+import { extractCleanNarrativeText } from './memo2-summary.js';
 
 // Wall time includes time in background or with the process suspended. It is
 // not CPU time. Older logs without this probe cannot recover that distinction.
@@ -80,7 +80,19 @@ export async function awaitRecallReady(app,pending=()=>false,limit=1500) {
   return !app.disposed && (id ? current()===id : app.epoch===epoch) && (!scope || stableStringify(scope)===stableStringify(app.boundScope??null));
 }
 
-export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtraction='',rewriting=false,rewriteDraftAt=null}={}) {
+export function sceneBranches(value) {
+  const [source,...branches] = String(value ?? '').split(SCENE_BRANCH);
+  const main = source.replace(/<parallel_line\b[^>]*>([\s\S]*?)(?:<\/parallel_line\s*>|$)/giu, (_,body) => {
+    branches.push(body);
+    return '\n';
+  }).replace(/(?:^|\n)\s*【平行线[｜|][\s\S]*$/u, body => {
+    branches.push(body);
+    return '';
+  });
+  return [main,...branches];
+}
+
+export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtraction='',excludedTags=[],autoStripRpgBlocks=true,stripBilingual=true,rewriting=false,rewriteDraftAt=null}={}) {
   if (rewriting) {
     if (Number.isInteger(rewriteDraftAt) && rewriteDraftAt >= 0 && rewriteDraftAt < messages.length) {
       messages = messages.slice(0, rewriteDraftAt);
@@ -122,51 +134,17 @@ export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtracti
   const source=trusted?'chat_source':requestTurn?'request_before_rules':'request_user';
   const rawSpeaker=String(sourceUser?.speaker??sourceUser?.name??'').trim();
   const playerSpeaker=rawSpeaker&&rawSpeaker.length<=48&&!/^(?:user|assistant|system|玩家|用户|我|主角|narrator|旁白)$/iu.test(rawSpeaker)?rawSpeaker:'';
-  const stripSceneMetaBlocks=input=>{
-    let s=narrativeEvidence(withoutPrivateSpeech(stripSceneHud(input)))
-      .replace(/<(wave_plan|qj_think|kyoko_note|kyoko1_note|kyoko_director|check_report|combat_options|scene_lookahead|original_node_synopsis|wave_weather|dice_system|system_dice_pool|cultivation_forecast|breakthrough_check|dw_battle_summary|dw_battle_actor|dw_battle_actor_unknown|dw_rpg_recap|ooc|options|summary|status_bar|action_choices|pending_threads|mainline_status|UpdateVariable|JSONPatch|status_current_variable)\b[^>]*>[\s\S]*?<\/\1\s*>/giu,'')
-      .replace(/<(?:wave_plan|qj_think|kyoko_note|kyoko1_note|kyoko_director|check_report|combat_options|scene_lookahead|original_node_synopsis|wave_weather|dice_system|system_dice_pool|cultivation_forecast|breakthrough_check|dw_battle_summary|dw_battle_actor|dw_battle_actor_unknown|dw_rpg_recap|ooc|options|summary|status_bar|action_choices|pending_threads|mainline_status|UpdateVariable|JSONPatch|status_current_variable)\b[^>]*>[\s\S]*$/giu,'')
-      .replace(/^[ \t]*\[Opt\d+:[^\]\r\n]*\][^\r\n]*/gmu,'');
-    if((s.match(/[一-鿿]/gu)??[]).length>=40){
-      s=s.replace(/<(ja|en|jp|ko|wave_original)\b[^>]*>[\s\S]*?<\/\1\s*>/giu,'');
-    }
-    return s.replace(/<[^>]+>/gu,' ').replace(/\s+/gu,' ').trim();
-  };
-  const extractPriorScene=prior=>{
-    const rawPrior=String(prior?.text??'');
-    if(!rawPrior.trim())return {summaryText:'',sceneContext:''};
-    const summaries=[...rawPrior.matchAll(/<summary>([\s\S]*?)<\/summary>/giu)];
-    const summaryText=stripSceneHud(summaries.at(-1)?.[1]).replace(/<[^>]*>/gu,'').trim().slice(0,500);
-    let filteredPrior=rawPrior;
-    if(narrativeExtraction){
-      try{
-        const reading=narrativeReading({id:prior?.id??'scene-prior',text:rawPrior},narrativeExtraction);
-        const projected=narrativeReadingText(reading);
-        if(projected&&projected.trim())filteredPrior=projected;
-      }catch{/* Invalid extraction config must never block recall scene detection. */}
-    }
-    // Separate <parallel_line> / trailing 【平行线｜...】 subplots BEFORE tail slicing
-    // so off-site parallel scenes cannot crowd out main-scene on-stage characters!
-    const parallelParts=[];
-    let mainRaw=filteredPrior.replace(/<parallel_line\b[^>]*>([\s\S]*?)<\/parallel_line\s*>/giu,(_,inner)=>{
-      parallelParts.push(inner);
-      return ' ';
-    });
-    if(!parallelParts.length){
-      mainRaw=mainRaw.replace(/(?:^|\n)\s*【平行线[｜|][\s\S]*$/u,m=>{
-        parallelParts.push(m);
-        return ' ';
-      });
-    }
-    const cleanedMain=stripSceneMetaBlocks(mainRaw);
-    const branches=parallelParts.map(stripSceneMetaBlocks).filter(Boolean);
-    const tailLimit=summaryText?Math.max(0,1400-summaryText.length-1):1400;
-    const mainTail=tailLimit ? cleanedMain.slice(-tailLimit) : '';
-    const sceneContext=branches.length
-      ? [cleanedMain,...branches].join(SCENE_BRANCH)
-      : [summaryText,mainTail].filter(Boolean).join('\n');
-    const mainSceneProse=cleanedMain.slice(-1200);
-    return {summaryText,sceneContext,mainSceneProse};
+  const extractPriorScene = prior => {
+    const raw = String(prior?.text ?? prior?.mes ?? '');
+    const settings = {narrativeExtraction, excludedTags, autoStripRpgBlocks, stripBilingual};
+    const [main,...branches] = sceneBranches(raw);
+    const clean = text => withoutPrivateSpeech(text).replace(/<[^>]+>/gu, ' ').replace(/\s+/gu,' ').trim();
+    const summary = [...main.matchAll(/<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/giu)].at(-1)?.[1];
+    const summaryText = narrativeExtraction || /(?:^|[,，\s])summary(?:$|[,，\s])/i.test(String(excludedTags)) ? '' :
+      clean(extractCleanNarrativeText(summary,settings)).slice(-500);
+    const prose = clean(extractCleanNarrativeText(main,settings));
+    const parts = branches.map(body=>clean(extractCleanNarrativeText(body,settings))).filter(Boolean);
+    return {summaryText,sceneContext:[prose.slice(-1400),...parts].join(SCENE_BRANCH),mainSceneProse:prose.slice(-1200)};
   };
   if(!trusted&&!requestTurn){
     // Even when a preset wraps the user turn, recover sceneContext from the
@@ -176,7 +154,7 @@ export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtracti
     const matchesLiveAssistant=m=>{
       const rawHead=m.text.trim().slice(0,80);
       const cleanHead=narrativeEvidence(m.text).trim().slice(0,80);
-      const storyHead=stripSceneMetaBlocks(m.text).slice(0,80);
+      const storyHead=extractCleanNarrativeText(m.text,{narrativeExtraction,excludedTags,autoStripRpgBlocks,stripBilingual}).slice(0,80);
       return messages.some(msg=>{
         if(msg?.role!=='assistant')return false;
         const body=text(msg);
@@ -198,7 +176,7 @@ export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtracti
 }
 
 const CONTRACT_RULE_RE=/<(?:output_contract|native_thinking_guidance|post_history_instructions|writing_style_contract|system_instructions|jailbreak)\b|【输出协议】|输出协议\s*[:：]/i;
-const MEMO_OWN_BLOCK_RE=/【在场(?:角色(?:动态 YAML 档案|互动表现与分寸)|人物(?:近况参考|相处近况))】|(?:^|\n)(?:记忆说明|近期事件|阶段脉络|远期速查|早先事件简目|未了事项|在场人物未知事项|重点精记|重点事件|关系演变)\s*:/u;
+const MEMO_OWN_BLOCK_RE=/【在场(?:角色(?:动态 YAML 档案|互动表现与分寸)|人物(?:近况参考|相处近况))】|(?:^|\n)(?:记忆说明|近期事件|阶段脉络|远期速查|早先事件简目|未了事项|在场人物未知事项|关系演变)\s*:/u;
 
 const MAX_PROMPT_ACTORS = 4;
 const MAX_PROMPT_TOPICS = 6;
@@ -509,8 +487,8 @@ export function resolveInjectionIndex(messages=[],position='before_last',{anchor
 const QUOTED_SPEECH_RE=/\u201c[^\u201d]*\u201d|\u300c[^\u300d]*\u300d|\u300e[^\u300f]*\u300f|"[^"]*"|\u2018[^\u2019]*\u2019|(?<!\p{L})'[^'\n]+'(?!\p{L})/gu;
 
 export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=[],focusQuery=''){
-  const [primary,...secondary]=String(sceneContext??'').split(SCENE_BRANCH).map(s=>stripSceneHud(s).trim());
-  const text=[primary,...secondary].join('\n').trim();
+  const [primary,...secondary]=sceneBranches(sceneContext).map(s=>stripSceneHud(s).trim());
+  const text = primary;
   const entries=(dictionary.entries??[]).filter(e=>!e.disabled);
   const people=entries.filter(isScenePerson);
   const owners=new Map();
@@ -529,12 +507,8 @@ export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=
   const discussedSet=new Map();
   const topicSet=new Map();
   const pendingSet=new Map(),secondarySet=new Map();
-  if(text){
+  if(text || secondary.length){
     const nonPeople=entries.filter(e=>e.kind!=='人物');
-    // Detect on-stage actors strictly outside quoted speech so "角色甲说：'别提角色乙'"
-    // identifies 角色甲 as present and keeps 角色乙 out of presentPeople.
-    // Exclude reporting/memory/past/absent/distant narrative contexts ("想起当年角色丙",
-    // "想到远在西京的角色乙以及失散的角色丁") while accepting any live action/dialogue subject.
     const offstageContext=/\b(?:heard(?: about)?|rumou?rs? (?:of|about)|unlike|remembered|recalled|thought (?:of|about)|talked about|mentioned|similar to|not like|compared (?:with|to)|don't be like|reminded .+ of|asked about)\s*$/iu;
     const branches=[];
     const offstageBefore=/(?:提起|提到|想起|想到|想着|回忆|说起|谈及|提及|谈起|谈到|聊起|聊到|问起|打听|担心|担忧|惦记|牵挂|想念|挂念|听闻|听说|别提|别像|别学|不像|比不上|比起|不如|关于|当年|昔日|从前|记得|托人|派人|传信给|留给|寄给|模仿|如同|宛如|堪比|正如)$/u;
@@ -575,8 +549,8 @@ export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=
       for(const [b,group] of branches.entries()){
         if(!group[i])continue;
         const name=group[i].name,k=foldName(name);
-        presentSet.set(k,name);
-        if(b)secondarySet.set(k,name);
+        if (b) secondarySet.set(k,name);
+        else presentSet.set(k,name);
       }
     }
     // Scope discussedPeople & sceneTopics to avoid R3 echo-chamber leaks when
@@ -588,12 +562,11 @@ export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=
     const textLower=text.toLocaleLowerCase();
     const overlapsScene=focusConcreteTopics.some(t=>textLower.includes(t));
     const hasOwnUnrelatedTopic=focusConcreteTopics.length>0&&!overlapsScene;
-    // Strip negative-comparison clauses ("别像角色乙在旧城...", "别学角色丙在北山...")
     // so rhetorical warnings in prior AI dialogue do not drag old scenes in.
     const clauses=part=>part.split(/[\u3002\uff01\uff1f\uff1b.!?;\n]+/u).map(clause=>clause.split(/[,\uff0c]/u)
       .filter(piece=>!/(?:\b(?:unlike|instead of|rather than|compared (?:to|with)|just like|similar to|as if|not like|don't|do not|never|without|except)\b|\u522b\u50cf|\u4e0d\u8981\u50cf|\u4e0d\u50cf|\u522b\u5b66|\u4e0d\u8981\u5b66|\u522b\u63d0|\u4e0d\u7528\u63d0|\u4e0d\u8981\u63d0|\u6bd4\u8d77|\u6bd4\u4e0d\u4e0a|\u4e0d\u5982|\u5c31\u50cf|\u5982\u540c|\u4eff\u4f5b|\u76f8\u6bd4)/iu.test(piece))
       .join(' ').trim()).filter(Boolean);
-    const positiveClauses=[primary,...secondary].flatMap(branch=>clauses(branch.replace(QUOTED_SPEECH_RE,' ')));
+    const positiveClauses=[primary].flatMap(branch=>clauses(branch.replace(QUOTED_SPEECH_RE,' ')));
     const pureGreeting=/^[\s，,。！!？?~～]*(?:你好|您好|早安|早上好|午安|晚安|晚上好|下午好|哈喽|嗨|谢谢|多谢|感谢|再见|拜拜|嗯|哦|哈哈|呵呵|今天天气(?:不错|挺好|很好))[\s，,。！!？?~～]*$/u;
     let scopedText='';
     if(!hasOwnUnrelatedTopic){
@@ -619,7 +592,7 @@ export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=
       };
       const hearsay=/\b(?:heard|rumou?rs?|gossip|used to|yesterday|last year|reminds? me of|they say)\b|\u542c\u8bf4|\u636e\u8bf4|\u4f20\u95fb|\u516b\u5366|\u636e\u4f20|\u542c\u95fb|\u5f53\u5e74|\u4ee5\u524d/iu;
       const upcoming=/\b(?:go see|go to|on the way|due to arrive|will|shall|soon|tomorrow|next|going to|about to|is coming|is waiting|meet|send|fetch|bring|call|ask|tell|contact|invite|expect)\b|\u5373\u5c06|\u5c06\u8981|\u9a6c\u4e0a|\u5feb\u5230|\u5c31\u5230|\u5feb\u6765|\u4e00\u4f1a|\u7b49\u4f1a|\u7a0d\u540e|\u660e\u5929|\u5f85\u4f1a|\u5c06\u4f1a|\u8981\u6765|\u53bb\u627e|\u53bb\u89c1|\u53bb\u63a5|\u6d3e|\u901a\u77e5|\u8054\u7cfb|\u8bf7|\u53eb|\u8ba9|\u5e26\u6765|\u6765\u89c1|\u5df2\u7ecf\u5230|\u6b63\u5728\u7b49/iu;
-      for(const branch of [primary,...secondary]){
+      for(const branch of [primary]){
         const speech=[];
         for(const m of branch.matchAll(QUOTED_SPEECH_RE)){
           const raw=m[0].slice(1,-1).trim();

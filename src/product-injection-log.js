@@ -17,11 +17,11 @@ export function injectionRequestMetadata(payload,sceneMessages=[],query={}){
 }
 const preparationStats=v=>v&&typeof v==='object'?{...Object.fromEntries(['personaMs','syncMs','sourceMs','recallMs','totalMs','hiddenMs','visibilityChanges'].map(k=>[k,measured(v[k])])),visibilityStart:['visible','hidden'].includes(v.visibilityStart)?v.visibilityStart:'unknown',visibilityEnd:['visible','hidden'].includes(v.visibilityEnd)?v.visibilityEnd:'unknown'}:null;
 const budgetStats=v=>v&&typeof v==='object'?{...Object.fromEntries(['ordinaryUnits','ordinaryLimit','currentUnits','contextOmitted','externalUnits'].map(k=>[k,measured(v[k])])),...(Object.hasOwn(v,'skillEvidenceUnits')?{skillEvidenceUnits:measured(v.skillEvidenceUnits)}:{})}:null;
-const skillEvidenceStats=v=>({units:num(v?.units),budgetUnits:num(v?.budgetUnits),selectedCount:num(v?.selectedCount),candidatesExamined:num(v?.candidatesExamined),currentAttributesExamined:num(v?.currentAttributesExamined),omittedBudget:num(v?.omittedBudget),budgetInsufficient:v?.budgetInsufficient===true,extraModelCalls:num(v?.extraModelCalls),extraVectorCalls:num(v?.extraVectorCalls),extraIndexQueries:num(v?.extraIndexQueries)});
+const skillEvidenceStats=v=>({units:num(v?.units),budgetUnits:num(v?.budgetUnits),selectedCount:num(v?.selectedCount),candidatesExamined:num(v?.candidatesExamined),currentAttributesExamined:num(v?.currentAttributesExamined),omittedBudget:num(v?.omittedBudget),budgetInsufficient:v?.budgetInsufficient===true,extraModelCalls:num(v?.extraModelCalls),extraIndexQueries:num(v?.extraIndexQueries)});
 const str=(v,n)=>typeof v==='string'?v.slice(0,n):'';
 const stage=v=>['passed','disabled','fallback','skipped'].includes(v)?v:'disabled';
 const stageReason=v=>{
-  if(v==='vector search timed out'||v==='timeout')return 'timeout';
+  if(v==='timeout')return 'timeout';
   if(v==='shared deadline exceeded'||v==='shared_deadline')return 'shared_deadline';
   if(v==='background_pending')return 'background_pending';
   if(v==='cooldown')return 'cooldown';
@@ -29,7 +29,6 @@ const stageReason=v=>{
   if(v==='rate_limited'||(typeof v==='string'&&(/\b429\b|rate[ _-]?limit|too many requests/iu.test(v))))return 'rate_limited';
   if(v==='upstream_error')return 'upstream_error';
   if(v==='invalid_response'||v==='truncated_response'||v==='unknown_duplicate_or_invalid_score')return 'invalid_response';
-  if(typeof v==='string'&&/^vector (adapter|result) (returned|is missing|has|contains)/.test(v))return 'invalid_response';
   return v?'other':null;
 };
 export const INJECTION_DETAIL_LABELS=Object.freeze({source_evidence_omitted:'原文限制片段放不下，整条省略，未退回可能漏条件的短摘要',source_evidence:'附带相关原文片段',full_character:'完整人物档案',current_field:'当前字段',excerpt:'相关正文片段',brief:'召回摘要',persona_budget:'人物预算上限暂缓',casual_mention_cap:'离场顺带提及字段限额',required_overflow:'必选字段超出人物预算',module_top_n:'同类能力字段上限'});
@@ -45,7 +44,7 @@ const reasonAliasMap=Object.freeze({
   RECENT_OVERFLOW:'近期溢出归档',
   原文细节补漏:'原文补充未覆盖的检索细节',
 });
-const reasons=new Set(['重点事件(置顶)','重点事件命中','重点标记事件','近期事件','阶段脉络','远期关联事件','重点精记(置顶)','重点精记命中','近期细节(热层)','近期概况(温层)','在场人物关系演变','进行中长期伏笔','远期多信号加权召回','★重点标记事件','起源锚点事件','多人事实锚点','人物重要对话','人物身份匹配','人物档案全量','当前属性','人物预算暂缓','关键词匹配','标签匹配','分类检索','直接匹配本轮问题的记录','语义匹配','人物精确匹配','相关候选','解释已注入知情的明确关联事件','同源约定的原始事件','多楼同源细节的完整事件','原文补充未覆盖的检索细节','分别覆盖本轮的问题','相关性过低','重排相关性过低','离场顺带提及限额','重逢锚点','伏笔起源','在场关联','信息差核对','伏笔关联','首次出现','手写备忘精确命中','近期溢出归档','关联专名','正文关联专名','归属概念共现','归属专名+概念']);
+const reasons=new Set(['重点标记事件','近期事件','阶段脉络','远期关联事件','近期细节(热层)','近期概况(温层)','在场人物关系演变','进行中长期伏笔','远期多信号加权召回','★重点标记事件','起源锚点事件','多人事实锚点','人物重要对话','人物身份匹配','人物档案全量','当前属性','人物预算暂缓','关键词匹配','标签匹配','分类检索','直接匹配本轮问题的记录','语义匹配','人物精确匹配','相关候选','解释已注入知情的明确关联事件','同源约定的原始事件','多楼同源细节的完整事件','原文补充未覆盖的检索细节','分别覆盖本轮的问题','相关性过低','重排相关性过低','离场顺带提及限额','重逢锚点','伏笔起源','在场关联','信息差核对','伏笔关联','首次出现','手写备忘精确命中','近期溢出归档','关联专名','正文关联专名','归属概念共现','归属专名+概念']);
 const normalizeDecisionReason=raw=>{
   const out=[];
   for(const part of String(raw??'').split('、')){
@@ -57,11 +56,11 @@ const normalizeDecisionReason=raw=>{
   }
   return out.join('、');
 };
-const scores=v=>Object.fromEntries(['keyword','vector','fusion','final'].map(k=>[k,typeof v?.[k]==='number'&&Number.isFinite(v[k])?v[k]:null]));
+const scores=v=>Object.fromEntries(['keyword','fusion','final'].map(k=>[k,typeof v?.[k]==='number'&&Number.isFinite(v[k])?v[k]:null]));
 const personaStats=v=>v&&typeof v==='object'?{prepared:v.prepared===true,textKind:v.textKind==='inserted_messages_and_fragments'?v.textKind:'selected_materials',replaced:num(v.replaced),supplemental:num(v.supplemental),...(v.coverage?{coverage:Object.fromEntries(['replacedEntries','replacedFragments','restoredFragments','replacedCardFields','rejectedProfiles','owned','shared','unresolved'].map(k=>[k,num(v.coverage[k])]))}:{}),profiles:array(v.profiles).slice(0,100).map(p=>({id:str(p.id,160),name:str(p.name,120),through:num(p.through),chars:num(p.chars),mode:p.mode==='replacement'?'replacement':'supplement'}))}:null;
 function storedEntry(e){
   if(!statuses.has(e?.status)||typeof e.id!=='string')return null;
-  const safe=injectionEntry({id:str(e.id,160),at:num(e.at),status:e.status,persona:e.persona,query:e.query,text:e.text,budgetUnits:e.budgetUnits,elapsedMs:e.elapsedMs,role:e.role,position:e.position,result:{usedUnits:e.usedUnits,degraded:e.degraded,cards:array(e.selected).filter(c=>c&&typeof c==='object'),trace:{timings:e.timings,vector:{status:e.vector,reason:e.vectorReason,crossActorOmitted:e.vectorCrossActorOmitted},rerank:{status:e.rerank,reason:e.rerankReason},local:{count:e.localCandidates},dictionary:{matched:array(e.dictionary).map(name=>({name}))},tags:{lanes:array(e.tags).map(tag=>({tag}))},skillEvidence:e.skillEvidence,packing:{duplicates:e.duplicates,decisions:array(e.decisions).filter(d=>d&&typeof d==='object')}}}});
+  const safe=injectionEntry({id:str(e.id,160),at:num(e.at),status:e.status,persona:e.persona,query:e.query,text:e.text,budgetUnits:e.budgetUnits,elapsedMs:e.elapsedMs,role:e.role,position:e.position,result:{usedUnits:e.usedUnits,degraded:e.degraded,cards:array(e.selected).filter(c=>c&&typeof c==='object'),trace:{timings:e.timings,rerank:{status:e.rerank,reason:e.rerankReason},local:{count:e.localCandidates},dictionary:{matched:array(e.dictionary).map(name=>({name}))},tags:{lanes:array(e.tags).map(tag=>({tag}))},skillEvidence:e.skillEvidence,packing:{duplicates:e.duplicates,decisions:array(e.decisions).filter(d=>d&&typeof d==='object')}}}});
   return {...safe,request:requestStats(e.request),personaText:str(e.personaText,100000),personaTextTruncated:Boolean(e.personaTextTruncated),querySource:querySource(e.querySource),queryChars:measured(e.queryChars)??null,preparation:preparationStats(e.preparation),budget:budgetStats(e.budget),evidenceOmitted:Math.max(safe.evidenceOmitted,num(e.evidenceOmitted)),importantDialogues:{count:num(e.importantDialogues?.count),units:num(e.importantDialogues?.units)},quarantinedLinks:num(e.quarantinedLinks),knowledgeContext:knowledgeStats(e.knowledgeContext),eventPacket:packetStats(e.eventPacket),version:str(e.version,30),chars:num(e.chars),contentTruncated:Boolean(e.contentTruncated)||safe.contentTruncated,characters:characterStats(e.characters),selectedCount:num(e.selectedCount)||safe.selectedCount,memorySelected:num(e.memorySelected)};
 }
 const knowledgeStats=v=>({events:num(v?.events),units:num(v?.units),unresolved:num(v?.unresolved)});
@@ -76,8 +75,8 @@ export function injectionEntry(input={}){
     characters:characterStats({full:trace.characters?.mode==='full',people:trace.characters?.people?.length,records:trace.characters?.records,units:trace.characters?.units}),selectedCount:array(result.cards).length,memorySelected:num(trace.packing?.memorySelected),
     role:['system','user'].includes(input.role)?input.role:null,position:['start','before_last'].includes(input.position)?input.position:null,
     sent:false,degraded:Boolean(result.degraded),selected:array(result.cards).slice(0,100).map(c=>({id:str(c.id,160),title:str(recordTitle(c),160),category:str(c.category,40),sourceFloors:sourceFloors({...c,sourceRefs:array(c.sourceRefs),sourceFloors:array(c.sourceFloors)}).slice(0,100)})),
-    timings:{...Object.fromEntries(['localMs','vectorMs','rerankMs','recallMs'].map(k=>[k,num(trace.timings?.[k])])),...Object.fromEntries(['prepareMs','packingMs','backgroundWaitMs'].map(k=>[k,measured(trace.timings?.[k])]))},
-    vector:stage(trace.vector?.status),vectorReason:stageReason(trace.vector?.reason),vectorCrossActorOmitted:num(trace.vector?.crossActorOmitted),rerank:stage(trace.rerank?.status),rerankReason:stageReason(trace.rerank?.reason),localCandidates:num(trace.local?.count),duplicates:num(trace.packing?.duplicates),
+    timings:{...Object.fromEntries(['localMs','rerankMs','recallMs'].map(k=>[k,num(trace.timings?.[k])])),...Object.fromEntries(['prepareMs','packingMs','backgroundWaitMs'].map(k=>[k,measured(trace.timings?.[k])]))},
+    rerank:stage(trace.rerank?.status),rerankReason:stageReason(trace.rerank?.reason),localCandidates:num(trace.local?.count),duplicates:num(trace.packing?.duplicates),
     eventPacket:packetStats(trace.packing?.eventPacket),
     ...(trace.skillEvidence?{skillEvidence:skillEvidenceStats(trace.skillEvidence)}:{}),
     importantDialogues:{count:num(trace.importantDialogues?.count),units:num(trace.importantDialogues?.units)},
@@ -99,7 +98,7 @@ export function createInjectionLog({workspace,onChange=()=>{}}){
     get state(){return {entries:clone(entries),persistence,limit:INJECTION_LOG_LIMIT};},
     async remove(id){entries=entries.filter(e=>e.id!==id);notify();await persist();if(!writable||persistence!=='saved')throw new Error('注入日志删除未通过保存确认');},
     async clear(){entries=[];notify();await persist();if(!writable||persistence!=='saved')throw new Error('注入日志清空未通过保存确认');},
-    async export({includeContent=false}={}){await queue;return {kind:'shiyi-injection-log',version:1,pluginVersion:PRODUCT_VERSION,persistence,containsStoryContent:includeContent,entries:entries.map(e=>includeContent?clone(e):{id:e.id,at:e.at,version:e.version,status:e.status,sent:false,persona:e.persona?{replaced:e.persona.replaced,supplemental:e.persona.supplemental,...(e.persona.coverage?{coverage:clone(e.persona.coverage)}:{}),profiles:e.persona.profiles.map(({name,...p})=>p)}:null,chars:e.chars,usedUnits:e.usedUnits,budgetUnits:e.budgetUnits,elapsedMs:e.elapsedMs,degraded:e.degraded,querySource:e.querySource,queryChars:e.queryChars,preparation:e.preparation,budget:e.budget,timings:e.timings,vector:e.vector,vectorReason:e.vectorReason,vectorCrossActorOmitted:e.vectorCrossActorOmitted,rerank:e.rerank,rerankReason:e.rerankReason,localCandidates:e.localCandidates,selectedCount:e.selectedCount,evidenceOmitted:e.evidenceOmitted,characters:e.characters,memorySelected:e.memorySelected,duplicates:e.duplicates,knowledgeContext:e.knowledgeContext,importantDialogues:e.importantDialogues,eventPacket:e.eventPacket,...(e.skillEvidence?{skillEvidence:clone(e.skillEvidence)}:{}),quarantinedLinks:e.quarantinedLinks,dictionaryCount:e.dictionary.length,tagCount:e.tags.length})};},
+    async export({includeContent=false}={}){await queue;return {kind:'shiyi-injection-log',version:1,pluginVersion:PRODUCT_VERSION,persistence,containsStoryContent:includeContent,entries:entries.map(e=>includeContent?clone(e):{id:e.id,at:e.at,version:e.version,status:e.status,sent:false,persona:e.persona?{replaced:e.persona.replaced,supplemental:e.persona.supplemental,...(e.persona.coverage?{coverage:clone(e.persona.coverage)}:{}),profiles:e.persona.profiles.map(({name,...p})=>p)}:null,chars:e.chars,usedUnits:e.usedUnits,budgetUnits:e.budgetUnits,elapsedMs:e.elapsedMs,degraded:e.degraded,querySource:e.querySource,queryChars:e.queryChars,preparation:e.preparation,budget:e.budget,timings:e.timings,rerank:e.rerank,rerankReason:e.rerankReason,localCandidates:e.localCandidates,selectedCount:e.selectedCount,evidenceOmitted:e.evidenceOmitted,characters:e.characters,memorySelected:e.memorySelected,duplicates:e.duplicates,knowledgeContext:e.knowledgeContext,importantDialogues:e.importantDialogues,eventPacket:e.eventPacket,...(e.skillEvidence?{skillEvidence:clone(e.skillEvidence)}:{}),quarantinedLinks:e.quarantinedLinks,dictionaryCount:e.dictionary.length,tagCount:e.tags.length})};},
     async exportRecentRecall(){
       await queue;
       const eligible=entries.filter(e=>(e.status==='prepared'||(['empty','disabled','failed'].includes(e.status)&&e.persona?.prepared===true))&&e.request?.kind!=='preview'),recent=eligible.slice(-RECENT_RECALL_EXPORT_LIMIT);

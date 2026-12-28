@@ -1,3 +1,4 @@
+import { floorMount,floorPatch } from '../v4-sync.js';
 import { mvuContext } from '../product-custom-modules.js';
 import { retrospectiveState } from '../product-memory-retrospective-controller.js';
 import { stableStringify } from '../utils.js';
@@ -38,10 +39,10 @@ export function sourcePrefixIntact(app) {
   return prefixStampsIntact(app);
 }
 
-export function createFloorWatcher(app, reload) {
+export function createFloorWatcher(app, reload, mount) {
   const pending = new Set(), indexes = new Set();
   let handle, running, stopped = false, generation = 0;
-  const same = (a,b) => a && b && Object.keys(a).every(k => a[k] === b[k]);
+
   async function settle(names, touched, token) {
     const epoch = app.epoch;
     const live = () => !stopped && !app.disposed && token === generation && epoch === app.epoch;
@@ -55,30 +56,24 @@ export function createFloorWatcher(app, reload) {
       if (!live()) return;
       if (!ref || stableStringify(ref) !== app.boundRefKey) return reload('CHAT_CHANGED');
     }
-    if (app.moduleSourceChatId && id !== app.moduleSourceChatId) return reload('CHAT_CHANGED');
-    const old = app.moduleSourceBaseline;
-    if (!Array.isArray(chat) || !old) return reload(reason);
-    const count = chat.length, last = count - 1, end = old.length - 1;
-    const at = i => i >= 0 && chat[i] && app.moduleStamp(chat[i]);
-    const changed = i => !same(old[i], at(i));
-    const mutation = [...names].some(n => !['MESSAGE_SENT','MESSAGE_RECEIVED'].includes(n));
-    let first = Math.min(count, old.length);
-    if (mutation && (touched.has(-1) || names.has('CHAT_CHANGED') || names.has('MESSAGE_DELETED'))) {
-      for (let i = 0; i < first; i++) if (changed(i)) { first = i; break; }
-    } else {
-      for (const i of touched) if (i < first && changed(i)) first = i;
-      if (end >= 0 && end < first && changed(end)) first = end;
-    }
-    if (first === count && end === last) {
-      if (names.has('MESSAGE_UPDATED') && app.state.modules?.some(m => m.enabled && m.mode === 'mvu' && !m.archived)) await app.syncModulesQuietly();
+    if (id && app.moduleSourceChatId && id !== app.moduleSourceChatId) return reload('CHAT_CHANGED');
+    if(!Array.isArray(chat))return;
+    if(!app.moduleSourceBaseline){mount?.({cold:true});return;}
+    const last=chat.length-1;
+    const change=floorPatch(app.workspace,chat,app.moduleStamp,names,touched);
+    if(!change)return;
+    app.moduleSourceBaseline=change.baseline;
+    if(!change.changed.length&&!change.removed.length){
+      if(names.has('MESSAGE_UPDATED')&&app.state.modules?.some(m=>m.enabled&&m.mode==='mvu'&&!m.archived))await app.syncModulesQuietly();
       return;
     }
-    const protectedEnd=protectedSourceEnd(app);
-    const tailOnly=first>protectedEnd && !app.opening && prefixStampsIntact(app);
-    if (first<=protectedEnd || ((first<=end || mutation) && !tailOnly)) return reload('MESSAGE_EDITED');
-    if (!live()) return;
-    old.length = first;
-    for (let i = first; i < count; i++) old.push(at(i));
+    if(change.removed.length||change.dirty||[...names].some(x=>!['MESSAGE_SENT','MESSAGE_RECEIVED'].includes(x))){
+      app.core.dropSourceEvidence?.(change);
+      app.sourcePrefixVerified=false;
+      if(app.state.sourceStatus)Object.assign(app.state.sourceStatus,{invalid:change.dirty,pending:false});
+      app.recallChanged?.({});
+    }
+    if(!live())return;
     if (app.sourceContextComplete) app.state.autoLastIndex = last;
     if (app.state.modules?.some(m => m.enabled && m.mode === 'mvu' && !m.archived)) await app.syncModulesQuietly();
     if (!live()) return;
@@ -87,7 +82,7 @@ export function createFloorWatcher(app, reload) {
     app.notify();
   }
   async function flush() {
-    clearTimeout(handle);
+    
     while (running) await running;
     if (stopped || app.disposed || !pending.size) return;
     const names = new Set(pending), touched = new Set(indexes), token = generation, epoch = app.epoch;
@@ -96,7 +91,7 @@ export function createFloorWatcher(app, reload) {
     const task = settle(names,touched,token).catch(error => {
       if (stopped || app.disposed || token !== generation || epoch !== app.epoch) return;
       void app.reportError(error,{task:'background',stage:'source_check'});
-      reload('CHAT_CHANGED');
+      if(names.has('CHAT_CHANGED'))reload('CHAT_CHANGED');
     });
     running = task;
     try { await task; } finally { if (running === task) running = null; }
@@ -107,13 +102,13 @@ export function createFloorWatcher(app, reload) {
     const index = detail?.index ?? detail?.messageId ?? detail;
     if (Number.isSafeInteger(index) && index >= 0) indexes.add(index);
     else if (name !== 'MESSAGE_SENT' && name !== 'MESSAGE_RECEIVED') indexes.add(-1);
-    clearTimeout(handle);
-    handle = setTimeout(flush, 240);
+    
+    if(!handle){handle=true;queueMicrotask(()=>{handle=false;void flush()})}
   }
   function dispose() {
     stopped = true;
     generation++;
-    clearTimeout(handle);
+    
     indexes.clear();
     pending.clear();
   }
@@ -130,7 +125,7 @@ export function createLifecycleService(appScope) {
         invalidate(reason);
       }
       if (appScope.tracking) requestChatFollow();
-    });
+    },rememberModuleSources);
     const listeners = [];
     detachWatcher = () => {
       current.dispose();
@@ -227,7 +222,7 @@ function bindGenerationLifecycle(){
       if(rewrite && !sourceMessages.some(m=>m.role==='user'&&m.text?.trim())){
         sourceMessages=rewrite.chat.slice(0,rewrite.endExclusive).map((m,index)=>({index,role:m.is_system?'system':m.is_user?'user':'assistant',speaker:m.name,text:m.mes}));
       }
-      const recallQuery=sceneRecallQuery(payload.messages,sourceMessages,{rewriting:Boolean(rewrite),rewriteDraftAt:rewrite?.draftAt,narrativeExtraction:appScope.core.settings.narrativeExtraction});
+      const recallQuery=sceneRecallQuery(payload.messages,sourceMessages,{autoStripRpgBlocks:appScope.core.settings.autoStripRpgBlocks,stripBilingual:appScope.core.settings.stripBilingual,rewriting:Boolean(rewrite),rewriteDraftAt:rewrite?.draftAt,narrativeExtraction:appScope.core.settings.narrativeExtraction,excludedTags:appScope.core.settings.excludedTags});
       if(rewrite&&recallQuery.source!=='chat_source'){
         void appScope.runtimeLog.record({task:'recall',phase:'skipped',level:'warning',details:{stage:'prepare',reason:'rewrite_unanchored',querySource:recallQuery.source}});
         if(appScope.core.settings.injectionLogEnabled)appScope.injectionLog?.append({status:'unavailable',querySource:recallQuery.source});
@@ -255,9 +250,9 @@ function bindGenerationLifecycle(){
 
 function markForeground(value){
     appScope.foreground=value;appScope.state.foregroundBusy=value;appScope.providerScheduler.setForeground?.(appScope.foregroundBusy());appScope.notify();
-    if(value){clearTimeout(appScope.followTimer);appScope.followTimer=null;appScope.vectorJob?.cancel();appScope.dynamicPersona.interruptReview();appScope.retrospectiveOperation?.abort();
+    if(value){clearTimeout(appScope.followTimer);appScope.followTimer=null;appScope.dynamicPersona.interruptReview();appScope.retrospectiveOperation?.abort();
     }
-    else {wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();appScope.wakeVectors();}
+    else {wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();}
   }
 
 async function clearPrompt() { try { await appScope.hostAdapter?.setExtensionPrompt?.(PROMPT_KEY, '', 1, 1, false, 0); } catch { /* capability reported at enable */ } }
@@ -344,9 +339,16 @@ async function followCurrentChat({returnState=true}={}){
     requestChatFollow();return new Promise(resolve=>{appScope.followWaiters.push(returnState?()=>resolve(appScope.publicState()):()=>resolve());wakeChatFollower();});
   }
 
-function rememberModuleSources(){
+function rememberModuleSources({cold=false}={}){
     const context=mvuContext(appScope.host),chat=context?.chat;
-    appScope.moduleSourceBaseline=Array.isArray(chat)?chat.map(appScope.moduleStamp):null;
+    const scope=appScope.workspace;
+    const mounted=floorMount(scope,chat,appScope.state.cards,appScope.moduleStamp,{cold,onDone:s=>{
+      if(scope!==appScope.workspace||appScope.disposed)return;
+      if(appScope.state.sourceStatus)Object.assign(appScope.state.sourceStatus,{pending:false,invalid:s.dirty.size,unknown:s.unknown.size});
+      appScope.notify();
+    }});
+    appScope.moduleSourceBaseline=mounted?.baseline??null;
+    if(mounted&&cold&&appScope.state.sourceStatus)Object.assign(appScope.state.sourceStatus,{pending:false,unknown:mounted.unknown.size});
     try{const id=context?.getCurrentChatId?.()??context?.chatId;appScope.moduleSourceChatId=typeof id==='string'&&id?id:null;}catch{appScope.moduleSourceChatId=null;}
   }
 
@@ -431,7 +433,7 @@ function invalidate(reason) {
 
 async function open({enable = true, expectedRef, passive=false,rebind=false,skipHistoryTail=false} = {}) {
     if (appScope.active || appScope.opening) throw new Error('请先停止当前任务');
-    appScope.opening = true;appScope.vectorStopped=false;
+    appScope.opening = true;
     const finishRecallOpen=beginRecallOpen(appScope.state);
     const opener=new AbortController(), version=appScope.cancelVersion;
     appScope.operations.add(opener); appScope.active=opener;
@@ -457,13 +459,12 @@ async function open({enable = true, expectedRef, passive=false,rebind=false,skip
     await appScope.apiSettings.adoptLegacy(appScope.core.legacySettings);checkOpen();
     appScope.core.setSessionCredential(appScope.effectiveKeys().summary);
     appScope.boundScope = (appScope.core.readViewState?.()??appScope.core.state).scope;appScope.boundRefKey=targetKey;
-    const [hidden,excludedVectors,autoProgress,openingBatchRows]=await Promise.all([
+    const [hidden,autoProgress,openingBatchRows]=await Promise.all([
       appScope.workspace.read('hidden',[]),
-      appScope.workspace.read('vector-excluded',[]),
       appScope.workspace.read('auto-progress',{startFloor:1}),
       appScope.workspace.read('summary-batches',[]),
     ]);
-    checkOpen();appScope.vectorExcluded=Array.isArray(excludedVectors)?excludedVectors.filter(id=>typeof id==='string'):[];
+    checkOpen();
     checkOpen();appScope.assertCurrent();Object.assign(appScope.state,{savedThrough:-1,hidden,preview:null,actual:null,stale:false});
     appScope.state.autoStartFloor=Number.isSafeInteger(autoProgress.startFloor)&&autoProgress.startFloor>=0?autoProgress.startFloor:1;appScope.state.autoOriginFloor=Number.isSafeInteger(autoProgress.originFloor)&&autoProgress.originFloor>=0?autoProgress.originFloor:undefined;appScope.state.autoLastIndex=null;
     await appScope.migrateWorkspace();checkOpen();
@@ -521,9 +522,6 @@ async function open({enable = true, expectedRef, passive=false,rebind=false,skip
 async function stop(){
     appScope.personaCommandVersion++;
     appScope.automaticPaused=true;
-    appScope.vectorStopped=true;
-    clearTimeout(appScope.vectorTimer);
-    appScope.vectorTimer=null;
     const jobs=[];
     const launch=(task,fn)=>{
       const failed=error=>{if(error?.code!=='CANCELED')void appScope.reportError(error,{task,stage:'ui'});};
@@ -551,8 +549,6 @@ async function stop(){
     clearTimeout(appScope.followTimer);
     appScope.followTimer=null;
     for(const resolve of appScope.followWaiters.splice(0))resolve();
-    launch('vectors',()=>appScope.vectorJob?.cancel());
-    appScope.vectorJob=null;
     if(appScope.automaticQualityQueue)appScope.automaticQualityQueue.length=0;
     appScope.qualityJob=null;
     appScope.qualityOperation?.abort();

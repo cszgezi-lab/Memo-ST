@@ -5,13 +5,10 @@ import { createWorkspace } from '../product-workspace.js';
 import { ProviderClient } from '../provider.js';
 import { productApiProfile, fetchProductModels } from '../product-model-list.js';
 import { validateProductPatch, validateProductEdit } from '../product-settings.js';
-import { embeddingVectors } from '../product-vector-indexer.js';
 import { chatConnectionPayload, inspectChatConnection } from '../product-connection-probe.js';
 
-const summaryOnlyKeys=new Set(['providerEndpoint','providerModel','providerAuthMode','providerEndpointMode','focusSummaryFollowSummary','focusSummaryEndpoint','focusSummaryModel','focusSummaryEndpointMode','focusSummaryAuthMode','focusSummaryOutputTokens','focusSummaryDeadlineMs','summaryRequestMode','summaryStreaming','summaryDeadlineMs','deadlineMs','chatRequestsPerMinute','inputBudgetUnits','outputBudgetUnits','summaryPresets','recordingRules']);
+const summaryOnlyKeys=new Set(['providerEndpoint','providerModel','providerAuthMode','providerEndpointMode','summaryRequestMode','summaryStreaming','summaryDeadlineMs','deadlineMs','chatRequestsPerMinute','inputBudgetUnits','outputBudgetUnits','summaryPresets','recordingRules']);
 export const summaryIndependentSettings=settings=>Object.fromEntries(Object.entries(settings).filter(([key])=>!summaryOnlyKeys.has(key)));
-const vectorKeys=new Set(['vectorEnabled','vectorAutoUpdate','embeddingEndpoint','embeddingModel','embeddingEndpointMode','embeddingAuthMode','knowledgeEnabled']);
-export const vectorAffectingSettings=settings=>Object.fromEntries(Object.entries(settings).filter(([key])=>vectorKeys.has(key)));
 
 /** settings orchestration. Dependencies are limited by service-contracts.js. */
 export function createSettingsService(appScope) {
@@ -107,24 +104,12 @@ async function saveSummaryApiPreset(name,patch,{keyValue}={}){
 }
 async function loadSummaryApiPreset(id,{kind='summary'}={}){
  await loadApiSettings();const preset=await summaryPresets.get(id);
- if(kind==='focusSummary'){
-  const focusPatch={
-   focusSummaryFollowSummary:false,
-   focusSummaryEndpoint:preset.settings.providerEndpoint??'',
-   focusSummaryModel:preset.settings.providerModel??'',
-   focusSummaryEndpointMode:preset.settings.providerEndpointMode??'base',
-   focusSummaryAuthMode:preset.settings.providerAuthMode??'bearer',
-  };
-  await saveApi('focusSummary',focusPatch,{keyValue:preset.key,replaceKey:true});
-  appScope.setMessage('重点模型已切换至连接预设：'+preset.name);
-  return {status:'saved',settings:clone(focusPatch),message:'重点模型已读取连接预设：'+preset.name,level:'success'};
- }
  const connection=Object.fromEntries(Object.entries(preset.settings).filter(([k])=>k.startsWith('provider'))),other=Object.fromEntries(Object.entries(preset.settings).filter(([k])=>!k.startsWith('provider')));
  await saveApi('summary',connection,{keyValue:preset.key,replaceKey:true});await saveSettings(other);appScope.setMessage('已切换总结 API 连接预设：'+preset.name);return {status:'saved',settings:clone(preset.settings),message:'已读取连接预设：'+preset.name,level:'success'};
 }
 
 async function forgetKey(kind){
-    await loadApiSettings();await appScope.credentials.save(kind,'','');appScope.keys[kind]='';appScope.keyOrigins[kind]='';appScope.keyEdited.add(kind);appScope.state.credentialSaved[kind]=false;delete appScope.state.credentialErrors[kind];appScope.core.setSessionCredential(effectiveKeys().summary);appScope.recallChanged({vectors:true});appScope.setMessage('此模型保存的 Key 已清除，设置与记忆保留');
+    await loadApiSettings();await appScope.credentials.save(kind,'','');appScope.keys[kind]='';appScope.keyOrigins[kind]='';appScope.keyEdited.add(kind);appScope.state.credentialSaved[kind]=false;delete appScope.state.credentialErrors[kind];appScope.core.setSessionCredential(effectiveKeys().summary);appScope.recallChanged({});appScope.setMessage('此模型保存的 Key 已清除，设置与记忆保留');
   }
 
 async function listModels(kind, { patch = {}, modelsUrl = '', signal } = {}) {
@@ -145,8 +130,7 @@ async function listModels(kind, { patch = {}, modelsUrl = '', signal } = {}) {
 async function testConnection(kind = 'summary', patch = {}) {
     const op=appScope.beginApi();
     try { await loadApiSettings();op.check();const c = client(kind, patch); let result,report={ok:true,connected:true,completionReady:true,level:'success',message:'连接测试成功。'};
-      if (kind === 'embedding') { result = await c.embeddings({ model: c.profile.model, input: ['connection check'], encoding_format:'float' },op); embeddingVectors(result,1); }
-      else if (kind === 'rerank') { result = await c.rerank({ model: c.profile.model, query: '连接', documents: ['连接测试'], top_n: 1 },op); if (!Array.isArray(result?.results)) throw new Error('服务没有返回重排结果'); }
+      if (kind === 'rerank') { result = await c.rerank({ model: c.profile.model, query: '连接', documents: ['连接测试'], top_n: 1 },op); if (!Array.isArray(result?.results)) throw new Error('服务没有返回重排结果'); }
       else report=inspectChatConnection(await c.chatCompletions(chatConnectionPayload(c.profile.model),{...op,timeoutMs:patch.deadlineMs??appScope.core.settings.deadlineMs}));
       op.check(); appScope.setMessage(report.message); return { ...report,kind };
     } finally { op.finish(); }

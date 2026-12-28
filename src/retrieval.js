@@ -333,7 +333,6 @@ export class LocalBM25Index {
   }
 }
 
-const DEFAULT_VECTOR_TIMEOUT_MS = 4000;
 const DEFAULT_RERANK_TIMEOUT_MS = 4000;
 const monotonicNow = () => globalThis.performance?.now?.() ?? Date.now();
 
@@ -387,38 +386,6 @@ async function invokeWithDeadline(fn, args, {
     signal?.removeEventListener('abort', relayAbort);
     signal?.removeEventListener('abort', onExternalAbort);
   }
-}
-
-function expectedVectorSpace(vectorAdapter, options) {
-  return options.embeddingSpace ?? options.spaceId ?? vectorAdapter?.embeddingSpace ?? vectorAdapter?.spaceId ?? null;
-}
-
-function expectedVectorConfig(vectorAdapter, options) {
-  return options.embeddingConfigFingerprint ?? options.configFingerprint ?? vectorAdapter?.embeddingConfigFingerprint ?? vectorAdapter?.configFingerprint ?? null;
-}
-
-function vectorDimension(vectorAdapter, options) {
-  return options.embeddingDimension ?? options.dimension ?? vectorAdapter?.embeddingDimension ?? vectorAdapter?.dimension ?? null;
-}
-
-function validateVectorMetadata(result, vectorAdapter, options) {
-  const expectedSpace = expectedVectorSpace(vectorAdapter, options);
-  const expectedConfig = expectedVectorConfig(vectorAdapter, options);
-  const expectedDimension = vectorDimension(vectorAdapter, options);
-  const adapterSpace = vectorAdapter?.embeddingSpace ?? vectorAdapter?.spaceId ?? vectorAdapter?.spaceFingerprint;
-  const adapterConfig = vectorAdapter?.embeddingConfigFingerprint ?? vectorAdapter?.configFingerprint;
-  const adapterDimension = vectorAdapter?.embeddingDimension ?? vectorAdapter?.dimension;
-  const actualSpace = result?.embeddingSpace ?? result?.spaceId ?? result?.metadata?.embeddingSpace ?? result?.metadata?.spaceId ?? adapterSpace;
-  const actualConfig = result?.embeddingConfigFingerprint ?? result?.configFingerprint ?? result?.metadata?.embeddingConfigFingerprint ?? result?.metadata?.configFingerprint ?? adapterConfig;
-  const actualDimension = result?.dimension ?? result?.metadata?.dimension ?? adapterDimension;
-  if (expectedSpace && !actualSpace) return 'embedding space metadata is missing';
-  if (expectedConfig && !actualConfig) return 'embedding config metadata is missing';
-  if (expectedDimension && !actualDimension && !(Array.isArray(result?.vector))) return 'embedding dimension metadata is missing';
-  if (expectedSpace && actualSpace && String(expectedSpace) !== String(actualSpace)) return 'embedding space fingerprint mismatch';
-  if (expectedConfig && actualConfig && String(expectedConfig) !== String(actualConfig)) return 'embedding config fingerprint mismatch';
-  if (expectedDimension && actualDimension && Number(expectedDimension) !== Number(actualDimension)) return 'embedding dimension mismatch';
-  if (result?.vector && expectedDimension && Array.isArray(result.vector) && result.vector.length !== Number(expectedDimension)) return 'embedding dimension mismatch';
-  return null;
 }
 
 function rerankThreshold(ranks) {
@@ -613,7 +580,7 @@ function reserveCategoryPool(candidates, lanes, categories, capacity, docCount =
   const topLocal = candidates.reduce((best, c) => Math.max(best, Number(c.localScore ?? 0)), 0);
   const unitIdf = Math.log(1 + (Math.max(1, docCount) - 0.5) / 1.5);
   const localFloor = Math.max(Math.min(2.0, unitIdf * 0.75), topLocal * 0.35);
-  const qualified = c => Number.isFinite(c.vectorScore) || Number(c.localScore ?? 0) >= localFloor;
+  const qualified = c => Number(c.localScore ?? 0) >= localFloor;
   const reserved = [];
   for (const lane of [...lanes, ...categories]) {
     const hit = candidates.find(c => (lane.tag ? c.record?.tags?.includes(lane.tag) : c.record?.category === lane.category) && qualified(c) && !reserved.some(r => r.id === c.id));
@@ -626,7 +593,7 @@ function reserveCategoryPool(candidates, lanes, categories, capacity, docCount =
 }
 
 /**
- * Local retrieval is always the baseline. Optional vector and rerank adapters
+ * Local retrieval is always the baseline. Optional rerank adapters
  * can add ordering information but never become a source of facts.
  */
 export async function retrieveMemories({
@@ -639,11 +606,8 @@ export async function retrieveMemories({
   structuredFilter,
   focus = null,
   filter,
-  vectorAdapter = null,
   reranker = null,
   rerankOptions = {},
-  vectorOptions = {},
-  vectorTimeoutMs,
   totalTimeoutMs,
   repository = null,
   scope = null,
@@ -693,7 +657,7 @@ export async function retrieveMemories({
   const focusById = new Map(focusLocal.map(c => [String(c.id), c]));
   for (const lane of focusCategories) for (const candidate of lane.candidates) if (!focusById.has(String(candidate.id))) focusById.set(String(candidate.id), candidate);
   const focusRanks = new Map(focusLocal.map((c, i) => [String(c.id), i + 1]));
-  const rankConstant = Number.isFinite(vectorOptions.rankConstant) ? Math.max(1, Number(vectorOptions.rankConstant)) : 60;
+  const rankConstant = 60;
   const focused = reserveCategoryPool([...focusById.values()].map(candidate => {
     const rank = focusRanks.get(String(candidate.id));
     const categoryRank = focusCategories.reduce((best, lane) => {const i = lane.candidates.findIndex(c => c.id === candidate.id); return i < 0 ? best : Math.min(best, i + 1);}, Infinity);
@@ -701,12 +665,11 @@ export async function retrieveMemories({
   }).sort(compareCandidates), [], focusCategories, focusCapacity).candidates.slice(0, focusCapacity);
   const onlineStartedAt = monotonicNow();
   const finiteTimeout = (value, fallback) => Number.isFinite(value) && value > 0 ? value : fallback;
-  const vectorDeadline = finiteTimeout(vectorTimeoutMs ?? vectorOptions.timeoutMs ?? vectorOptions.deadlineMs ?? vectorAdapter?.timeoutMs, DEFAULT_VECTOR_TIMEOUT_MS);
   const rerankDeadline = finiteTimeout(rerankOptions.timeoutMs ?? rerankOptions.deadlineMs, DEFAULT_RERANK_TIMEOUT_MS);
   // No mandatory three-second quality cutoff. An explicit total protection
   // is optional; otherwise retain the configured allowance of both stages.
   const explicitTotal = Number.isFinite(totalTimeoutMs) && totalTimeoutMs > 0;
-  const onlineBudget = explicitTotal ? totalTimeoutMs : (vectorAdapter ? vectorDeadline : 0) + (reranker ? rerankDeadline : 0);
+  const onlineBudget = explicitTotal ? totalTimeoutMs : (reranker ? rerankDeadline : 0);
   const remaining = () => explicitTotal ? Math.max(0, onlineBudget - (monotonicNow() - onlineStartedAt)) : Infinity;
   const stageTimeout = (requested, fallback) => Math.min(Number.isFinite(requested) && requested > 0 ? requested : fallback, remaining());
   const byId = new Map(local.map((candidate) => [String(candidate.id), candidate]));
@@ -727,91 +690,20 @@ export async function retrieveMemories({
     tags: {status:lanes.length?'active':'not_triggered',lanes:tagged.map(l=>({tag:l.tag,limit:l.limit,local:l.candidates.length}))},
     categories: {status:categories.length?'active':'disabled',lanes:classified.map(l=>({category:l.category,limit:l.limit,local:l.candidates.length}))},
     focus: {status: distinctFocus ? focused.length ? 'active' : 'no_specific_match' : 'not_needed', count: focusLocal.length, reserved: focused.length, capacity: focusCapacity, ids: focused.map(c => c.id)},
-    vector: { status: vectorAdapter ? 'pending' : 'disabled' },
     rerank: { status: reranker ? 'pending' : 'disabled', calls: 0 },
-    fusion: { algorithm: 'weighted_rrf', rankConstant: 60, weights: { local: 1, vector: 1 } },
+    fusion: { algorithm: 'weighted_rrf', rankConstant: 60, weights: { local: 1 } },
     fallbacks: [],
-    timings: { localMs: onlineStartedAt - startedAt, vectorMs: 0, rerankMs: 0 },
+    timings: { localMs: onlineStartedAt - startedAt, rerankMs: 0 },
     deadline: { totalTimeoutMs: explicitTotal ? onlineBudget : 0, nominalAllowanceMs: onlineBudget, scope: explicitTotal ? 'online_stages_shared' : 'per_api', mode: explicitTotal ? 'explicit_total' : 'per_api_allowance' },
   };
   const localRanks = new Map(local.map((candidate, index) => [String(candidate.id), index + 1]));
-  const vectorRanks = new Map();
-  if (vectorAdapter) {
-    const stageStarted = monotonicNow();
-    try {
-      const search = typeof vectorAdapter === 'function' ? vectorAdapter : vectorAdapter.search;
-      if (typeof search !== 'function') throw new Error('vector adapter has no search function');
-      const timeoutMs = stageTimeout(vectorTimeoutMs ?? vectorOptions.timeoutMs ?? vectorOptions.deadlineMs ?? vectorAdapter.timeoutMs, DEFAULT_VECTOR_TIMEOUT_MS);
-      if (timeoutMs <= 0) throw new Error('shared deadline exceeded');
-      const vectorResults = await invokeWithDeadline(search.bind(vectorAdapter), { query, limit, candidates: [...byId.keys()], tagLanes:lanes,categoryLanes:categories,filter }, {
-        signal,
-        timeoutMs,
-        label: 'vector search',
-      });
-      if (!Array.isArray(vectorResults)) throw new Error('vector adapter returned a non-array');
-      // Stage the entire optional channel first.  An invalid tail must not
-      // leave a valid head's vector-only candidate or score in the fused
-      // result, so no shared candidate map is touched until every item has
-      // passed metadata, ID, score, and duplicate checks.
-      const stagedById = new Map(byId);
-      const stagedRanks = new Map();
-      const seenIds = new Set();
-      for (let rank = 0; rank < vectorResults.length; rank += 1) {
-        const result = vectorResults[rank];
-        if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('vector adapter returned an invalid result');
-        const metadataError = validateVectorMetadata(result, vectorAdapter, vectorOptions);
-        if (metadataError) throw new Error(metadataError);
-        const id = String(result?.id ?? result?.candidateId ?? '');
-        if (!id) throw new Error('vector result is missing a candidate ID');
-        if (seenIds.has(id)) throw new Error(`vector result contains duplicate candidate ID ${id}`);
-        seenIds.add(id);
-        const score = Number(result?.score);
-        if (!Number.isFinite(score)) throw new Error(`vector result has an invalid score for ${id}`);
-        let candidate = stagedById.get(id);
-        if (!candidate && id) {
-          const record = typeof index.get === 'function' ? index.get(id) : null;
-          if (record && (typeof filter !== 'function' || filter(record))) {
-            candidate = { id, score: 0, record, channels: [], termMatches: [], exactEntities: [] };
-            stagedById.set(id, candidate);
-          }
-        }
-        if (candidate) {
-          const next = clone(candidate);
-          stagedRanks.set(id, rank + 1);
-          next.vectorScore = score;
-          next.channels = [...new Set([...(next.channels ?? []), 'vector_optional'])];
-          stagedById.set(id, next);
-        }
-      }
-      byId.clear();
-      for (const [id, candidate] of stagedById) byId.set(id, candidate);
-      vectorRanks.clear();
-      for (const [id, rank] of stagedRanks) vectorRanks.set(id, rank);
-      trace.vector = { status: 'passed', count: vectorResults.length };
-      if (vectorResults.coverage) {
-        trace.vector.coverage = { indexed: vectorResults.coverage.indexed, total: vectorResults.coverage.total };
-        if (vectorResults.coverage.indexed < vectorResults.coverage.total) trace.fallbacks.push({ channel: 'vector', reason: 'partial_index' });
-      }
-    } catch (error) {
-      throwIfAborted(signal);
-      const reason = classifyOnlineRecallError(error);
-      trace.vector = { status: 'fallback', reason };
-      trace.fallbacks.push({ channel: 'vector', reason });
-    } finally {
-      trace.timings.vectorMs = monotonicNow() - stageStarted;
-    }
-  }
-  const localWeight = Number.isFinite(vectorOptions.localWeight) ? Math.max(0, Number(vectorOptions.localWeight)) : 1;
-  const vectorWeight = Number.isFinite(vectorOptions.vectorWeight) ? Math.max(0, Number(vectorOptions.vectorWeight)) : 1;
-  trace.fusion = { algorithm: 'weighted_rrf', rankConstant, weights: { local: localWeight, vector: vectorWeight } };
   let candidates = [...byId.values()].map((candidate) => {
     const id = String(candidate.id);
     const localRank = localRanks.get(id);
-    const vectorRank = vectorRanks.get(id);
     candidate.localScore = candidate.score;
     const tagRank=tagged.reduce((best,lane)=>{const n=lane.candidates.findIndex(c=>String(c.id)===id);return n<0?best:Math.min(best,n+1);},Infinity);
     const categoryRank=classified.reduce((best,lane)=>{const n=lane.candidates.findIndex(c=>String(c.id)===id);return n<0?best:Math.min(best,n+1);},Infinity);
-    candidate.fusionScore = (localRank ? localWeight / (rankConstant + localRank) : 0) + (vectorRank ? vectorWeight / (rankConstant + vectorRank) : 0) + (Number.isFinite(tagRank)?0.5*localWeight/(rankConstant+tagRank):0) + (Number.isFinite(categoryRank)?0.25*localWeight/(rankConstant+categoryRank):0);
+    candidate.fusionScore = localRank ? 1 / (rankConstant + localRank) : 0;
     candidate.score = candidate.fusionScore;
     return candidate;
   }).sort(compareCandidates);

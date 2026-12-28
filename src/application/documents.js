@@ -2,7 +2,6 @@ import { importTextDocument, splitDocument, documentPartKey, reviseDocumentChunk
 import { normalizeTerms, KNOWLEDGE_ANALYSIS_PROMPT, parseKnowledgeAnalysis, normalizeTags } from '../product-dictionary.js';
 import { fullSearchText } from '../product-narrative.js';
 import { sha256 } from '../utils.js';
-import { buildVectorIndex } from '../product-vector-indexer.js';
 import { completion } from './shared.js';
 
 /** documents orchestration. Dependencies are limited by service-contracts.js. */
@@ -18,7 +17,7 @@ async function loadKnowledge() {
         const part = await bound.read(documentPartKey(doc,i));
         if (part?.text) for (const slice of Number.isSafeInteger(doc.importOptions?.chunkSize)?[{text:part.text,start:0}]:splitDocument(part.text,{maxChars:600})) {
           const note=analysis.find(n=>n?.chunk===i),entities=normalizeTerms(note?.entities).filter(t=>[t.name,...t.aliases].some(n=>slice.text.includes(n)));
-          const card={ id:`${doc.id}-${i}-${slice.start}`, category:'knowledge', description:slice.text, sourceRefs:[{sourceId:doc.id,fragmentId:`${i}:${slice.start}`}], documentId:doc.id,keywordEnabled:doc.importOptions?.keywordEnabled!==false,vectorEligible:doc.importOptions?.vectorEligible!==false,worldMode:doc.importOptions?.worldMode??appScope.core.settings.worldMode,documentName:doc.name,entities,tags:normalizeTags(note?.tags) };
+          const card={ id:`${doc.id}-${i}-${slice.start}`, category:'knowledge', description:slice.text, sourceRefs:[{sourceId:doc.id,fragmentId:`${i}:${slice.start}`}], documentId:doc.id,keywordEnabled:doc.importOptions?.keywordEnabled!==false,worldMode:doc.importOptions?.worldMode??appScope.core.settings.worldMode,documentName:doc.name,entities,tags:normalizeTags(note?.tags) };
           card.text=card.searchText=fullSearchText(card,slice.text);cards.push(card);
         }
       }
@@ -83,30 +82,9 @@ async function documentPreview(id,{page=1,pageSize=3}={}){
 
 async function editDocumentChunk(id,index,input){
     await appScope.loadApiSettings();if(appScope.knowledgeJob)throw Error('请等资料分析或建索引结束后修改');appScope.knowledgeJob=true;
-    try{await reviseDocumentChunk(appScope.globalWorkspace,id,index,input);appScope.state.documents=await appScope.globalWorkspace.read('documents',[]);await loadKnowledge();appScope.setMessage('资料片段已保存，关键词检索即时更新；后续只补分析和变更的向量，不重做聊天总结');return appScope.state.documents.find(d=>d.id===id);}
+    try{await reviseDocumentChunk(appScope.globalWorkspace,id,index,input);appScope.state.documents=await appScope.globalWorkspace.read('documents',[]);await loadKnowledge();appScope.setMessage('资料片段已保存，关键词检索即时更新；后续只补分析，不重做聊天总结');return appScope.state.documents.find(d=>d.id===id);}
     finally{appScope.knowledgeJob=false;}
   }
 
-async function buildKnowledgeVectors(ids=null,diagnosticRun){
-    await appScope.loadApiSettings();if(appScope.knowledgeJob)throw new Error('资料任务正在运行');appScope.knowledgeJob=true;const op=appScope.beginApi();
-    try{
-      const c=appScope.client('embedding'),fingerprint=sha256({endpoint:c.profile.url,model:c.profile.model}),key=`vectors-${fingerprint.slice(0,20)}`;
-      const cards=appScope.knowledgeCache.filter(c=>c.vectorEligible!==false);
-      const selected=cards.filter(c=>!ids||ids.includes(c.documentId)).map(c=>c.id);
-      const report=await buildVectorIndex({cards,workspace:appScope.globalWorkspace,key,client:c,check:op.check,signal:op.signal,ids:selected,
-        progress:p=>{appScope.state.progress=`资料向量：${p.indexed??0} 条已建立`;appScope.notify();},
-        diagnostic:(phase,details,level='info')=>appScope.runtimeLog.record({run:diagnosticRun,task:'knowledge-vectors',phase,level,details})});
-      appScope.knowledgeVectorCache.clear();const entries=await appScope.knowledgeVectorCache.load(appScope.globalWorkspace,key,op.signal);
-      appScope.state.documents=await appScope.globalWorkspace.update('documents',list=>list.map(d=>{
-        if(d.purpose!=='knowledge'||ids&&!ids.includes(d.id))return d;
-        const own=cards.filter(card=>card.documentId===d.id),indexed=own.filter(card=>entries.get(card.id)?.hash===appScope.knowledgeVectorCache.hash(card)).length;
-        return {...d,vectorStatus:{fingerprint,indexed,total:own.length,pending:own.length-indexed}};
-      }),[]);
-      const count=cards.filter(card=>selected.includes(card.id)&&entries.get(card.id)?.hash===appScope.knowledgeVectorCache.hash(card)).length;
-      const scoped={...report,total:selected.length,indexed:count,pending:selected.length-count};
-      const message=scoped.pending?'资料文字已保留；部分向量未完成，点击继续建索引重试':'资料向量索引已保存，各聊天可共用';
-      appScope.setMessage(message);return {...scoped,message,level:scoped.pending?'warning':'success'};
-    }finally{appScope.knowledgeJob=false;appScope.knowledgeVectorCache.clear();appScope.recallChanged();op.finish();}
-  }
-  return Object.freeze({ loadKnowledge, knowledgeCards, addDocument, removeDocument, analyzeDocuments, updateDocument, documentPreview, editDocumentChunk, buildKnowledgeVectors });
+  return Object.freeze({ loadKnowledge, knowledgeCards, addDocument, removeDocument, analyzeDocuments, updateDocument, documentPreview, editDocumentChunk });
 }

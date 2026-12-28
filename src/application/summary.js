@@ -7,7 +7,6 @@ import { summaryCoverage, missingSummaryRanges, retireIncompleteSyncTails } from
 import { errorDiagnostics } from '../diagnostics.js';
 import { qualityTargets } from '../product-quality-plan.js';
 import { runStorageOperation } from '../reliable-storage.js';
-import { buildFocusSummaryRequest, parseFocusSummaryResponse } from '../product-focus-archive.js';
 import { sourceFloors, narrativeText, recordTitle } from '../product-narrative.js';
 import { resolveStarredFloors } from '../product-starred-floors.js';
 import { extractCleanNarrativeText, buildExistingEventIndex } from '../memo2-summary.js';
@@ -15,7 +14,7 @@ import { renderSummaryStateSnapshot } from '../memo2-yaml.js';
 import { applySummaryArmor, bufferMemo2Response } from '../summary-armor.js';
 import { mvuContext } from '../product-custom-modules.js';
 
-const QUIET_SUMMARY_PHASES = new Set(['preparation', 'plan', 'range', 'response_saved', 'floors', 'commit']);
+const QUIET_SUMMARY_PHASES = new Set(['request', 'response', 'preparation', 'plan', 'range', 'response_saved', 'floors', 'commit']);
 export function shouldRecordSummaryDiagnostic(event) {
   if (!event) return false;
   if (event.level === 'error' || event.level === 'warning') return true;
@@ -377,7 +376,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
         remainingPlanned=planned.length-i-1;
         op.check();const item=planned[i],continuing=resume&&!item.freshStart&&Boolean(item.operationId),operationId=continuing?item.operationId:makeId('product-summary');
         const oldOperation=item.status==='deleted'?null:savedBatchOperation(item);
-        currentBatch={...item,status:'running',freshStart:!continuing,error:null,operationId,autoIndex:Boolean(appScope.core.settings.vectorEnabled),previousOperation:oldOperation??null,attempts:batchOperationIds(item).filter(id=>id!==operationId),updatedAt:Date.now()};
+        currentBatch={...item,status:'running',freshStart:!continuing,error:null,operationId,previousOperation:oldOperation??null,attempts:batchOperationIds(item).filter(id=>id!==operationId),updatedAt:Date.now()};
         appScope.activeSummaryBatchId=item.id;
         await appScope.workspace.update('summary-batches',rows=>rows.some(b=>b.id===item.id)?rows.map(b=>b.id===item.id?currentBatch:b):[...rows,currentBatch],[],{check:op.check});op.check();
         // Staged generations survive crashes but are never available for recall.
@@ -460,8 +459,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
           const risks=new Set(qualityTargets(appScope.state.rawRecords,appScope.qualitySaved).map(r=>r.id));
           automaticQualityIds.push(...ids.filter(id=>risks.has(id)));
         }
-        // op.finish() wakes the bounded vector queue after releasing the
-        // summary lock. The batch's durable autoIndex marker survives reloads.
+
       }
       if(stagedOnly){appScope.summaryFeedback('info','覆盖候选已保存，旧记忆仍在使用；请继续未完成批次，整组成功后替换。',trigger);return {status:'staged',batches:saved};}
       if(partialSummary){
@@ -552,7 +550,7 @@ async function retryIncompleteBatches(){
       const check=appScope.continuationCheck();
       await appScope.refresh({check});check();
       const ids=pendingSummaryRows(appScope.state.batches).map(b=>b.id);
-      if(!ids.length){const message='没有未完成的总结批次；如需补建向量，请点击“补建全部未完成索引”，不会重新总结。';appScope.summaryFeedback('info',message,'manual');return {status:'idle',processed:0,failed:0,message,level:'info'};}
+      if(!ids.length){const message='没有未完成的总结批次。';appScope.summaryFeedback('info',message,'manual');return {status:'idle',processed:0,failed:0,message,level:'info'};}
       return await manageBatches(ids,'retry');
     }finally{
       if(generation===queueGeneration){appScope.state.summaryResuming=false;appScope.notify();}
@@ -746,269 +744,5 @@ async function manageBatchesTask(ids,action,options,check){
 async function deleteBatch(id,options={}){return manageBatches([id],'delete',options);}
 
 async function restoreBatch(id){return manageBatches([id],'restore');}
-async function runFocusSummary({ startIndex, endIndex, topic = '', pinned = false, replaceId = null } = {}) {
-    await prepareSummaryChat({ preview: false });
-    const check = appScope.continuationCheck();
-    const lastIndex = await appScope.core.historyTail(); check();
-    const resolvedStars = resolveStarredFloors(appScope.state.starredFloors ?? [], mvuContext(appScope.host)?.chat);
-    const pendingStars = resolvedStars.list.filter(s => !s.focusedArchiveId && s.floorIndex <= lastIndex);
-    const hasExplicitStart = startIndex !== undefined && startIndex !== null && String(startIndex).trim() !== '';
-    const hasExplicitEnd = endIndex !== undefined && endIndex !== null && String(endIndex).trim() !== '';
-    const start = hasExplicitStart
-      ? Number(startIndex)
-      : (pendingStars.length ? pendingStars[0].floorIndex : Math.max(0, lastIndex - 10));
-    const end = hasExplicitEnd
-      ? Number(endIndex)
-      : (pendingStars.length ? pendingStars.at(-1).floorIndex : lastIndex);
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > lastIndex) {
-      throw new Error(`楼层范围无效（当前聊天 0–${lastIndex} 楼）`);
-    }
-
-    const starredInRange = resolvedStars.list
-      .filter(s => s.floorIndex >= start && s.floorIndex <= end)
-      .sort((a, b) => a.floorIndex - b.floorIndex);
-    const span = end - start + 1;
-    if (starredInRange.length > 0 && span > 300) {
-      throw new Error('单次重点整理最多跨 300 楼，请缩小区间分段整理');
-    }
-    if (starredInRange.length === 0 && span > 100) {
-      throw new Error('未标记重点楼层时单次最多选择 100 楼；标记关键楼层后最高支持 300 楼');
-    }
-
-    const c = appScope.client('focusSummary');
-    const op = appScope.begin(false);
-    try {
-      const settings = appScope.core.settings;
-      const stripRpg = settings.autoStripRpgBlocks !== false;
-      const narrativeExtraction = settings.narrativeExtraction ?? '';
-      const extraExcludedTags = String(settings.excludedTags ?? '').split(/[,，\s]+/).filter(Boolean);
-      const cleanStory = msgOrTxt => extractCleanNarrativeText(msgOrTxt, {
-        narrativeExtraction,
-        autoStripRpgBlocks: stripRpg,
-        excludedTags: extraExcludedTags,
-      });
-
-      appScope.summaryFeedback(
-        'running',
-        `正在整理第 ${start}–${end} 楼重点事件（${c.profile.model}）…`,
-        'manual',
-      );
-
-      // --- PART A: Read range prose (100% filtered by Tag Management) + Starred Floors ---
-      const starredFloorItems = [];
-      let rawMessages = [];
-      if (starredInRange.length > 0) {
-        for (const star of starredInRange) {
-          op.check();
-          let liveBody = '';
-          let liveBefore = '';
-          let liveSpeaker = star.speaker || '';
-          let liveRole = star.role || '';
-          try {
-            const sub = await appScope.core.readIndependentRange({
-              startIndex: Math.max(0, star.floorIndex - 1),
-              endIndex: star.floorIndex,
-            });
-            const msg = (sub?.messages ?? []).find(m => m.index === star.floorIndex);
-            const prev = (sub?.messages ?? []).find(m => m.index === star.floorIndex - 1);
-            if (msg && String(msg.text ?? '').trim()) {
-              const hashMatches = !star.hashPrefix || !msg.hash || String(msg.hash).startsWith(star.hashPrefix);
-              if (hashMatches) {
-                liveBody = cleanStory(msg);
-                liveSpeaker = msg.speaker || liveSpeaker || (msg.role === 'user' ? '玩家' : '剧情');
-                liveRole = msg.role || liveRole;
-              }
-            }
-            if (prev && String(prev.text ?? '').trim()) {
-              const pClean = cleanStory(prev);
-              if (pClean) {
-                const pWho = prev.speaker || (prev.role === 'user' ? '玩家' : '前文');
-                liveBefore = `【第${star.floorIndex - 1}楼｜${pWho}】：${pClean.length > 340 ? `…${pClean.slice(-340)}` : pClean}`;
-              }
-            }
-          } catch {
-            // Hidden >20 floors fallback to cached snapshot seamlessly
-          }
-          const finalText = liveBody || (star.cachedText ? cleanStory(star.cachedText) : '');
-          op.check();
-          if (!finalText) throw Object.assign(new Error('FOCUS_SOURCE_MISSING'), { code: 'FOCUS_SOURCE_MISSING', floorIndex: star.floorIndex });
-          starredFloorItems.push({
-            floorIndex: star.floorIndex,
-            speaker: liveSpeaker || (liveRole === 'user' ? '玩家' : '剧情'),
-            role: liveRole,
-            text: finalText,
-            alreadyCleaned: true,
-            contextBefore: liveBefore || star.contextBefore || '',
-            note: star.note || '',
-          });
-        }
-        // When span <= 40, also include the cleaned range messages so user's 侧重点 has full context
-        if (span <= 40) {
-          try {
-            const range = await appScope.core.readIndependentRange({ startIndex: start, endIndex: end });
-            op.check();
-            rawMessages = (range.messages ?? []).map(m => ({ ...m, text: cleanStory(m), alreadyCleaned: true })).filter(m => m.text);
-          } catch { /* starredFloorItems alone still succeeds */ }
-        }
-        if (!starredFloorItems.length && !rawMessages.length) {
-          throw new Error('所选区间经标签过滤后没有可读取的正文内容');
-        }
-      } else {
-        const range = await appScope.core.readIndependentRange({ startIndex: start, endIndex: end });
-        op.check();
-        rawMessages = (range.messages ?? []).map(m => ({ ...m, text: cleanStory(m), alreadyCleaned: true })).filter(m => m.text);
-        if (!rawMessages.length) {
-          throw new Error('所选区间经标签过滤后没有可读取的正文内容');
-        }
-      }
-
-      // --- PART B: Existing Routine Batch Summaries in [start, end] (or preceding batch continuity anchor) ---
-      const allCards = (appScope.state.cards ?? []).filter(card => card && !['retracted', 'superseded'].includes(card.lifecycleState));
-      const partBCardIds = new Set();
-      // Also exclude any prior Focus Archive covering this exact range from Part C self-echo
-      for (const fc of allCards) {
-        if (fc.isFocusArchive && fc.floorRange?.[0] === start && fc.floorRange?.[1] === end) {
-          partBCardIds.add(fc.id);
-        }
-      }
-
-      const cardSpan = card => {
-        const fl = sourceFloors(card).filter(Number.isInteger);
-        if (fl.length) return [Math.min(...fl), Math.max(...fl)];
-        if (Array.isArray(card.floorRange) && card.floorRange.length >= 2) return [card.floorRange[0], card.floorRange[1]];
-        if (Number.isInteger(card.floorIndex)) return [card.floorIndex, card.floorIndex];
-        return [-1, -1];
-      };
-
-      const routineCandidates = allCards
-        .filter(card => !card.isFocusArchive && ['summaryView', 'events'].includes(card.category))
-        .map(card => ({ card, span: cardSpan(card) }))
-        .filter(x => x.span[0] >= 0 && x.span[1] >= 0);
-
-      const overlapping = routineCandidates
-        .filter(({ span: [lo, hi] }) => lo <= end && hi >= start)
-        .sort((a, b) => a.span[0] - b.span[0] || (a.card.category === 'summaryView' ? -1 : 1));
-
-      const rangeRoutineSummaries = [];
-      if (overlapping.length > 0) {
-        for (const { card, span: [lo, hi] } of overlapping.slice(0, 18)) {
-          partBCardIds.add(card.id);
-          const isMacro = card.category === 'summaryView';
-          rangeRoutineSummaries.push({
-            kind: isMacro ? 'macro' : 'micro',
-            floorLabel: lo === hi ? `第${lo}楼` : `第${lo}–${hi}楼`,
-            time: narrativeText(card.temporal?.occurredAt ?? card.temporal) || '',
-            location: String(card.location ?? '').trim(),
-            participants: card.participants ?? [],
-            title: isMacro ? '' : recordTitle(card),
-            summary: String(card.description ?? card.text ?? card.recallSummary ?? '').trim().slice(0, 900),
-          });
-        }
-      } else {
-        // Selected range not yet batch-summarized -> attach immediate preceding batch anchor (< start)
-        const precedingMacros = routineCandidates
-          .filter(x => x.card.category === 'summaryView' && x.span[1] < start)
-          .sort((a, b) => b.span[1] - a.span[1])
-          .slice(0, 1);
-        const precedingEvents = routineCandidates
-          .filter(x => x.card.category === 'events' && x.span[1] < start)
-          .sort((a, b) => b.span[1] - a.span[1])
-          .slice(0, 2)
-          .reverse();
-        for (const { card, span: [lo, hi] } of [...precedingMacros, ...precedingEvents]) {
-          partBCardIds.add(card.id);
-          rangeRoutineSummaries.push({
-            kind: 'anchor',
-            floorLabel: lo === hi ? `前序第${lo}楼` : `前序第${lo}–${hi}楼`,
-            time: narrativeText(card.temporal?.occurredAt ?? card.temporal) || '',
-            location: String(card.location ?? '').trim(),
-            participants: card.participants ?? [],
-            title: card.category === 'events' ? recordTitle(card) : '紧邻前一批次概况',
-            summary: String(card.description ?? card.text ?? card.recallSummary ?? '').trim().slice(0, 700),
-          });
-        }
-      }
-
-      // --- PART C: Execute Real Memo Internal Memory Recall (`appScope.preview`) for Coherent Archive Context ---
-      let recalledMemoryYaml = '';
-      if (allCards.length > 0) {
-        const seedParts = [
-          String(topic ?? '').trim(),
-          ...starredFloorItems.map(x => `${x.note ? `${x.note} ` : ''}${x.text.slice(0, 420)}`),
-          ...rawMessages.slice(0, 4).map(m => cleanStory(m.text ?? m.mes ?? '').slice(0, 300)),
-        ].filter(Boolean);
-        const recallSeed = seedParts.join('\n').slice(0, 2400);
-        if (recallSeed) {
-          try {
-            const recallRes = await appScope.preview(recallSeed, {
-              online: Boolean(settings.vectorEnabled || settings.rerankEnabled),
-              excludeCardIds: partBCardIds,
-              includeDirectory: false,
-              publish: false,
-              signal: op.signal,
-            });
-            op.check();
-            recalledMemoryYaml = String(recallRes?.text ?? '').trim();
-          } catch {
-            // Degrade gracefully if recall index is mid-mutation; Part A + Part B still complete
-            op.check();
-          }
-        }
-      }
-
-      const existingEventIndex = buildExistingEventIndex(
-        { events: allCards.filter(card => card.category === 'events' && card.id !== replaceId) },
-        [...rawMessages, ...starredFloorItems],
-        appScope.state.dictionary ?? null,
-        { limit: 16 },
-      );
-      const existingEventsYaml = existingEventIndex.items.length
-        ? renderSummaryStateSnapshot({ existingEvents: existingEventIndex.items })
-        : '';
-
-      const rawPayload = buildFocusSummaryRequest({
-        messages: rawMessages,
-        starredFloorItems,
-        rangeRoutineSummaries,
-        recalledMemoryYaml,
-        existingEventsYaml,
-        topic: String(topic ?? '').trim(),
-        startIndex: start,
-        endIndex: end,
-        model: c.profile.model,
-        maxTokens: settings.focusSummaryOutputTokens ?? 8192,
-        narrativeExtraction,
-        stripRpg,
-        extraExcludedTags,
-      });
-      const payload = applySummaryArmor(rawPayload);
-      const response = await c.chatCompletions(payload, { signal: op.signal, timeoutMs: c.profile.timeoutMs, allowUnmarkedJson: true });
-      op.check();
-      const coveredStarFloors = starredFloorItems.map(x => x.floorIndex);
-      const buffered = await bufferMemo2Response(response);
-      op.check();
-      const entry = parseFocusSummaryResponse(buffered, {
-        startIndex: start,
-        endIndex: end,
-        starredFloors: coveredStarFloors,
-        topic: String(topic ?? '').trim(),
-        pinned: Boolean(pinned),
-        model: c.profile.model,
-        existingEventIndex,
-        replaceId,
-        proseCleanEnabled: appScope.core.settings.proseCleanEnabled !== false,
-      });
-      const saved = replaceId
-        ? await appScope.editFocusArchive(replaceId, entry)
-        : await appScope.saveFocusArchive(entry);
-      if (coveredStarFloors.length) {
-        await appScope.markStarFloorsFocused(coveredStarFloors, saved.id);
-      }
-      appScope.summaryFeedback('success', `重点事件已生成：${saved.title}`, 'manual');
-      return saved;
-    } finally {
-      op.finish();
-    }
-  }
-  return Object.freeze({ interruptSummaryQueue, prepareSummaryChat, previewSummary, summarize, regenerateBatch, retryBatch, retryIncompleteBatches, splitSummaryBatch, previewApplySummaryPrefix, applySummaryPrefix, manageBatches, deleteBatch, restoreBatch, wakeBatchActions, runFocusSummary });
+  return Object.freeze({ interruptSummaryQueue, prepareSummaryChat, previewSummary, summarize, regenerateBatch, retryBatch, retryIncompleteBatches, splitSummaryBatch, previewApplySummaryPrefix, applySummaryPrefix, manageBatches, deleteBatch, restoreBatch, wakeBatchActions });
 }

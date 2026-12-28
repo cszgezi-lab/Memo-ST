@@ -2,7 +2,6 @@ import { clone, sha256, stableStringify, makeId } from './utils.js';
 import { knowledgeImportPlan } from './product-knowledge-import.js';
 import { isMissingProductEntry } from './product-host-adapters.js';
 import { PersistenceError } from './errors.js';
-import { encodeVectorDocumentAsync, decodeVectorDocumentAsync, sameVectorDocument, vectorStorageArtifact } from './product-vector-storage.js';
 import {losslessStore,verifiedWrite,runStorageOperation} from './reliable-storage.js';
 import {memoStorageLock} from './memo-storage-lock.js';
 
@@ -17,7 +16,7 @@ export function createWorkspace(bound) {
   const guard = () => { if (!isCurrent()) throw new Error('聊天已变化，请重新打开当前聊天'); };
   const storageError = (name, storageStage, causeError) => new PersistenceError(
     ({read:'当前聊天资料读取失败，请重试',write:'资料写入失败，尚未确认保存',readback:'资料写入后读取失败，尚未确认保存',compare:'保存读回不一致，尚未确认保存'})[storageStage]??'资料保存校验失败',
-    { storageStage,reason:({read:'storage_read',write:'storage_write',readback:'storage_readback',compare:'storage_mismatch',decode:'storage_decode'})[storageStage],causeError,storageArtifact:vectorStorageArtifact(name)??'workspace' });
+    { storageStage,reason:({read:'storage_read',write:'storage_write',readback:'storage_readback',compare:'storage_mismatch',decode:'storage_decode'})[storageStage],causeError,storageArtifact:'workspace' });
   async function readRaw(name, fallback = null,check=()=>{}) {
     guard();check();
     const key = `${prefix}-${name}`;
@@ -31,20 +30,19 @@ export function createWorkspace(bound) {
     return clone(found?.found && found.value !== undefined ? found.value : fallback);
   }
   function read(name, fallback = null,options={}) {
-    return runStorageOperation(async check=>{const value=await decodeVectorDocumentAsync(name,await readRaw(name,fallback,check));guard();check();return value;},{...options,waitMs:options.waitMs??0});
+    return runStorageOperation(async check=>{const value=await readRaw(name,fallback,check);guard();check();return value;},{...options,waitMs:options.waitMs??0});
   }
   async function writeRaw(name, value,{returnValue=true,check=()=>{}}={}) {
     guard();check();
-    const vector=Boolean(vectorStorageArtifact(name));
-    const frozen = await encodeVectorDocumentAsync(name, clone(value));guard();check();
+    const frozen = clone(value);guard();check();
     let actual;
-    try { actual=await verifiedWrite(store,{namespace:NS,key:`${prefix}-${name}`},frozen,vector?{equals:sameVectorDocument,check}:{check}); }
+    try { actual=await verifiedWrite(store,{namespace:NS,key:`${prefix}-${name}`},frozen,{check}); }
     catch(error) { guard();check(); throw storageError(name,error?.details?.storageStage??'write',error); }
     guard();check();
     // verifiedWrite already performed exact readback. Rehashing/decoding the
     // entire index again here added seconds per checkpoint on mobile.
     if(!returnValue)return;
-    return vector?JSON.parse(actual.payload):actual;
+    return actual;
   }
   function enqueue(name,task) {
     let byKey = queues.get(store); if (!byKey) { byKey = new Map(); queues.set(store, byKey); }
@@ -113,7 +111,7 @@ export async function reviseDocumentChunk(workspace,id,index,{text,expected}={})
   const storageId=makeId('doc-revision'),notes=await workspace.read(documentPartKey(doc,'analysis'),[]);
   await workspace.write(`${storageId}-${index}`,{...before,text,end:before.start+text.length});
   notes[index]=null;await workspace.write(`${storageId}-analysis`,notes);
-  const next={...doc,partKeys:{...doc.partKeys,[index]:`${storageId}-${index}`,analysis:`${storageId}-analysis`},hash:sha256([doc.hash,index,text]),chars:doc.chars-before.text.length+text.length,updatedAt:Date.now(),analyzed:notes.filter(Boolean).length,dictionaryStatus:'partial',vectorStatus:null};
+  const next={...doc,partKeys:{...doc.partKeys,[index]:`${storageId}-${index}`,analysis:`${storageId}-analysis`},hash:sha256([doc.hash,index,text]),chars:doc.chars-before.text.length+text.length,updatedAt:Date.now(),analyzed:notes.filter(Boolean).length,dictionaryStatus:'partial'};
   await workspace.update('documents',list=>{const current=list.find(d=>d.id===id);if(stableStringify(current)!==stableStringify(doc))throw Error('资料正在被其他任务修改，请重新打开');return list.map(d=>d.id===id?next:d);},[]);
   return next;
 }
