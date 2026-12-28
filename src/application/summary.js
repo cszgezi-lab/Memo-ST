@@ -343,7 +343,8 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
       const plan=(resume||rebuildCandidate||previous?.sequential)&&previous?.plan?previous.plan:{startIndex:ranges[0].startIndex,endIndex:ranges.at(-1).endIndex,batchSize};
       let planned=ranges.map((range,i)=>{
         const prior=previous??(overwrite?.grouped?null:list.find(b=>!b.replacement&&!b.splitInto?.length&&!b.replacedBy&&sameBatchRange(b,range)));
-        return {...prior,id:prior?.id??makeId('summary-batch'),number:prior?.number??Math.max(0,...list.map(b=>b.number??0))+i+1,groupId,plan,...range,focus,trigger,sequential,status:'queued',freshStart:resume&&prior?.status!=='saved'&&prior?.status!=='deleted'?prior?.freshStart??!prior?.operationId:true,operationId:prior?.operationId??null,createdAt:prior?.createdAt??Date.now(),attempts:prior?.attempts??[]};
+        const priorDeleted=prior?.status==='deleted';
+        return {...prior,id:prior?.id??makeId('summary-batch'),number:prior?.number??Math.max(0,...list.map(b=>b.number??0))+i+1,groupId,plan,...range,focus,trigger,sequential,status:'queued',...(priorDeleted?{savedOperationId:null,previousOperation:null,partialSummary:null,error:null}:{}),freshStart:resume&&prior?.status!=='saved'&&prior?.status!=='deleted'?prior?.freshStart??!prior?.operationId:true,operationId:priorDeleted?null:(prior?.operationId??null),createdAt:prior?.createdAt??Date.now(),attempts:prior?batchOperationIds(prior):[]};
       });
       const replacement=((resume||rebuildCandidate)?previous?.replacement:null)??(overwrite?.grouped?{id:groupId,memberIds:planned.map(p=>p.id),oldIds:overwrite.affected.map(b=>b.id),oldOperations:[...new Set(overwrite.affected.flatMap(batchOperationIds))],affected:overwrite.affected.map(({id,startIndex,endIndex})=>({id,startIndex,endIndex})),recipeHash:appScope.summaryRecipeHash(),requested:overwrite.requested,discardedTail:overwrite.discardedTail}:null);
       if(replacement&&!resume&&!rebuildCandidate){
@@ -375,7 +376,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
         await batchBoundary(op.check,generation,op.signal);
         remainingPlanned=planned.length-i-1;
         op.check();const item=planned[i],continuing=resume&&!item.freshStart&&Boolean(item.operationId),operationId=continuing?item.operationId:makeId('product-summary');
-        const oldOperation=item.status==='deleted'?null:savedBatchOperation(item);
+        let oldOperation=item.status==='deleted'?null:savedBatchOperation(item);
         currentBatch={...item,status:'running',freshStart:!continuing,error:null,operationId,previousOperation:oldOperation??null,attempts:batchOperationIds(item).filter(id=>id!==operationId),updatedAt:Date.now()};
         appScope.activeSummaryBatchId=item.id;
         await appScope.workspace.update('summary-batches',rows=>rows.some(b=>b.id===item.id)?rows.map(b=>b.id===item.id?currentBatch:b):[...rows,currentBatch],[],{check:op.check});op.check();
@@ -384,6 +385,10 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
         const range=await appScope.core.readRange({startIndex:item.startIndex,endIndex:item.endIndex});
         op.check();if(range.status!=='ready')throw Object.assign(new Error((appScope.core.readViewState?.()??appScope.core.state).errorMessage??'范围读取失败'),{code:range.errorCode??'HISTORY_UNAVAILABLE',details:range.errorDetails});
         const currentView=await appScope.core.readMemoryView();op.check();
+        if(oldOperation&&currentView.controls?.operations?.[oldOperation]==='deleted'){
+          oldOperation=null;
+          currentBatch={...currentBatch,previousOperation:null,...(currentBatch.savedOperationId&&currentView.controls?.operations?.[currentBatch.savedOperationId]==='deleted'?{savedOperationId:null}:{})};
+        }
         await appScope.readBatches(currentView,{check:op.check});op.check();
         const displayNumber=numberedSummaryBatches(appScope.state.batches).find(b=>b.id===item.id)?.displayNumber??i+1;
         appScope.state.progress=`第 ${i+1}/${planned.length} 批 · 已读取 #${item.startIndex}–${item.endIndex}，共 ${range.count} 楼`;

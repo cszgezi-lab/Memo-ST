@@ -6,7 +6,7 @@ import {memoStorageLock} from './memo-storage-lock.js';
 
 export const GLOBAL_SETTINGS_ADDRESS = Object.freeze({namespace:'shiyi-product-global',key:'settings-v1'});
 export const DEFAULTS_MIGRATION_ID = '0.21.87-ready-defaults';
-export const RECALL_DEFAULTS_MIGRATION_ID = '3.0.1-v4-defaults';
+export const RECALL_DEFAULTS_MIGRATION_ID = '3.0.4-v4-stream-defaults';
 export const DEFAULTS_ARCHIVE_ADDRESS = Object.freeze({namespace:'shiyi-product-global',key:'settings-before-defaults-0.21.87'});
 const LEGACY_RECALL_DEFAULTS = Object.freeze({
   retrievalLimit: [40, 16],
@@ -17,6 +17,7 @@ const LEGACY_RECALL_DEFAULTS = Object.freeze({
   inputBudgetUnits: [120000, 24000],
   outputBudgetUnits: [40960, 8192, 16384],
   summaryStreaming: [false],
+  summaryRequestMode: ['chat-buffered'],
 });
 const previousTiers = {recentBudgetUnits:6000,activeStateBudgetUnits:3000,coldRecallBudgetUnits:3500,directoryBudgetUnits:1200,coldRecallLimit:8};
 function recallSettings(settings) {

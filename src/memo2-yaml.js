@@ -86,7 +86,7 @@ const SECTION_FIELD_ALIASES = Object.freeze({
     ...['item_id', 'kind', 'expires_at', 'op', 'holder', 'from', 'recipient', 'tracked', 'thread_ref', 'epoch', 'rev'].map(k => [k, k]),
     ['姓名', 'name'], ['人物', 'name'], ['角色', 'name'], ['名称', 'name'], ['name', 'name'],
     ['定位', 'role'], ['角色定位', 'role'], ['剧情定位', 'role'], ['role', 'role'],
-    ['属性', 'attributes'], ['人物属性', 'attributes'], ['核心属性', 'attributes'], ['attributes', 'attributes'],
+    ['属性', 'attributes'], ['人物属性', 'attributes'], ['核心属性', 'attributes'], ['状态', 'attributes'], ['近况', 'attributes'], ['外貌', 'attributes'], ['衣着', 'attributes'], ['物品', 'attributes'], ['持有物品', 'attributes'], ['能力', 'attributes'], ['身份', 'attributes'], ['attributes', 'attributes'],
     ['人设变化', 'personaShift'], ['态度变化', 'personaShift'], ['阶段变化', 'personaShift'], ['人设', 'personaShift'], ['personaShift', 'personaShift'],
     ['心迹', 'innerLife'], ['角色心迹', 'innerLife'], ['内心', 'innerLife'], ['内心想法', 'innerLife'], ['内心独白', 'innerLife'], ['innerLife', 'innerLife'],
     ['关键台词', 'keyDialogues'], ['关键原话', 'keyDialogues'], ['台词', 'keyDialogues'], ['原话', 'keyDialogues'], ['keyDialogues', 'keyDialogues'],
@@ -99,7 +99,7 @@ const SECTION_FIELD_ALIASES = Object.freeze({
     ['楼层', 'floors'], ['依据楼层', 'floors'], ['来源楼层', 'floors'], ['floors', 'floors'],
     ['时间', 'time'], ['time', 'time'],
     ['阶段', 'stage'], ['关系阶段', 'stage'], ['当前阶段', 'stage'], ['stage', 'stage'],
-    ['变化', 'change'], ['演变', 'change'], ['说明', 'change'], ['原因', 'change'], ['change', 'change'],
+    ['变化', 'change'], ['演变', 'change'], ['经过', 'change'], ['完整经过', 'change'], ['详情', 'change'], ['内容', 'change'], ['概述', 'change'], ['现状', 'change'], ['说明', 'change'], ['原因', 'change'], ['change', 'change'],
     ['知情', 'knownBy'], ['知情人', 'knownBy'], ['knownBy', 'knownBy'],
   ]),
   longThreads: new Map([
@@ -1339,7 +1339,7 @@ function memo2StructureError(yamlReason = 'incomplete_yaml') {
   throw error;
 }
 
-function closedMemo2Scalar(value) {
+function closedMemo2Scalar(value, requireWholeContainer = false) {
   if (!/^[\[{'"]/.test(value)) return true;
   const isContainer = value[0] === '[' || value[0] === '{';
   const stack = [];
@@ -1357,7 +1357,7 @@ function closedMemo2Scalar(value) {
     } else if ((c === "'" || c === '"') && (!i || /[\s[:,{]/.test(value[i - 1]))) quote = c;
     else if (c === '[' || c === '{') stack.push(c === '[' ? ']' : '}');
     else if ((c === ']' || c === '}') && stack.pop() !== c) return false;
-    if (isContainer && !quote && !stack.length) return /^\s*(?:#.*)?$/.test(value.slice(i + 1));
+    if (isContainer && requireWholeContainer && !quote && !stack.length) return /^\s*(?:#.*)?$/.test(value.slice(i + 1));
   }
   return !quote && !stack.length;
 }
@@ -1382,12 +1382,11 @@ function completeMemo2Text(input) {
     dialogue = null;
     if (!row) return;
     const has = (...names) => names.some(k => row.has(k));
-    if (section === 'eventUpdates' && !has('targetEvent')) fail();
     if (['eventUpdates','microSummaries'].includes(section) &&
         (!has('title','targetEvent') || !has('body'))) fail();
     if (['eventUpdates','microSummaries'].includes(section) &&
         has('status') && has('salience') && has('thread_ids') && !has('floors')) fail();
-    if (section === 'characterUpdates' && (!has('name') || !has('attributes','personaShift','innerLife','keyDialogues','role'))) fail();
+    if (section === 'characterUpdates' && (!has('name') || !has('attributes','personaShift','innerLife','keyDialogues','role','op','item_id','holder','kind'))) fail();
     if (section === 'relationshipShifts' && (!has('pair') || !has('change','stage'))) fail();
     if (section === 'longThreads' && (!has('title','targetThread','thread_id','prev_ref') || (!has('immutable_anchor','mutable_progress','content') && !(has('status','op') && has('floors'))))) fail();
     if (section === 'diyUpdates' && !has('value')) fail();
@@ -1448,7 +1447,6 @@ function completeMemo2Text(input) {
     }
     const key = kv && (dialogue ? DIALOGUE_SUBFIELD_ALIASES : SECTION_FIELD_ALIASES[section])?.get(kv.key);
     if (!top && key && !dialogue) {
-      if (row?.has(key) && !dash && depth === rowIndent + 2) fail();
       row?.add(key);
       lastField = key;
       lastDepth = depth;
@@ -1463,7 +1461,7 @@ function completeMemo2Text(input) {
       if (!isLiteralHeader && !mustHaveValue) continue;
       pending = { indent: depth, list: Boolean(top || LIST_FIELDS.has(key)) };
       if (isLiteralHeader) literal = depth;
-    } else if (!closedMemo2Scalar(val)) fail('unclosed_scalar');
+    } else if (!closedMemo2Scalar(val, LIST_FIELDS.has(key))) fail('unclosed_scalar');
     else if (key === 'floors' && /[-,~、，]\s*$/.test(val)) fail();
     else if (['body','title','text','summary','name','targetEvent','targetThread'].includes(key) && /^(?:""|'')$/.test(val)) fail();
   }

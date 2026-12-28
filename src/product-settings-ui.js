@@ -137,9 +137,10 @@ export function apiSettingsHTML() {
     <label class="memo-field"><span class="memo-sr-only">${title}模型列表</span><select data-model-list="${kind}" disabled><option value="">先拉取模型列表，也可以在下方直接输入</option></select></label>
     ${setting(`${prefix}Model`, '模型名称', '', '选择列表中的模型，或手动填写')}
     <p class="memo-help" role="status" data-model-status="${kind}"></p></div>
+    ${kind==='summary'?setting('summaryRequestMode'):''}
     <details hidden class="memo-advanced memo-option-group" data-api-internals><summary hidden>连接参数</summary>${registry[`${prefix}EndpointMode`].values.includes('gemini')?'':setting(`${prefix}EndpointMode`, '地址如何使用', `默认只补 ${resource}，绝不补 /v1。填完整接口地址时可选“不补路径”。`)}${setting(`${prefix}AuthMode`, 'Key 发送方式', '一般保持“标准 Key”；不需要 Key 可留空或选“无需 Key”。只有服务商明确要求时才改用 x-api-key。')}${field('模型列表地址（可选）', `<input data-models-url="${kind}" placeholder="留空时按 API 地址推导 /models" autocomplete="off">`)}${['rerank'].includes(kind) ? button(`recommend-${kind}`, '补齐推荐值') : ''}${button(`forget-key-${kind}`,'清除已保存 Key')}</details>
     </div><div class="memo-actions">${button(`save-api-${kind}`, '保存', true)}${button(`test-${kind}`, '测试连接')}</div></div></details>`;
-  return `<div class="memo-connection-list" data-api-connections>${Object.entries(API_INFO).map(renderCard).join('')}</div><div hidden>${fields(['summaryRequestMode','chatRequestsPerMinute','summaryDeadlineMs','deadlineMs'])}</div>`;
+  return `<div class="memo-connection-list" data-api-connections>${Object.entries(API_INFO).map(renderCard).join('')}</div><div hidden>${fields(['chatRequestsPerMinute','summaryDeadlineMs','deadlineMs'])}</div>`;
 }
 
 // Presentation only. A configured model is not a successful connection test.
