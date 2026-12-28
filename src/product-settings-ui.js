@@ -17,6 +17,7 @@ const copy = {
   starRenderTailCount:['楼层标记挂载尾窗楼数','仅在最近可见消息挂载标记按钮。'],
   directoryInjectionEnabled:['远期速查目录','为较早历史生成单行事件速查目录。'],
   rawDetailSniperEnabled:['往期原文补漏',''],
+  worldEvolutionMode:['场外世界演变','顺势演化会在撞上旧地旧物与约定时间，或者遇到转场空档时，捎上 1 至 2 条场外故人和未完伏笔。积极演化会在平时对话里也轮换递入场外线索。关闭后只围绕在场和点名人物召回。'],
   proseCleanEnabled:['记忆与人设去八股',''],
   directoryBudgetUnits:['远期速查预算','自动分配时占总预算的 8%。'],
  summaryCurrentOnly:['仅总结本批正文（不发送旧资料）','开启后只发送选定楼层提取的正文，不附旧记忆、衔接楼层或外部状态；跨批接续可能重复。仅对新建或重新生成的批次生效。'],
@@ -71,6 +72,7 @@ const copy = {
 };
 Object.assign(names,{'chat-stream':'流式接收（推荐）','chat-buffered':'非流式'});
 Object.assign(names,{narrative:'剧情主导 · MVU作参考（推荐）',strict:'严格遵守 MVU 阶段（兼容）'});
+Object.assign(names,{off:'关闭',opportunistic:'顺势演化（推荐）',proactive:'积极演化'});
 
 export function setting(key, label, help, placeholder = '') {
   if(key==='summaryPresets')return '<p class="memo-help">总提示词和各模块填写规则，可到“总结 → 主总结设置”修改。</p>';
@@ -99,7 +101,7 @@ export const SETTING_GROUPS = Object.freeze({
   memo2: ['autoStripRpgBlocks','stripBilingual'],
   recording: ['summaryCurrentOnly','recordingRules','focusMode','inputBudgetUnits','outputBudgetUnits','summaryBatchSize'],
   automatic: ['autoSummaryEnabled','autoSummaryEvery','autoKeepRecent'],
-  injection: ['injectionEnabled','injectionPosition','retrievalLimit','retrievalBudgetUnits','starButtonEnabled','directoryInjectionEnabled','rawDetailSniperEnabled','proseCleanEnabled','timeProtection','personaEnabled','performanceEnabled','dialogueEnabled','journalEnabled','injectionRole','injectionLogEnabled','skillEvidenceEnabled'],
+  injection: ['injectionEnabled','injectionPosition','retrievalLimit','retrievalBudgetUnits','worldEvolutionMode','starButtonEnabled','directoryInjectionEnabled','rawDetailSniperEnabled','proseCleanEnabled','timeProtection','personaEnabled','performanceEnabled','dialogueEnabled','journalEnabled','injectionRole','injectionLogEnabled','skillEvidenceEnabled'],
   retrieval: ['rerankEnabled','tagRecallEnabled','distributedEnabled','distributedStrategy','rerankTimeoutMs'],
   world: ['knowledgeEnabled'],
   dictionary: ['dictionaryEnabled','aliases'],
@@ -110,7 +112,7 @@ export function settingsSection(kind) {
   if (kind === 'memo2') return card('正文设置',fields(keys));
   if (kind === 'recording') return card('共同记录偏好',fields(keys));
   if (kind === 'automatic') return card('自动总结',setting('autoSummaryEnabled').replace('<input','<input disabled')+fields(['autoSummaryEvery','autoKeepRecent'])+field('当前聊天从哪楼起算','<input data-auto-start type="number" min="0" value="1">')+'<p class="memo-help">新聊天默认从第 1 楼；需要包含开场白可填 0。老聊天会接着已连续总结的楼层处理。改起点只改变后续处理范围，不伪造此前的总结。</p><div class="memo-packet" data-auto-progress role="status"></div><div class="memo-actions"><button type="button" data-action="auto-save">保存自动设置</button></div><div class="memo-actions"><button type="button" data-action="auto-start">启用自动</button><button type="button" data-action="auto-pause">暂停自动</button><button type="button" data-action="auto-process">处理下一批</button></div>');
-  if (kind === 'injection') return card('注入内容',fields(['injectionEnabled','injectionPosition','retrievalLimit','retrievalBudgetUnits','starButtonEnabled','directoryInjectionEnabled','rawDetailSniperEnabled','proseCleanEnabled','timeProtection','personaEnabled','performanceEnabled','dialogueEnabled','journalEnabled','skillEvidenceEnabled'])+'<div hidden data-injection-internals>'+fields(['injectionRole','injectionLogEnabled'])+'</div>');
+  if (kind === 'injection') return card('注入内容',fields(['injectionEnabled','injectionPosition','retrievalLimit','retrievalBudgetUnits','worldEvolutionMode','starButtonEnabled','directoryInjectionEnabled','rawDetailSniperEnabled','proseCleanEnabled','timeProtection','personaEnabled','performanceEnabled','dialogueEnabled','journalEnabled','skillEvidenceEnabled'])+'<div hidden data-injection-internals>'+fields(['injectionRole','injectionLogEnabled'])+'</div>');
   if (kind === 'retrieval') return card('召回策略',fields(['rerankEnabled','distributedEnabled','rerankTimeoutMs']) + advanced('主题辅助',['tagRecallEnabled']) + advanced('分类检索',['distributedStrategy']));
   if(kind==='dictionary')return card('字典设置',fields(keys));
   if(kind==='compatibility')return card('剧情日期',`<p class="memo-help">推荐：自动读取聊天正文；没有日期就保持未知。这是有效默认值，不需要你设置今天的日期。</p>${setting('storyDate')}`)+card('变量读取',`<p class="memo-help">推荐：不额外读取。它不是 MVU 安装器，也不负责驱动阶段。若你的卡需要让总结模型参考少量变量，可选择下方模板，再把路径缩小到必要字段。</p>${field('可选路径模板','<select data-variable-template><option value="">不添加模板（推荐）</option><option value="lastMessageExtra.stat_data">最后一楼 MVU 数据 · lastMessageExtra.stat_data</option><option value="chatMetadata.stat_data">聊天元数据 · chatMetadata.stat_data</option></select>')}${button('variable-template','填入所选模板')}${setting('externalStatePaths')}<p class="memo-help">路径因卡而异，模板不保证存在；不要导入整个变量树。未知路径不会杜撰数值，已有自定义路径不会被更新重置。</p>`);

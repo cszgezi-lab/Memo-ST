@@ -579,7 +579,8 @@ export class SummaryEngine {
             finally { emit('wait_complete', { ...baseDetails, modelMs: Math.max(0, Math.round(this.now() - started)) }); }
           } catch (error) {
             error.details = { ...error.details, elapsedMs: error.details?.requestElapsedMs ?? Math.max(0, Math.round(this.now() - started)), requestId: baseDetails.requestId, purpose: 'summary' };
-            emit('response', { ...baseDetails, ...errorDiagnostics(error) }, 'error');
+            const canceled = error?.name === 'AbortError' || error?.code === 'CANCELED' || signal?.aborted;
+            emit('response', { ...baseDetails, ...errorDiagnostics(error) }, canceled ? 'warning' : 'error');
             if (!this.recoveryEnabled || !allowTransientRetry || !transientSummaryError(error)) throw error;
             if (recoveryCalls >= recoveryAttemptLimit(error)) {
               error.details.recoveryExhausted = true;

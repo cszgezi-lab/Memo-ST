@@ -899,11 +899,13 @@ export function renderRecallYaml({
   hotMicros = [],
   warmMacros = [],
   relationships = [],
+  pairHistories = [],
   diyItems = [],
   characterFacts = [],
   epistemicGuards = [],
   activeThreads = [],
   coldItems = [],
+  worldSeeds = [],
   referenceItems = [],
   rawDetailSnippets = [],
   coldDirectoryLines = [],
@@ -980,7 +982,7 @@ export function renderRecallYaml({
   }
 
   let guardBlock;
-  if (relationships.length || diyItems.length || characterFacts.length || epistemicGuards.length) {
+  if (relationships.length || pairHistories.length || diyItems.length || characterFacts.length || epistemicGuards.length) {
     const lines = ['人物与关系:'];
     if (relationships.length) {
       lines.push('  关系演变:');
@@ -1000,6 +1002,17 @@ export function renderRecallYaml({
         if (rel.knownBy?.length) {
           const rendered = yamlField('知情', rel.knownBy, 6);
           if (rendered) lines.push(rendered);
+        }
+      }
+    }
+    if (pairHistories.length) {
+      lines.push('  共同经历概览:');
+      for (const ph of pairHistories) {
+        lines.push(`    - 双方: ${yamlInlineList((ph.pair ?? []).map(stripProvenanceFloors))}`);
+        const cleanMilestones = (ph.milestones ?? []).map(m => stripProvenanceFloors(String(m ?? '')).trim()).filter(Boolean);
+        if (cleanMilestones.length) {
+          lines.push('      过往脉络:');
+          for (const m of cleanMilestones) lines.push(`        - ${m}`);
         }
       }
     }
@@ -1114,6 +1127,18 @@ export function renderRecallYaml({
           if (rendered) lines.push(rendered);
         }
       }
+    }
+    blocks.push(lines.join('\n'));
+  }
+
+  if (worldSeeds.length) {
+    const lines = ['场外世界动向（以下人物当前不在场。契机合适时可顺势写出场外动向或传讯，也可安排入场，眼下气氛正紧就先不切入。没当面挑明的事，在场角色并不知情）:'];
+    for (const seed of worldSeeds) {
+      lines.push(`  - 关联人物: ${yamlInlineList((seed.actors ?? []).map(stripProvenanceFloors))}`);
+      const hook = stripProvenanceFloors(String(seed.hook ?? '').trim());
+      if (hook) lines.push(yamlField('触发契机', hook, 4));
+      const detail = stripProvenanceFloors(String(seed.detail ?? '').trim());
+      if (detail) lines.push(yamlField('过往线索与动向', detail, 4));
     }
     blocks.push(lines.join('\n'));
   }

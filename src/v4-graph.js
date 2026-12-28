@@ -311,6 +311,78 @@ export function track(g,q,live,active,present,casual,player,now){
   return {explicit,soft,ambiguous,scores,player,present};
 }
 
+function detectSceneEcho(graph, latestTurn, blocked, presentOnStage, player, liveStart, hotCut) {
+  const echoed = new Map();
+  if (!latestTurn || !presentOnStage?.size) return echoed;
+  const playerPlaceholder = /^(?:玩家|用户|我|主角|旁白|user|player|narrator)$/iu;
+  const glue = /[的了着过得是在有把被给对向从和与跟让叫替于之以而及或但也都被就还又再才只很太最这那我你他她它谁怎哪么呢吗吧啊呀哦嗯嘛哈别没不笑说看想走停站坐听问答道]/u;
+  const rawWords = segmenter
+    ? [...segmenter.segment(latestTurn)].filter(x => x.isWordLike).map(x => norm(x.segment))
+    : terms(latestTurn);
+  const candidateWords = uniq([
+    ...rawWords.filter(w => w.length >= 2),
+    ...(latestTurn.match(/[\p{Script=Han}]{2,8}/gu) ?? []).flatMap(run => {
+      const out = [];
+      for (let len = 3; len <= Math.min(5, run.length); len++) {
+        for (let i = 0; i + len <= run.length; i++) out.push(run.slice(i, i + len));
+      }
+      return out;
+    }),
+  ]).filter(w => w.length >= 2 && !blocked.has(w) && !functional.test(w) && !graph.aliases.has(w) && !(w.length === 2 && glue.test(w)));
+
+  const stageBeats = [];
+  const seenRefs = new Set();
+  for (const p of presentOnStage) {
+    if (!p || p === player || playerPlaceholder.test(p)) continue;
+    for (const ref of graph.post.get('p' + p) ?? []) {
+      if (seenRefs.has(ref)) continue;
+      seenRefs.add(ref);
+      const bn = graph.nodes.get(ref);
+      if (bn?.type === 'BEAT' && bn.last >= 0 && bn.last < liveStart && bn.part.includes(p)) stageBeats.push(bn);
+    }
+  }
+  if (!stageBeats.length) return echoed;
+
+  const maxRareDf = Math.max(3, Math.ceil(Math.sqrt(Math.max(1, graph.deltas.length))));
+  const dfCache = new Map();
+  const bodyDf = word => {
+    if (dfCache.has(word)) return dfCache.get(word);
+    let count = 0;
+    for (const n of graph.searchableNodes) {
+      if (n.type === 'BEAT' && n.body.includes(word) && ++count > maxRareDf) break;
+    }
+    dfCache.set(word, count);
+    return count;
+  };
+  const genericNarrative = /^(?:忽然|轻轻|缓缓|微微|低声|轻声|随后|接着|转身|抬头|低头|停住|停下|看着|望着|站在|坐在|走在)|(?:[上下里外中旁前后面边处时后间]|起来|下来|出来|进去|过来|过去|一下|一点|片刻|脚步|身影|目光|眼神|神色|语气|声音|笑容|笑意)$/u;
+  const rareWords = candidateWords.filter(w => {
+    if (genericNarrative.test(w)) return false;
+    if (graph.post.has('o' + w) || graph.post.has('t' + w)) return bodyDf(w) <= maxRareDf;
+    if (w.length < 3 || glue.test(w[0]) || glue.test(w.at(-1))) return false;
+    const df = bodyDf(w);
+    return df >= 1 && df <= maxRareDf;
+  });
+
+  for (const bn of stageBeats) {
+    let score = 0;
+    const titleKey = norm(bn.c.title || '');
+    if (titleKey.length >= 3 && latestTurn.includes(titleKey)) score += 4;
+    const locKey = norm(bn.c.location || '');
+    if (locKey.length >= 2 && !blocked.has(locKey) && !functional.test(locKey) && bn.last < hotCut && latestTurn.includes(locKey)) score += 2;
+    for (const obj of bn.objects) {
+      if (obj.length >= 2 && !blocked.has(obj) && !functional.test(obj) && latestTurn.includes(obj)) score += 3;
+    }
+    let rareHits = 0;
+    for (const w of rareWords) {
+      if (!bn.body.includes(w)) continue;
+      rareHits++;
+      score += w.length >= 3 ? 3 : 2;
+      if (rareHits >= 3) break;
+    }
+    if (score >= 3) echoed.set(bn.id, score);
+  }
+  return echoed;
+}
 function sceneEvidence(graph, scene, blocked, actors, recentFloor) {
   const anchors = new Map();
   const support = new Set();
@@ -349,6 +421,10 @@ export function plan(g,q,stage,active,expansion,starred) {
   for(const [a,owners] of g.aliases)if(a.length>=2&&owners.size===1&&scene.includes(a))peers.add([...owners][0]);
   const actorSet=new Set([...stage.explicit,...(stage.present??[])]);
   const sceneSupport = sceneEvidence(g, scene, blocked, actorSet, expansion.hotCutoff);
+  const liveStart = Number.isFinite(expansion.liveVisibleStart) ? expansion.liveVisibleStart : Infinity;
+  const hotCut = Number(expansion.hotCutoff) || 0;
+  const latestTurn = norm(expansion.latestSceneTurn ?? '');
+  const sceneEcho = detectSceneEcho(g, latestTurn, blocked, stage.present ?? new Set(), stage.player, liveStart, hotCut);
   const channels=new Map(), wake=new Set(), linked=new Set(), timeline=[];
   function vote(k,ch,owner){
     for(const ref of g.post.get(k)??[]){
@@ -412,8 +488,6 @@ export function plan(g,q,stage,active,expansion,starred) {
   const reunion = new Map();
   const hotSpan = Number(expansion.hotSpan) || 0;
   const anchorFloor = Number(expansion.anchorFloor) || 0;
-  const hotCut = Number(expansion.hotCutoff) || 0;
-  const liveStart = Number.isFinite(expansion.liveVisibleStart) ? expansion.liveVisibleStart : Infinity;
   const presentOnStage = stage.present ?? new Set();
   const playerPlaceholder = /^(?:玩家|用户|我|主角|旁白|user|player|narrator)$/iu;
   if (hotSpan >= 10 && anchorFloor >= hotSpan && presentOnStage.size) {
@@ -471,8 +545,9 @@ export function plan(g,q,stage,active,expansion,starred) {
     const r=channels.get(n.ref)??new Map();
     if(!r.has('word')&&objects.some(o=>n.body.includes(o)))r.set('word',1);
     if (sceneSupport.has(n.id)) r.set('scene', 1);
+    if (sceneEcho.has(n.id)) { r.set('scene', 2); r.set('echo', sceneEcho.get(n.id)); }
     if(n.c.pinned||n.c.starred||n.floors.some(f=>starred.has(f)))r.set('star',1);
-    const tier=r.has('pair')||r.has('comp')?0:r.has('object')||r.has('arc')||r.get('act')>1?1:r.size?2:3;
+    const tier=r.has('echo')||r.has('pair')||r.has('comp')?0:r.has('object')||r.has('arc')||r.get('act')>1?1:r.size?2:3;
     rows.push({n,r,tier,root:g.roots.get(n.id)??n.id});
   }
   const origins=new Set();
@@ -538,5 +613,5 @@ export function plan(g,q,stage,active,expansion,starred) {
   const order=(a,b)=>a.tier-b.tier||b.r.size-a.r.size||b.median-a.median||b.salience-a.salience||b.n.last-a.n.last||String(a.n.id).localeCompare(String(b.n.id));
   rows.sort(order);
   references.sort((a,b)=>b.tagged-a.tagged||b.matches.length-a.matches.length||a.n.id.localeCompare(b.n.id));
-  return {rows,references,sceneSupport,origins,actions,intents:intentKeys(actions),wake,timeline,order,objects,topical,grounded,support,reunion};
+  return {rows,references,sceneSupport,sceneEcho,origins,actions,intents:intentKeys(actions),wake,timeline,order,objects,topical,grounded,support,reunion};
 }

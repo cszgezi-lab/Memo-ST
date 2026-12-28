@@ -27,6 +27,7 @@ const DEFINITIONS = [
   {key:'starRenderTailCount',label:'楼层标记挂载最近楼数',defaultValue:12,type:'integer',min:5,max:40,consumers:['FloorStarButtons']},
   {key:'directoryInjectionEnabled',label:'远期事件速查',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2']},
   {key:'rawDetailSniperEnabled',label:'往期原文补漏',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2']},
+  {key:'worldEvolutionMode',label:'场外世界演变',defaultValue:'opportunistic',type:'enum',values:['off','opportunistic','proactive'],consumers:['recallMemoryMemo2']},
   {key:'proseCleanEnabled',label:'记忆与人设去八股',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2','memo2ToDraftBundle','buildPersonaInjection']},
   {key:'directoryBudgetUnits',label:'远期速查预算',defaultValue:null,auto:true,type:'integer',min:0,max:4000,consumers:['recallMemoryMemo2']},
   {key:'summaryCurrentOnly',label:'仅总结本批正文（不发送旧资料）',defaultValue:false,type:'boolean',consumers:['ProductShellController.createBatch','SummaryEngine']},
