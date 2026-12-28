@@ -132,7 +132,7 @@ export function materialize(cards,events,beats,open,lexicon,canonical) {
     const searchable=type==='BEAT'||type==='ARC_OPEN';
     const text=searchable?textOf(c):'',body=norm(text),actions=searchable?facets(text):[];
     const objects=searchable?uniq([...list(c.objects),c.object,...list(c.searchCues),...Array.from(text.matchAll(/《([^》]+)》/gu),x=>x[1])].map(v=>typeof v==='string'?norm(v):'')).filter(x=>!people.includes(x)):[];
-    const n={ref,type,id,c,people,objects,body,actions,floors,last:c.last??floors.at(-1)??c.floorRange?.[1]??-1};
+    const n={ref,type,id,c,part:[...participants],people,objects,body,actions,floors,last:c.last??floors.at(-1)??c.floorRange?.[1]??-1};
     nodes.set(ref,n);
     if (type==='ARC_OPEN') arcs.push(n);
     else if (type==='BEAT' || type==='REFERENCE') searchableNodes.push(n);
@@ -409,6 +409,56 @@ export function plan(g,q,stage,active,expansion,starred) {
   const candidates=continuity.filter(x=>!wake.has(x.n.id));
   const support=new Set();
   if(candidates.length&&(sceneActs.has('pact')||sceneActs.has('pledge')||candidates[0].exact&&candidates[0].sceneMatch>1))support.add(candidates[0].n.id);
+  const reunion = new Map();
+  const hotSpan = Number(expansion.hotSpan) || 0;
+  const anchorFloor = Number(expansion.anchorFloor) || 0;
+  const hotCut = Number(expansion.hotCutoff) || 0;
+  const liveStart = Number.isFinite(expansion.liveVisibleStart) ? expansion.liveVisibleStart : Infinity;
+  const presentOnStage = stage.present ?? new Set();
+  const playerPlaceholder = /^(?:玩家|用户|我|主角|旁白|user|player|narrator)$/iu;
+  if (hotSpan >= 10 && anchorFloor >= hotSpan && presentOnStage.size) {
+    for (const p of presentOnStage) {
+      if (!p || p === stage.player || playerPlaceholder.test(p)) continue;
+      let inHot = false, lastPreHot = -1, preHotBeats = 0, hasOpenArc = false;
+      for (const ref of g.post.get('p' + p) ?? []) {
+        const bn = g.nodes.get(ref);
+        if (!bn) continue;
+        if (bn.type === 'ARC_OPEN' && bn.part.includes(p)) { hasOpenArc = true; continue; }
+        if (bn.type !== 'BEAT' || bn.last < 0 || !bn.part.includes(p)) continue;
+        if (bn.last >= hotCut && bn.last < liveStart) { inHot = true; break; }
+        if (bn.last < hotCut) {
+          preHotBeats++;
+          if (bn.last > lastPreHot) lastPreHot = bn.last;
+        }
+      }
+      if (!inHot && lastPreHot >= 0 && anchorFloor - lastPreHot >= hotSpan && (hasOpenArc || preHotBeats >= 2 || stage.explicit.has(p))) {
+        reunion.set(p, { gap: anchorFloor - lastPreHot, lastFloor: lastPreHot, hasOpenArc });
+      }
+    }
+  }
+  if (reunion.size) {
+    const onStagePartners = new Set([...presentOnStage, ...(stage.player ? [stage.player] : []), '玩家']);
+    const genericKnown = /^(?:公开|全员|众人|在场众人|所有人|大家)$/u;
+    const allowedForStage = arcNode => {
+      const rawKnown = list(arcNode.c.knownBy).filter(x => typeof x === 'string' && x.trim());
+      if (!rawKnown.length || rawKnown.some(x => genericKnown.test(x.trim()))) return true;
+      return rawKnown.some(x => onStagePartners.has(g.resolvePerson(x)));
+    };
+    for (const [rp] of [...reunion.entries()].sort((a, b) => b[1].gap - a[1].gap).slice(0, 2)) {
+      const picks = arcs
+        .filter(n => !wake.has(n.id) && !support.has(n.id) && n.part.includes(rp) && allowedForStage(n))
+        .map(n => {
+          const coStage = n.part.filter(p => p !== rp && onStagePartners.has(p)).length;
+          return { n, coStage, focused: Number(n.part.length <= 3), salience: n.c.salience ?? n.c.importance ?? 0 };
+        })
+        .sort((a, b) => Number(b.coStage > 0) - Number(a.coStage > 0) || b.focused - a.focused || b.salience - a.salience || b.n.last - a.n.last);
+      for (const item of picks.slice(0, 2)) {
+        support.add(item.n.id);
+        if (support.size >= 3) break;
+      }
+      if (support.size >= 3) break;
+    }
+  }
   for(const k of linked)vote('l'+k,'arc');
   const rows=[],references=[];
   for(const n of g.searchableNodes){
@@ -488,5 +538,5 @@ export function plan(g,q,stage,active,expansion,starred) {
   const order=(a,b)=>a.tier-b.tier||b.r.size-a.r.size||b.median-a.median||b.salience-a.salience||b.n.last-a.n.last||String(a.n.id).localeCompare(String(b.n.id));
   rows.sort(order);
   references.sort((a,b)=>b.tagged-a.tagged||b.matches.length-a.matches.length||a.n.id.localeCompare(b.n.id));
-  return {rows,references,sceneSupport,origins,actions,intents:intentKeys(actions),wake,timeline,order,objects,topical,grounded,support};
+  return {rows,references,sceneSupport,origins,actions,intents:intentKeys(actions),wake,timeline,order,objects,topical,grounded,support,reunion};
 }

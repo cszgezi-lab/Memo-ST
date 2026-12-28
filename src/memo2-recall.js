@@ -212,6 +212,9 @@ export async function recallMemoryMemo2(cards, query, settings, {
   expansion.player=stage.player;
   expansion.scene=cleanedScene;
   expansion.hotCutoff=hotCutoff;
+  expansion.hotSpan=Math.max(10, Number(settings.hotWindowFloors) || 50);
+  expansion.anchorFloor=Math.max(latestSummarizedFloor, (liveChat?.length ?? 0) - 1);
+  expansion.liveVisibleStart=liveVisibleStart;
   expansion.sceneTopics=(sceneSignals.sceneTopics??[]).map(foldName).filter(x=>x.length>=2&&!inv.aliases.has(x)&&!commonTerms.has(x));
   const request=plan(inv,cleanedFocusQuery,stage,eligible,expansion,starredFloorSet);
   expansion.rareQueryTerms.push(...request.topical);
@@ -246,7 +249,10 @@ export async function recallMemoryMemo2(cards, query, settings, {
     const newer = liveChat && Number.isFinite(recorded.floor) && recorded.floor < liveChat.length - 2;
     const t = newer ? {...recorded, status:'上次记录时' + (recorded.status || '未结') + '，后来的变化以对话为准'} : recorded;
 
-    if(request.support.has(t.id))add('activeThreads',t.id,{...t,origin:'',history:'',progress:'',compact:true,content:clipNarrative(t.progress||t.content,78)});
+    if(request.support.has(t.id)&&!request.wake.has(t.id)){
+      const summaryText=t.origin&&t.progress&&t.origin!==t.progress?`${t.origin}；${t.progress}`:(t.progress||t.content);
+      add('activeThreads',t.id,{...t,origin:'',history:'',progress:'',compact:true,content:clipNarrative(summaryText,110)});
+    }
     if(request.wake.has(t.id))add('activeThreads',t.id,t,true,{...t,origin:'',history:'',progress:'',compact:true,content:clipNarrative(t.progress||t.content,36)});
   }
   const matchCache = new Map();
@@ -535,6 +541,32 @@ export async function recallMemoryMemo2(cards, query, settings, {
     const newest=beats.map(k=>byId.get(k)).filter(Boolean).at(-1);
     if(newest && (historyIntent || confirmed(newest)))choose(newest);
   }
+  if (request.reunion?.size) {
+    const onStagePartners = new Set([...presentPeople, ...(stage.player ? [stage.player] : []), '玩家']);
+    const genericKnown = /^(?:公开|全员|众人|在场众人|所有人|大家)$/u;
+    const canKnow = node => {
+      const rawKnown = Array.isArray(node.c.knownBy) ? node.c.knownBy.filter(x => typeof x === 'string' && x.trim()) : [];
+      if (!rawKnown.length || rawKnown.some(x => genericKnown.test(x.trim()))) return true;
+      return rawKnown.some(x => onStagePartners.has(inv.resolvePerson(x)));
+    };
+    let addedReunionBeats = 0;
+    for (const [rp, info] of [...request.reunion.entries()].sort((a, b) => b[1].gap - a[1].gap)) {
+      if (addedReunionBeats >= 2) break;
+      if (state.roleWeightOf(rp) <= 1 && !info.hasOpenArc && !primary.has(rp)) continue;
+      const candidatesForActor = ordered.filter(x =>
+        x.n.last >= 0 && x.n.last < hotCutoff && x.n.part.includes(rp) && !visibleEcho(x.n) && canKnow(x.n)
+      );
+      const sharedWithStage = candidatesForActor
+        .filter(x => x.n.part.some(p => p !== rp && onStagePartners.has(p)))
+        .sort((a, b) => b.n.last - a.n.last || b.salience - a.salience);
+      const pick = sharedWithStage[0]
+        ?? candidatesForActor.slice().sort((a, b) => b.n.last - a.n.last || b.salience - a.salience)[0];
+      if (pick) {
+        if (!seen.has(pick.n.c.id)) addedReunionBeats++;
+        choose(pick);
+      }
+    }
+  }
   for(const x of candidates.slice(budgets.coldRecallLimit))if(x.r.has('comp')&&matches(x.n.body).length>1)choose(x);
   if(settings.rawDetailSniperEnabled!==false&&!quote){
     if(liveChat?.length&&!quoteIntent(cleanedFocusQuery)){
@@ -596,7 +628,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const injected=new Set(pack.picked.map(x=>x.id));
   const v4={retired:[...retired].map(x=>x.id),phases:{invMs,stateMs,evidenceMs,packMs:performance.now()-startedAt-invMs-stateMs-evidenceMs},wake:[...request.wake],unrepresented:pack.missing,level:pack.level,burst:pack.burst,solverMs:pack.solverMs,
     nodeCount:inv.nodes.size,keys:inv.post.size,actions:request.actions,intents:request.intents,stage:{explicit:[...stage.explicit],soft:stage.soft,ambiguous:stage.ambiguous,scores:stage.scores},
-    pairTimeline:request.timeline,lineage:lineage(inv,selected.filter(x=>injected.has(x.n.id))),quote:quote?{floor:quote.floor,start:quote.start,end:quote.end,stage:quote.stage}:null,
+    pairTimeline:request.timeline,reunion:request.reunion?[...request.reunion.entries()].map(([actor,info])=>({actor:canonical(actor),...info})):[],lineage:lineage(inv,selected.filter(x=>injected.has(x.n.id))),quote:quote?{floor:quote.floor,start:quote.start,end:quote.end,stage:quote.stage}:null,
     wakeRendered:pack.picked.filter(t=>t.key==='activeThreads'&&request.wake.has(t.id)).map(t=>t.id),
     replay:{revision,anchor:latestSummarizedFloor,through:(liveChat?.length??0)-1,selected:[...injected]}};
   const u=pack.units,activeRejected=pack.missing;
