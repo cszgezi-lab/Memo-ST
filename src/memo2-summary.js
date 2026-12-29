@@ -446,15 +446,21 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
     .filter(record => !isTerminalThreadState(record.state))
     .map(record => {
       const title = record.threadTitle || record.title || recordTitle(record);
-      const overlap = signals.actorHits(record) + Number(signals.cue(record) || record.history.some(h => cueRefs.has(h.ref)));
+      const actors = signals.actorHits(record);
+      const cueHit = signals.cue(record) || record.history.some(h => cueRefs.has(h.ref));
       const matched = records.matchedThreadIds?.has(record.thread_id) === true
         || records.matchedThreadIds?.has(foldName(title)) === true
         || record.history?.some(h => records.matchedThreadIds?.has(h.ref)) === true;
+      const cueMatch = cueHit || matched;
+      const actorMatch = actors > 0;
+      const cueStrength = signals.score?.(record) ?? 0;
       return {
         record,
-        required: overlap > 0 || matched,
+        cueMatch,
+        actorMatch,
+        required: false,
         knownBy: record.knownBy ?? [],
-        score: overlap * 3 + (record.salience ?? 0),
+        score: Number(cueMatch) * 12 + cueStrength * 2 + actors * 2 + (record.salience ?? 0),
         thread_id: record.thread_id,
         epoch: record.epoch,
         prev_ref: record.mutable_progress.ref,
@@ -463,7 +469,14 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
         participants: record.participants ?? [],
       };
     })
-    .sort((a, b) => b.required - a.required || b.score - a.score || b.record.mutable_progress.tick - a.record.mutable_progress.tick);
+    .sort((a, b) => Number(b.cueMatch) - Number(a.cueMatch) || Number(b.actorMatch) - Number(a.actorMatch) || b.score - a.score || b.record.mutable_progress.tick - a.record.mutable_progress.tick);
+  let richThreadCount = 0;
+  for (const t of activeThreads) {
+    if (t.cueMatch ? richThreadCount < 16 : (t.actorMatch && richThreadCount < 12)) {
+      t.required = true;
+      richThreadCount++;
+    }
+  }
   activeThreads.forEach((t, i) => { t.code = 'T' + (i + 1); });
 
   // 3. Involved characters' compact relationship evolution chains (anti-bloat at 3,000 floors)
