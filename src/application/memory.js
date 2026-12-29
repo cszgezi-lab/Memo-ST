@@ -1,3 +1,5 @@
+import { projectPersonNames, renameRecord, renameRoster } from '../roster-overrides.js';
+import { foldName } from '../persona-identity.js';
 import { documentPartKey } from '../product-workspace.js';
 import { mvuContext } from '../product-custom-modules.js';
 import { sourceKey } from '../product-sources.js';
@@ -105,17 +107,6 @@ async function refresh({savedOnly=false,recheckSources=false,boundOnly=false,sum
     }
     check();appScope.state.cards = [...projectMergedCards(appScope.modules.cards(cards),appScope.state.records,appScope.mergeDecisions,appScope.state.merges)].filter(c=>!appScope.state.hidden.includes(c.id));
     await readBatches(view,{check,rows:openingBatchRows});check();
-    if(summaryCommit&&!savedOnly){
-      try{
-        const pName=mvuContext(appScope.host)?.name1;
-        await appScope.dynamicPersona?.syncAutoCastings?.({
-          cards:appScope.state.cards,
-          dictionary:appScope.activeDictionary(),
-          playerName:typeof pName==='string'?pName.trim():'',
-        });
-      }catch{/* Non-fatal background role sync */}
-      check();
-    }
     // Publish a completed view atomically for sends. Pure additions do not
     // invalidate an in-flight recall of the preceding committed snapshot.
     // Replacements/deletions/knowledge changes still invalidate it immediately.
@@ -212,16 +203,52 @@ function prepareRecordDeletion(selected,keepsakes,{originalParts=false}={}){
     return {ids,edits};
   }
 
+async function renamePerson(oldName,newName){
+    appScope.assertCurrent();
+    if(appScope.active || appScope.state.stale || appScope.retrospectiveOperation)throw appScope.personDeleteFailure('person_delete_busy');
+    oldName=String(oldName??'').trim();
+    newName=String(newName??'').trim();
+    if(oldName===newName)return;
+    const op=appScope.begin();
+    try{
+      const entries=appScope.activeDictionary().entries;
+      const aliases=entries.find(e=>foldName(e.name)===foldName(oldName))?.aliases??[];
+      renameRoster(appScope.state.roster,oldName,newName,aliases);
+      const view=await appScope.core.readMemoryView();
+      op.check();
+      const renames={}, rollback={};
+      for(const category of MEMORY_CATEGORIES)for(const row of view.records[category]??[]){
+        const patch=renameRecord(row,category,oldName,newName);
+        if(!row.id||!Object.keys(patch).length)continue;
+        rollback[row.id]=view.controls?.renames?.[row.id]??null;
+        renames[row.id]=[...(rollback[row.id]??[]),[oldName,newName]];
+      }
+      if(Object.keys(renames).length)await appScope.core.updateMemoryControls({renames},{check:op.check});
+      op.check();
+      try{await appScope.roster.rename(oldName,newName,aliases);}
+      catch(error){
+        op.check();
+        if(Object.keys(renames).length)await appScope.core.updateMemoryControls({renames:rollback},{check:op.check});
+        throw error;
+      }
+      op.check();await refresh();op.check();
+      return {name:newName,changed:Object.keys(renames).length};
+    }finally{op.finish();}
+  }
+
 async function deletePerson(input){
     appScope.assertCurrent();
     if(appScope.state.stale)throw appScope.personDeleteFailure('person_delete_stale');
-    if(appScope.active||appScope.personaLaunch||appScope.dynamicPersona.state.busy||appScope.retrospectiveOperation)throw appScope.personDeleteFailure('person_delete_busy');
-    if(!input||!Array.isArray(input.records)||!Array.isArray(input.keepsakes)||!Array.isArray(input.profiles)||!input.records.length&&!input.keepsakes.length&&!input.profiles.length)throw appScope.personDeleteFailure('person_delete_missing');
+    if(appScope.active||appScope.retrospectiveOperation)throw appScope.personDeleteFailure('person_delete_busy');
+    const rosterKey = input?.name ? foldName(input.name) : '';
+    const hasRosterOverride = Boolean(rosterKey && (Object.hasOwn(appScope.state.roster?.castingOverrides ?? {}, rosterKey) || Object.hasOwn(appScope.state.roster?.directiveOverrides ?? {}, rosterKey)));
+    if(!input||!Array.isArray(input.records)||!Array.isArray(input.keepsakes)||!input.records.length&&!input.keepsakes.length&&!input.profiles?.length&&!hasRosterOverride)throw appScope.personDeleteFailure('person_delete_missing');
     const token=appScope.epoch;
-    return appScope.reservePersonaCommand(async()=>{
+    {
       const op=appScope.begin();let memoryAttempted=false;
       const prepare=()=>{
         op.check();if(input.scopeKey!==JSON.stringify((appScope.core.readViewState?.()??appScope.core.state).scope))throw appScope.personDeleteFailure('person_delete_stale');
+        for(const row of input.profiles??[]){const p=appScope.state.roster.people.find(p=>p.id===row.id);if(!p||sha256(p)!==row.expected)throw appScope.personDeleteFailure('person_delete_stale');}
         for(const row of input.records){const card=appScope.state.cards.find(c=>c.id===row?.id);if(!card||sha256(card)!==row.expected)throw appScope.personDeleteFailure('person_delete_stale');}
         if(!input.records.length&&!input.keepsakes.length)return {ids:[],edits:{}};
         try{return prepareRecordDeletion(input.records.map(r=>r.id),input.keepsakes,{originalParts:true});}
@@ -236,17 +263,17 @@ async function deletePerson(input){
       };
       try{
         appScope.assertCurrent(token);prepare();
-        if(input.profiles.length)await appScope.dynamicPersona.deleteProfiles(input.profiles,{checkRelated:prepare,commitRelated});
-        else await commitRelated();
+        await commitRelated();op.check();
+        if(input.name)await appScope.roster.remove(input.name);
         op.check();await refresh();op.check();
-        const message='人物关联记忆已移入回收站，动态档案保留旧版；共享事件、其他人物台词和聊天原文保留。';
+        const message='人物关联记忆已移入回收站；共享事件、其他人物台词和聊天原文保留。';
         appScope.setMessage(message);return {message,level:'success'};
       }catch(error){
         if(memoryAttempted||error?.details?.reason==='person_delete_partial'){
           // A storage readback can fail after a real write. Reconcile this chat's
           // actual saved state; if it cannot be read, do not keep injecting a stale view.
           if(appScope.epoch===token&&op.workspace.isCurrent()){
-            try{op.check();if(input.profiles.length)await appScope.dynamicPersona.reconcileSaved();op.check();await refresh();op.check();}
+            try{op.check();op.check();await refresh();op.check();}
             catch{if(appScope.epoch===token&&op.workspace.isCurrent()){appScope.state.stale=true;appScope.recallChanged({clear:true});appScope.notify();}}
           }
           throw appScope.personDeleteFailure('person_delete_partial',error);
@@ -254,7 +281,7 @@ async function deletePerson(input){
         if(error?.code==='PERSISTENCE_ERROR')throw appScope.personDeleteFailure('person_delete_storage',error);
         throw error;
       }finally{op.finish();}
-    });
+    }
   }
 
 const patchListeners = new Set();
@@ -280,6 +307,7 @@ function patchRecords(records, controls, added, restored, ids) {
       if (edit && ids.has(row.id)) projected.push({ ...row, ...edit, epistemicStatus:'user_asserted' });
       else if (sources?.has(row.eventRef)) projected.push(manualNoteKnowledge(row,sources.get(row.eventRef),controls));
       else projected.push(row);
+      if(controls.renames?.[row.id] && ids.has(row.id)) projected[projected.length-1]=projectPersonNames(projected.at(-1),key,controls.renames);
     }
     next[key] = projected;
   }
@@ -614,5 +642,5 @@ async function saveDirectoryOverride(id,patch={}){
     appScope.setMessage(patch?.reset?'已恢复该条大事记速查默认内容':'大事记速查已更新，后续召回自动生效');
     return merged[key]??null;
   }
-  return Object.freeze({ subscribeMemoryPatch, rememberMemory, quickAddMemory, migrateWorkspace, refresh, syncModulesQuietly, normalizeBatchRanges, readBatches, deleteRecord, deletePerson, deleteRecords, restoreRecord, editRecord, editPersonProfile, saveCharacterKeepsake, hideRecord, restoreHidden, updateThreadStatus, toggleStarFloor, saveDirectoryOverride });
+  return Object.freeze({ subscribeMemoryPatch, rememberMemory, quickAddMemory, migrateWorkspace, refresh, syncModulesQuietly, normalizeBatchRanges, readBatches, deleteRecord, renamePerson, deletePerson, deleteRecords, restoreRecord, editRecord, editPersonProfile, saveCharacterKeepsake, hideRecord, restoreHidden, updateThreadStatus, toggleStarFloor, saveDirectoryOverride });
 }

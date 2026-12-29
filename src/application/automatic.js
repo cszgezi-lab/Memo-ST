@@ -91,7 +91,7 @@ function wakeAutomaticSummary(){
       if(token!==appScope.epoch||version!==appScope.cancelVersion||appScope.disposed){appScope.autoPending=false;return;}
       if(appScope.active||appScope.opening||appScope.followPending||appScope.following||appScope.state.stale||appScope.currentMemoryMutation()||summaryHeld()||unfinishedManualSummary())return;
       appScope.autoPending=false;
-      const local=appScope.localPersonaHistoryState();
+      const local=appScope.localHistoryState();
       if(local&&!automaticPlan(local.lastIndex).ready){
         appScope.state.autoLastIndex=local.lastIndex;
         appScope.notify();

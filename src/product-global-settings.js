@@ -43,7 +43,7 @@ function upgradeUntouchedRecallDefaults(settings) {
   }
   return { next, changed };
 }
-const connectionKeys=new Set(['provider','assistant','supplement','rerank','dynamicPersona','personaReview','knowledge'].flatMap(prefix=>['Endpoint','Model','EndpointMode','AuthMode'].map(suffix=>prefix+suffix)));
+const connectionKeys=new Set(['provider','assistant','supplement','rerank','knowledge'].flatMap(prefix=>['Endpoint','Model','EndpointMode','AuthMode'].map(suffix=>prefix+suffix)));
 const connections=settings=>Object.fromEntries(Object.entries(settings).filter(([key])=>connectionKeys.has(key)));
 // Loading old recipes must leave the editor reachable. Execute/compile them
 // only for selected source requests or explicit preview; new saves stay strict.

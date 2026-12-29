@@ -86,7 +86,7 @@ export function packViews(atoms,render,target,burst,external='',reserved=0){
   for(const x of rows){
     if(x.key==='epistemicGuards'&&x.required)guards.push(x);
     else if(!x.required)optionalRows.push(x);
-    else if(String(x.id).startsWith('directive:'))directives.push(x);
+    else if(x.key==='directives')directives.push(x);
     else if(x.key==='external'||x.key==='rawDetailSnippets')core.push(x);
     else rest.push(x);
   }
@@ -107,7 +107,7 @@ export function packViews(atoms,render,target,burst,external='',reserved=0){
   const missing=[],picked=[],groups={},units={};
   for(let i=0;i<ordered.length;i++){
     const x=ordered[i];
-    if(!p.choice[i]){if(x.required)missing.push(x.id);continue}
+    if(!p.choice[i] && !directives.includes(x)){if(x.required)missing.push(x.id);continue}
     let item=p.choice[i]===1&&min[i]<full[i]?x.small:x.full;
     let units = item === x.full ? full[i] : min[i];
     if (x.variants && item !== x.full && spare > 0) {
@@ -125,7 +125,7 @@ export function packViews(atoms,render,target,burst,external='',reserved=0){
   if(missing.length&&ordered.some((x,i)=>x.key==='epistemicGuards'&&x.required&&!p.choice[i])){
     for(let i=picked.length-1;i>=0;i--){
       const x=picked[i];
-      if(x.key==='epistemicGuards'||String(x.id).startsWith('directive:'))continue;
+      if(x.key==='epistemicGuards'||x.key==='directives')continue;
       if(x.required)missing.push(x.id);
       picked.splice(i,1);
     }
@@ -145,19 +145,24 @@ export function packViews(atoms,render,target,burst,external='',reserved=0){
   const ceiling=Math.max(1,target+burst-reserved);
   if(estimateUnits(text)>ceiling){
     let debt=estimateUnits(text)-ceiling+16;
-    while(debt>0&&picked.length){
-      const x=picked.pop();
+    for(let i=picked.length-1;i>=0 && debt>0;i--){
+      if(picked[i].key==='directives')continue;
+      const [x]=picked.splice(i,1);
       debt-=x.units;
       if(x.required)missing.push(x.id);
     }
     text=emit();
   }
   if(estimateUnits(text)>ceiling){
-    for(const x of picked)if(x.required)missing.push(x.id);
-    picked.length=0;
+    for(let i=picked.length-1;i>=0;i--){
+      const x=picked[i];
+      if(x.key==='directives')continue;
+      if(x.required)missing.push(x.id);
+      picked.splice(i,1);
+    }
     text=emit();
   }
-  if(estimateUnits(text)>ceiling)text='仅依当前对话。'.slice(0,ceiling);
+  if(!picked.length&&estimateUnits(text)>ceiling)text='仅依当前对话。'.slice(0,ceiling);
   for(const x of picked)units[x.key]=(units[x.key]??0)+x.units;
   const used=estimateUnits(text)+reserved;
   const expanded=picked.flatMap(x=>x.children??[x]);

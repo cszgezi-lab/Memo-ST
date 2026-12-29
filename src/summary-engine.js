@@ -1,4 +1,4 @@
-import {localEvidence,deltaRecords,reconcileWindow} from './v4-ingest.js';
+import {localEvidence,reconcileWindow} from './v4-ingest.js';
 import { applySummaryArmor, bufferMemo2Response } from './summary-armor.js';
 import { parseWithResponseEvidence } from './summary-response-evidence.js';
 import {
@@ -219,18 +219,17 @@ export class SummaryEngine {
     this.requestLog = [];
   }
 
-  async _existingContext(scope, { sourceMessages = [], bridgeMessages = [], budgetUnits = Infinity, relevantRecords = null, authoritativeRecords = null, signal, currentOnly = false } = {}) {
+  async _existingContext(scope, { sourceMessages = [], bridgeMessages = [], budgetUnits = Infinity, relevantRecords = null, authoritativeRecords = null, signal } = {}) {
     if (typeof this.repository.listRecords !== 'function') return { records: {}, authoritativeRecords: {}, ids: new Set(), selection: { usedUnits: 0, candidateCount: 0, omittedCount: 0 } };
     authoritativeRecords ??= await this.repository.listRecords(scope);
     const ids = contextIds(authoritativeRecords);
-    if (currentOnly) return { records: {}, authoritativeRecords, ids, selection: { usedUnits: 0, candidateCount: 0, omittedCount: 0 } };
     const selection = await selectSummaryContextAsync(relevantRecords ?? authoritativeRecords, [...sourceMessages, ...bridgeMessages], { budgetUnits: Math.min(budgetUnits, 6000), maxRecords: this.maxRelevantRecords }, { signal });
     return { records: selection.records, authoritativeRecords, ids, selection };
   }
 
   async _prepareRequest(child, batch, { relevantRecords = null, authoritativeRecords = null, signal } = {}) {
     throwIfAborted(signal);
-    const currentOnly = child.rules?.summaryCurrentOnly === true, bridgeMessages = child.bridgeMessages ?? [];
+    const bridgeMessages = child.bridgeMessages ?? [];
     const focusForChild = focusGate(child.focusSpec);
     const wireFocusSpec = serializableFocusSpec(child.focusSpec);
     const effectiveRules = child.rules ?? child.focusSpec?.rules ?? child.focusSpec?.focusRules ?? null;
@@ -259,7 +258,7 @@ export class SummaryEngine {
     const declaredLimit = explicitInputBudget ? Number(child.budgets.inputUnits) : (Number(this.maxInputUnits) || 12000);
     const configuredLimit = Math.min(declaredLimit, this.requestSafetyUnits ?? declaredLimit);
     const contentQuota = Math.max(0, configuredLimit - sourceUnits - bridgeUnits - focusRulesUnits - 1500);
-    const context = await this._existingContext(child.scope, { sourceMessages: visibleSources, bridgeMessages: visibleBridge, budgetUnits: contentQuota, currentOnly, relevantRecords, authoritativeRecords, signal });
+    const context = await this._existingContext(child.scope, { sourceMessages: visibleSources, bridgeMessages: visibleBridge, budgetUnits: contentQuota, relevantRecords, authoritativeRecords, signal });
     const committedRevision = typeof this.repository.getCommittedRevision === 'function' ? await this.repository.getCommittedRevision(child.scope) : child.expectedRevision;
     const budget = {
       limitUnits: configuredLimit,
@@ -313,17 +312,11 @@ export class SummaryEngine {
       kind: 'ShiyiSummaryRequest',
       instructions: writingPreset?.memo2Instructions || MEMO2_SUMMARY_SYSTEM_PROMPT,
       memo2Payload: (() => {
-        if (!currentOnly) {
-          snapshotPlan = buildSummaryStateSnapshot(deltaRecords(context.authoritativeRecords ?? {},visibleSources,this.dictionary,local ??= localEvidence(visibleSources,this.dictionary)), visibleSources, this.customModules, this.dictionary, {
-            starredFloors: this.starredFloors, castingOverrides: this.castingOverrides, returnPlan: true,
-          });
-          snapshotView = snapshotPlan.initial;
-        }
-        const existingEventIndex = snapshotView?.existingEventIndex ?? { items: [], byCode: new Map(), byTitle: new Map() };
-        const existingThreadIndex = snapshotView?.existingThreadIndex ?? { items: [], byCode: new Map(), byId: new Map(), byTitle: new Map() };
-        const stateSnapshot = currentOnly
-          ? '这次只记下面这段。'
-          : snapshotView.text;
+        snapshotPlan = buildSummaryStateSnapshot(context.authoritativeRecords ?? {}, visibleSources, this.customModules, this.dictionary, {
+          starredFloors: this.starredFloors, castingOverrides: this.castingOverrides, returnPlan: true,
+        });
+        snapshotView = snapshotPlan.initial;
+        const {existingEventIndex, existingThreadIndex, text:stateSnapshot} = snapshotView;
         const customRuleText = typeof effectiveRules === 'string'
           ? effectiveRules
           : (typeof effectiveRules?.recordingRules === 'string' ? effectiveRules.recordingRules : '');
@@ -618,6 +611,7 @@ export class SummaryEngine {
             customModules: this.customModules, starredFloors: this.starredFloors,
             existingEventIndex: preparedPart.request.memo2Payload?.existingEventIndex ?? null,
             existingThreadIndex: preparedPart.request.memo2Payload?.existingThreadIndex ?? null,
+            castingOverrides:this.castingOverrides, dictionary:this.dictionary,
             existingFacts: preparedPart.context.authoritativeRecords?.entityFactChanges ?? [], proseCleanEnabled: this.proseCleanEnabled,
           });
         },
@@ -750,7 +744,7 @@ export class SummaryEngine {
           const counts = { ...(normalizedIdentifiers ? { normalizedIdentifiers } : {}), ...enumCounts, ...personaCounts };
           if (Object.values(counts).some(n => n > 0)) emit('normalize', { ...baseDetails, ...counts }, counts.misplacedEvidenceKinds || counts.unknownEvidenceTypes || counts.unknownKnowledgeMetadata || counts.unknownPersonaContexts || counts.restrictedPersonaScopes || counts.unknownEventPerspectives ? 'warning' : 'success');
           ensureAllCategories(output);
-          if(!child.rules?.summaryCurrentOnly)reconcileWindow(output,context.authoritativeRecords);
+          reconcileWindow(output,context.authoritativeRecords);
 
           const sourceRefs = sourceRefsFor(child);
           const sources=await prepareBindingSources(child);

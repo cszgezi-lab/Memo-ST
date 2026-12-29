@@ -1,5 +1,5 @@
-const TASKS={summary:'聊天总结',chat:'读取聊天',operation:'处理当前操作',persona:'更新动态人设',api:'模型请求',quality:'检查记忆'};
-const ROLES={summary:'主总结',assistant:'配置助手',dynamicPersona:'动态人设',personaReview:'人设核查',persona:'动态人设',rerank:'重排',knowledge:'知识导入',supplement:'补充总结',quality:'记忆检查'};
+const TASKS={summary:'聊天总结',chat:'读取聊天',operation:'处理当前操作',api:'模型请求',quality:'检查记忆'};
+const ROLES={summary:'主总结',assistant:'配置助手',rerank:'重排',knowledge:'知识导入',supplement:'补充总结',quality:'记忆检查'};
 const WAIT={queue_foreground:'等待当前对话完成',queue_busy:'等待前一个请求结束',queue_cooldown:'等待接口恢复',queue_rpm:'等待接口频率限制解除'};
 const AUTOMATIC={
  progress_unknown:'尚未读取聊天楼数，可到总结页检查进度。',history_unavailable:'聊天原文仍不可读，已停止本轮重读；等待下一次回复完成或回到前台后再检查。',

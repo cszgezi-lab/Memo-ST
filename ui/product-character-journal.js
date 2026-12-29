@@ -28,7 +28,7 @@ export function mountCharacterJournal({panel,app,run,host}){
       state.snapshot=s;const scope=JSON.stringify(s.scope??app.core?.state?.scope??null);
       if(state.scope!==scope){state.drafts.clear();state.page=1;state.scope=scope;state.stamp='';state.person='';}
       const stamp=JSON.stringify([s.cardRevision??s.cards,$('[data-keepsake-search]').value,state.page,[...state.drafts.keys()]]);if(stamp===state.stamp)return;state.stamp=stamp;
-      const all=characterKeepsakes(s.cards),q=foldName($('[data-keepsake-search]').value);
+      const all=characterKeepsakes(s.cards,{starredFloors:s.starredFloors}),q=foldName($('[data-keepsake-search]').value);
       const group=state.person?peopleGroups(s).find(g=>foldName(g.name)===foldName(state.person)):null;
       const selected=new Set((group?.[kind==='dialogue'?'dialogues':'diaries']??[]).map(r=>r.id));
       state.rows=(kind==='dialogue'?all.dialogues:all.diaries).filter(r=>state.person?selected.has(r.id):foldName(`${r.subject} ${r.target} ${JSON.stringify(r.data)}`).includes(q));

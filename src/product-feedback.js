@@ -1,6 +1,5 @@
 import { humanValidationIssueText } from './validation-diagnostics.js';
-import {PERSONA_ISSUES} from './persona-validation.js';
-import { upstreamErrorCode,upstreamErrorHint,upstreamErrorContext,PERSONA_STEPS,DIAGNOSTIC_REASONS } from './diagnostics.js';
+import { upstreamErrorCode,upstreamErrorHint,upstreamErrorContext,DIAGNOSTIC_REASONS } from './diagnostics.js';
 import {PRODUCT_SETTING_REGISTRY} from './product-settings.js';
 
 const NETWORK = {
@@ -16,9 +15,6 @@ const CODES = {
   NARRATIVE_REGEX_INVALID:'标签规则无法使用。请编辑这条正则，先预览再保存；聊天原文和已保存内容保留。',
   NARRATIVE_READING_EMPTY:'按当前正则，本批没有可读取的正文，已停止请求。请先打开“标签管理”预览并调整提取或排除范围，再继续；原文、已有档案和成功批次保留。',
   FILE_EXPORT_FAILED:'文件导出未完成；可在日志页查看／复制文本，不需要重新运行任务。',
-  PERSONA_RESPONSE_INVALID:'人设回答的格式、人物或来源未通过检查；旧档案保留，可在动态人设页重试。具体原因见运行日志。',
-  PERSONA_STAGE_CHANGED:'MVU阶段或原设定已改变，本批旧阶段回答未覆盖档案；可在动态人设页重试，不需重新总结。',
-  PERSONA_REBUILD_CONFLICT:'重建期间人物档案有新的修改；修改与旧档案均保留。请放弃本次候选并重新预览范围，不要重复继续旧计划。',
   SUMMARY_REBUILD_CONFLICT:'覆盖期间记忆有新的人工修改，候选没有覆盖它。请在批次管理撤下本次未应用候选，再重新预览范围。',
   QUALITY_RESPONSE_INVALID:'校对结果的格式、对象或原文证据未通过验证；原总结保留，可在内容校对中单独重试。',
   RECOVERY_LIMIT:'本批自动恢复已达到 2 次，已返回的结果暂存保留。可继续未完成任务；不会无上限调用模型。',
@@ -26,7 +22,7 @@ const CODES = {
   PROVIDER_REQUEST_FAILED:'模型服务返回异常，未得到可用结果。请查看运行日志后重试。',
   MERGE_RESPONSE_INVALID:'合并接口返回的判断或依据不完整。总结已经保存，可以只重试合并。',
   CHAT_REF_UNAVAILABLE:'未能取得 TT 当前聊天。请确认已进入具体对话、正文加载完成后重试；不会读取其他聊天。',
-  CHAT_IDENTITY_NOT_READY:'酒馆尚未提供当前聊天的持久标识，请等待聊天保存完成后重试。',
+  CHAT_IDENTITY_NOT_READY:'宿主尚未提供当前聊天的持久标识，请等待聊天保存完成后重试。',
   CHAT_HANDLE_UNAVAILABLE:'TT 未能提供当前聊天读取接口，请重新进入这段对话后重试。',
   HISTORY_UNAVAILABLE:'当前聊天正文未读到，或所选范围为空。请等待正文加载完成并检查楼层范围。',
   CHAT_CHANGED:'聊天已切换，旧聊天操作已停止；当前聊天会自动加载。',
@@ -49,11 +45,11 @@ const CODES = {
 };
 const HTTP = {400:'服务拒绝请求参数，请检查所选模型、接口格式和输入长度。',413:'服务拒绝过大的输入，请减少本次输入或检查模型限制。',422:'服务无法处理这些输入参数，请检查模型和接口格式。',401:'认证失败，请检查本模型的 Key 和认证方式。',403:'服务拒绝访问，请检查账号权限。',404:'接口不存在，请检查地址和资源路径；不会自动添加 /v1。',408:'服务处理超时，请重试。',429:'服务限流或额度不足，请稍后重试或检查余额。',500:'模型服务内部错误，请稍后重试。',502:'模型服务网关错误，请稍后重试。',503:'模型服务暂时不可用，请稍后重试。',504:'模型服务网关超时，请重试或减少本次输入。'};
 const SAFE_CODES=new Set([...Object.keys(CODES),...Object.keys(NETWORK),'OPERATION_FAILED','PROVIDER_HTTP_ERROR','PROVIDER_STREAM_ERROR','PROVIDER_FETCH_UNAVAILABLE','PROVIDER_RESOURCE_INVALID','COVERAGE_INCOMPLETE','HOST_CONTRACT_INVALID','RETROSPECTIVE_INVALID','RETROSPECTIVE_BUDGET','RETROSPECTIVE_BUSY']);
-const MODEL_LABELS={summary:'总结模型',supplement:'辅助整理模型',dynamicPersona:'动态人设模型',personaReview:'人设辅助精修',assistant:'配置助手',rerank:'重排模型',knowledge:'知识库分析模型'};
+const MODEL_LABELS={summary:'总结模型',supplement:'辅助整理模型',assistant:'配置助手',rerank:'重排模型',knowledge:'知识库分析模型'};
 function modelLocation(role){return Object.hasOwn(MODEL_LABELS,role)?`API → ${MODEL_LABELS[role]}`:'API 中本次使用的模型卡';}
 const FAILURE_LOG='请打开“日志”→“只看失败”，导出日志交给开发者检查。';
 const PERSON_DELETE_FAILURES=Object.freeze({
-  person_delete_busy:'人物记录正在更新。请先暂停总结和动态人设任务，等当前请求结束后再删除；本次还未开始删除。',
+  person_delete_busy:'人物记录正在更新。请先暂停总结，等当前请求结束后再删除；本次还未开始删除。',
   person_delete_stale:'人物记录刚有变化。请刷新人物页，重新选择要删除的内容；本次还未开始删除。',
   person_delete_merged:'要移除的心迹或台词属于合并事件。请先到“记录 → 事件合并”撤销对应合并，再回到人物页删除；本次还未开始删除。',
   person_delete_missing:'要删除的记录已不存在。请刷新人物页后重新选择；本次还未开始删除。',
@@ -63,42 +59,16 @@ const PERSON_DELETE_FAILURES=Object.freeze({
 // Only closed, source-declared local guards can become display text. Unknown
 // Error.message and provider prose are never echoed, even when written in Chinese.
 const LOCAL_VALIDATION_MESSAGES = new Map([
-  // Existing manual-persona guards in product-view.js use this exact text.
-  "人设计划已变化，请重新查看",
-  "人设任务已停止，已保存档案保留",
-  "当前要求最多 8 句",
-  "请用普通句子写下要求，不要包含脚本",
-  "请选择两个不同的人物档案",
-  "人设接口报告内容过滤；原档案保留，可更换配置后重试",
-  "人设回答未完整结束；原档案保留",
-  "请在 API 设置中配置人设辅助精修",
-  "精修队列已有新版本",
-  "人物档案已变，精修候选未覆盖",
-  "事实核查队列已有新版本",
-  "档案、设置或核查候选已变化",
-  "档案已变化，核查未覆盖",
-  "核查来源已变化，旧档案保留",
-  "人物档案版本无法读取，未覆盖",
-  "手动人设恢复点缺失，旧档案保留；请放弃后重新建立计划",
-  "请先暂停正在运行的人设任务，再开始手动补建",
+  "请用普通句子写下要求",
   "已有未完成的手动计划，请继续或暂停后再新建",
   "覆盖范围或后续档案已变化，请重新预览实际范围与请求数",
-  "原人设批次缺少重建前的版本，未清空旧档案；请从第1楼干净重建",
-  "自动人设任务刚开始，请先暂停，再开始手动补建",
   "已有新的手动计划，请先查看当前进度",
   "人物档案刚有变化，请重新预览后建立计划",
-  "动态人设已关闭，请先启用后继续手动计划",
   "候选计划已变化，请重新选择",
-  "只能重试首个未完成批次；后续人设依赖此前的档案",
   "所选批次已变化，请重新选择首个未完成批次",
-  "请先暂停当前人设任务，待请求退出后再管理候选批次",
-  "只能管理首个未完成批次；后续人设依赖此前的档案",
   "拆分楼数需为1–200的整数，并小于当前批次楼数",
   "候选计划刚有变化，请重新选择",
   "拆分后超过5000批，请选择较大的每批楼数",
-  "请先暂停人设任务，待当前请求退出后再应用已完成部分",
-  "没有对应的未完成人设计划，请重新选择",
-  "已保存批次存在缺楼，不能应用为连续人设档案",
   "尚无所选范围内可应用的连续已完成批次",
   "失败中段后存在独立候选，不能用未来档案覆盖前缀",
   "计划或档案已变化，请重新确认应用范围",
@@ -107,24 +77,15 @@ const LOCAL_VALIDATION_MESSAGES = new Map([
   "已完成范围超出当前聊天，未应用候选",
   "已完成前缀原文已变化，未应用候选；请重新加载核对",
   "核对期间档案或计划已变化，未应用候选",
-  "已完成前缀的人设快照缺失，原档案保留",
   "候选档案含有未确认或更晚的楼层，不能应用到此终点；原档案保留",
   "请先停止手动补建，待当前请求退出后再放弃",
   "人物来源尚未验证，请重新加载当前聊天",
   "手动计划范围已不适用于当前聊天，请停止后核对原文楼层",
   "重建期间人物档案已被编辑；新编辑和旧档案均保留，请放弃候选并重新预览范围",
-  "人设运行期间设置已变化；结果未覆盖旧档案",
-  "人设来源正文已变化",
-  "人设阶段或原设定已变化；等待当前阶段重试",
   "重建前缀或已完成批次原文已变化，未应用候选；请重新加载核对后继续或重新建计划",
-  "请先完成或放弃未完成的人设候选计划，再删除正式批次",
-  "请先选择要删除的人设批次",
-  "人设批次已变化，请刷新后重试",
-  "请先暂停人设任务，待请求退出后再删除批次",
   "批次或档案已变化，请重新确认删除范围",
   "批次恢复点缺失，未删除任何档案",
   "删除期间档案已变化",
-  "请先结束当前人设任务",
   "没有可恢复的撤下归档",
   "撤下后已有新档案或批次，不能覆盖；本聊天的本地归档仍保留",
   "撤下归档缺失，当前档案保留",
@@ -152,7 +113,6 @@ const LOCAL_VALIDATION_MESSAGES = new Map([
   "原片段已改变，候选未应用",
   "候选对当前补充同时整段改写与局部纠错，请先核对",
   "起算楼层必须是非负整数",
-  "请先暂停人设任务再更改起算楼层",
   "要并入的人物档案不存在或已经删除",
   "要保留的人物档案不存在或已经删除",
   "待确认称呼不能为空",
@@ -167,7 +127,6 @@ const LOCAL_VALIDATION_MESSAGES = new Map([
   "请填写姓名和完整人物信息，不要包含脚本",
   "已有这个人物的档案，请直接修改（简繁和已确认别称视为同一人）",
   "请填写有效的起止楼层，结束楼不能早于起始楼",
-  "手动人设每批楼数需为1–200",
   "自动接续选项无效",
   "一次计划超过5000批，请分段补建",
   "完整档案与最新一轮仍超精修上限；未截断、未调用模型",
@@ -284,16 +243,8 @@ const LOCAL_VALIDATION_MESSAGES = new Map([
   "请先停止助手",
   "会话不存在",
   "请先停止复盘，再处理人物批次",
-  "人设任务正在准备，请稍后再试",
-  "人设启动已取消",
-  "插件已暂停，请先启用插件，再更新人设",
-  "人设单批重试已取消",
-  "人设任务正在准备，请先暂停后管理批次",
-  "人设批次操作已取消",
   "请填写要预览的聊天楼号",
   "没有读到这一楼的原文",
-  "插件已暂停，请先启用插件，再开始手动人设补建",
-  "插件已暂停，请先启用插件，再继续手动人设补建",
   "未知功能开关",
   "未知连接",
   "请先填写 API 地址",
@@ -390,7 +341,7 @@ export function productFailure(error) {
     message=`${field}：${reason}修改后先预览再保存；聊天原文和已保存内容保留。`;
   }
   const location=modelLocation(error?.details?.modelRole),upstreamCode=upstreamErrorCode({code:error?.details?.upstreamCode})??upstreamErrorCode(error);
-  if(code==='MODEL_UNAVAILABLE')message=error?.details?.modelRole==='dynamicPersona'?'请打开 API → 动态人设模型，补齐地址和模型并保存；该项地址、模型和 Key 均留空时沿用总结连接，请检查“总结模型”的地址和模型。':`请打开${location}，填写地址和模型并保存。`;
+  if(code==='MODEL_UNAVAILABLE')message=`请打开${location}，填写地址和模型并保存。`;
   if(code==='PROVIDER_PROFILE_INVALID')message=`请打开${location}，检查服务地址格式、地址模式和认证方式；本次未发送模型请求。`;
   if(code==='PROVIDER_FETCH_UNAVAILABLE')message=`当前宿主没有提供可用的模型请求接口；请重新加载 TT 后重试。仍失败时，${FAILURE_LOG}`;
   if(status===401||['invalid_api_key','api_key_missing'].includes(upstreamCode))message=`模型服务认证失败，请打开${location}，检查该连接的 Key 与认证方式并保存。`;
@@ -435,36 +386,11 @@ export function productFailure(error) {
     const cause=(Object.hasOwn(nativeText,error.details.nativeErrorCode)?nativeText[error.details.nativeErrorCode]:undefined)??(Object.hasOwn(upstreamText,error.details.upstreamHint)?upstreamText[error.details.upstreamHint]:undefined);
     message=error.details.nativeErrorCode==='network.body_interrupted'?'回答还没接收完整就中断了；已有档案和成功批次保留，稍后继续未完成批次即可。':cause?`${cause}；本批没有得到完整回答。已有档案和成功批次保留，稍后继续未完成批次即可。`:`回答接收途中发生错误，暂时无法确认具体原因；本批未保存，已有档案和成功批次保留。${FAILURE_LOG}`;
   }
-  if(error?.details?.modelRole==='dynamicPersona'){
-    if(code==='PERSONA_RESPONSE_INVALID'&&error.details.reason==='invalid_model_json'){
-      const chars=error.details.bodyChars;
-      const size=Number.isSafeInteger(chars)&&chars>=0?`（${chars} 字符）`:'';
-      message=`${error.details.repairAttempted?'已按格式补答一次，仍未收到有效 JSON':'动态人设接口返回的正文不是有效 JSON'}${size}。本批未保存，旧档案和成功批次保留；请核对该接口的回答格式，恢复后只继续未完成批次。`;
-    }else if(code==='MODEL_OUTPUT_BLOCKED'){
-      message='动态人设模型明确拒绝或过滤了本次输出。本批未保存，旧档案和成功批次保留；请核对该服务的使用规则，恢复后只继续未完成批次。';
-    }else if(error.details.reason==='stream_error'&&!status&&error.details.nativeErrorCode==='network.dns_failed'){
-      message='找不到动态人设模型服务的地址，本批没有得到完整回答。请检查 API → 动态人设模型的服务地址及运行设备的网络；旧档案和成功批次保留，恢复后只继续未完成批次。';
-    }
-  }
-  if(error?.details?.modelRole==='dynamicPersona'&&message){
-    const field=PERSONA_ISSUES[error.details.personaIssue]??({name:'姓名无法唯一对应本批人物',text:'档案正文或局部修改未通过检查',sourceFloors:'来源楼号缺失或不在本批原文中'})[error.details.personaField];
-    if(code==='PERSONA_RESPONSE_INVALID'&&field)message=`第${Number.isSafeInteger(error.details.profileIndex)?error.details.profileIndex+1:'?'}份人设${Number.isSafeInteger(error.details.editIndex)?`的第${error.details.editIndex+1}项修改`:''}：${field}。旧档案与有效候选保留；自动恢复只处理未完成部分，也可在总结页继续。`;
-    if(code==='PERSONA_RESPONSE_INVALID'&&error.details.personaIssue==='unapplied_revision'){
-      const reviewCauses={REQUEST_SHAPE:'回答不符合本次人设比较格式',REVIEW_MISSING:'缺少对原设定的对应比较',REVIEW_SHAPE:'原设定比较结果的格式不完整',ROW_SHAPE:'人物比较条目的格式不完整',UNKNOWN_FOCUS:'比较对象不在本次请求中',DUPLICATE_FOCUS:'同一比较对象重复返回',MISSING_FOCUS:'遗漏了本次需要比较的条目',NAME_OWNERSHIP:'比较结果的人物归属不一致',REF_OWNERSHIP:'修改引用不属于该人物',INVALID_EVIDENCE:'引用的正文依据未能对应本批人物',FOCUS_EVIDENCE:'正文依据没有对应到这项人物变化',INVALID_CURRENT:'当前人设表述未能通过检查',INVALID_DECISION:'人物变化的比较结论不完整',INTEGRATION_NOT_APPLIED:'已声明的对应修改没有实际应用',REFLECTED_REF_MISSING:'比较结论缺少对应的原条目'};
-      const pendingCauses={before_mismatch:'修改前的文字未能匹配原条目',note_before_mismatch:'修改前的文字未能匹配已有补充',missing_edit_evidence:'修改缺少可核验的正文依据',missing_note_evidence:'补充修改缺少可核验的正文依据',protected_source_quote:'修改触及须保留的原始引语',source_style_bytes_changed:'修改改动了须逐字保留的原始引语',unknown_note_ref:'修改引用的已有补充不存在',duplicate_note_ref:'同一补充被重复修改',invalid_note_text:'补充修改的正文格式不正确',missing_note_updates:'已有补充的修改没有完整返回',invalid_note_updates:'已有补充的修改列表格式不正确',incomplete_style_group:'原始语料组的调整未完整对应',missing_scoped_style_transition:'原始语料调整缺少对应变化依据',not_independent_source_style:'语料调整未对应独立的原始片段'};
-      const reviewCode=error.details.entryReviewIssues?.[0]?.code,pendingReason=error.details.pendingEditReasons?.[0]??error.details.pendingEdits?.[0]?.reason;
-      const cause=Object.hasOwn(reviewCauses,reviewCode)?reviewCauses[reviewCode]:Object.hasOwn(pendingCauses,pendingReason)?pendingCauses[pendingReason]:'';
-      message=`本批人设修改尚未全部应用${cause?`：${cause}`:''}。旧档案和成功批次保留；自动纠错只处理未完成部分，仍失败时可继续本批。`;
-    }
-    if(code==='MODEL_OUTPUT_TRUNCATED'&&error.details.recoveryExhausted)message='人设回答拆小后仍被截断，已停止重复相同请求；原档案与已完成候选保留。请检查服务输出能力或人设回复预算后继续，本批尚未应用。';
-    message=message.replace('在批次管理中继续未完成任务即可，不必重新总结成功批次。','手动补建请点“继续未完成”；自动更新可重试下一批。无需重做主总结。').replace('提高总结输入预算','调整人设输入预算');
-  }
   // Unknown messages and vendor codes may contain URLs, keys or request prose.
   // A TypeError alone also does not establish a network/configuration failure.
   if(Object.hasOwn(PERSON_DELETE_FAILURES,error?.details?.reason))message=PERSON_DELETE_FAILURES[error.details.reason];
   if(!message&&code==='OPERATION_FAILED')message=localValidationFailure(error);
   if(!message)message=`暂时无法确认这次失败的原因。${FAILURE_LOG}`;
-  if(Object.hasOwn(PERSONA_STEPS,error?.details?.personaStep))message=`${PERSONA_STEPS[error.details.personaStep]}未完成：${message}`;
   return {code,status,message};
 }
 

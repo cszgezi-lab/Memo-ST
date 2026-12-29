@@ -1,8 +1,9 @@
+import { EDITION } from '../edition.js';
 import { frameScheduler } from './product-view-scheduling.js';
 import { hostTaskStatus } from './product-task-monitor.js';
-const STORAGE_KEY = 'memo-st-floating-ui-v1';
-const PHONE_STORAGE_KEY = 'memo-st-phone-ui-v1';
-const THEATRE_STORAGE_KEY = 'memo-st-theatre-ui-v1';
+const STORAGE_KEY = 'memo-' + EDITION + '-floating-ui-v1';
+const PHONE_STORAGE_KEY = 'memo-' + EDITION + '-phone-ui-v1';
+const THEATRE_STORAGE_KEY = 'memo-' + EDITION + '-theatre-ui-v1';
 const clamp = (value, low, high) => Math.min(Math.max(value, low), Math.max(low, high));
 const ratio = value => Number.isFinite(value) ? clamp(value, 0, 1) : null;
 

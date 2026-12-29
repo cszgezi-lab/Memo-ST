@@ -39,7 +39,7 @@ function client(kind = 'summary', patch = {}) {
   }
 
 function apiProfile(kind,patch={}) {
-    return productApiProfile(appScope.core.settings,kind,{...effectiveKeys(patch),dynamicPersonaCredentialPresent:Boolean(appScope.keys.dynamicPersona)},patch);
+    return productApiProfile(appScope.core.settings,kind,effectiveKeys(patch),patch);
   }
 
 function apiConnectionReady(kind) {
@@ -47,13 +47,6 @@ function apiConnectionReady(kind) {
     return Boolean(String(profile.endpoint??'').trim()&&String(profile.model??'').trim());
   }
 
-function resolvedPersonaSettings() {
-    const settings=appScope.core.settings,profile=apiProfile('dynamicPersona');
-    // The worker's wire model and recovery identity must match the selected
-    // connection. Persisted independent settings and credentials stay intact.
-    return {...settings,dynamicPersonaEndpoint:profile.endpoint,dynamicPersonaModel:profile.model,
-      dynamicPersonaEndpointMode:profile.endpointMode,dynamicPersonaAuthMode:profile.authMode};
-  }
 
 async function saveUi() {
     await loadApiSettings();
@@ -64,13 +57,8 @@ async function saveUi() {
 async function saveSettings(patch) {
     const before=appScope.core.settings;
     const valid=validateProductEdit(patch,appScope.core.settings);
-    if(valid.personaReviewEnabled===false)appScope.dynamicPersona.interruptReview();
-    if(valid.dynamicPersonaFactReviewEnabled===false)appScope.dynamicPersona.interruptFactReview();
     await loadApiSettings();await appScope.apiSettings.save(valid);
-    if(valid.personaReviewEnabled===false)appScope.dynamicPersona.interruptReview();
-    if(valid.dynamicPersonaFactReviewEnabled===false)appScope.dynamicPersona.interruptFactReview();
     if(!appScope.core.settings.injectionEnabled)await appScope.clearPrompt();
-    if(patch.dynamicPersonaEnabled===false)await appScope.dynamicPersona.pause();
     let readingMessage=null;
     if(Object.hasOwn(valid,'narrativeExtraction')){
       readingMessage='标签已保存；下次总结和召回原文使用新规则。聊天原文和已有结果保留。';
@@ -78,7 +66,6 @@ async function saveSettings(patch) {
     }
     const changed=key=>Object.hasOwn(valid,key)&&JSON.stringify(before[key])!==JSON.stringify(valid[key]);
     if(['autoSummaryEnabled','autoSummaryEvery','autoKeepRecent'].some(changed))appScope.queueAutomaticSummary();
-    if(['dynamicPersonaEnabled','dynamicPersonaEvery','dynamicPersonaKeepRecent','personaReviewEnabled','dynamicPersonaFactReviewEnabled'].some(changed))appScope.dynamicPersona.wake();
     appScope.setMessage(readingMessage??'全局设置已保存，所有聊天共用');return {status:'saved',settings:appScope.core.settings};
   }
 
@@ -135,5 +122,5 @@ async function testConnection(kind = 'summary', patch = {}) {
       op.check(); appScope.setMessage(report.message); return { ...report,kind };
     } finally { op.finish(); }
   }
-  return Object.freeze({ effectiveKeys, loadApiSettings, client, apiConnectionReady, resolvedPersonaSettings, saveUi, saveSettings, saveApi, listSummaryApiPresets, saveSummaryApiPreset, loadSummaryApiPreset, forgetKey, listModels, testConnection });
+  return Object.freeze({ effectiveKeys, loadApiSettings, client, apiConnectionReady, saveUi, saveSettings, saveApi, listSummaryApiPresets, saveSummaryApiPreset, loadSummaryApiPreset, forgetKey, listModels, testConnection });
 }

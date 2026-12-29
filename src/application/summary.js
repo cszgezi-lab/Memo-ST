@@ -459,7 +459,7 @@ async function summarizeTask({count,startIndex,endIndex,batchSize,focus='',trigg
         try{await appScope.syncAutoStartFloor(diagnosticRun,{check:op.check});}catch(error){void appScope.reportError(error,{task:'summary',stage:'background'});}
         op.check();publishMs+=Date.now()-publishingAt;
         if(result.partialSummary){partialSummary=result.partialSummary;break;}
-        if(!result.currentOnly&&appScope.core.settings.autoQualityEnabled){
+        if(appScope.core.settings.autoQualityEnabled){
           const batch=appScope.state.batches.find(b=>b.operationId===operationId),ids=MEMORY_CATEGORIES.flatMap(k=>batch?.records?.[k]??[]).map(r=>r.id);
           const risks=new Set(qualityTargets(appScope.state.rawRecords,appScope.qualitySaved).map(r=>r.id));
           automaticQualityIds.push(...ids.filter(id=>risks.has(id)));

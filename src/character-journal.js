@@ -7,7 +7,7 @@ import { narrativeEvidence,evidenceWithoutPlanning } from './memory-evidence.js'
 
 // These are views of sourced records, not additional memory tables. A diary is
 // an interpretation aid, never proof that a physical diary exists in-world.
-export const SUMMARY_FACTUAL_RULE = '主总结客观归档，动态人设另按原设定与正文分析演变。只记明确发生、说出或描写的事实、关系边界、约定、知情和属性；自述标character_claim。逐项核对所属人物：同事、同单位、同住或亲属不证明职业、能力、偏好相同。单次行为、当次选择及反应只记本次事件或当时状态，不能写成通常如此、习惯或喜欢某物；长期属性须有原文明示的稳定特征。不补原文未说的动作方向、归属、前因或隐藏动机，不推演心理阶段/永久性格。personaChanges只记明示的定向态度变化；performanceHints只记明示且仍适用的表达/行为习惯，无依据用[]，不能把本次动作写成将来演绎指南。原文明示的内心可记录，不另编心理分析或为填满模块重复解读。';
+export const SUMMARY_FACTUAL_RULE = '主总结客观归档。只记明确发生、说出或描写的事实、关系边界、约定、知情和属性；自述标character_claim。逐项核对所属人物：同事、同单位、同住或亲属不证明职业、能力、偏好相同。单次行为、当次选择及反应只记本次事件或当时状态，不能写成通常如此、习惯或喜欢某物；长期属性须有原文明示的稳定特征。不补原文未说的动作方向、归属、前因或隐藏动机，不推演心理阶段/永久性格。personaChanges只记明示的定向态度变化；performanceHints只记明示且仍适用的表达/行为习惯，无依据用[]，不能把本次动作写成将来演绎指南。原文明示的内心可记录，不另编心理分析或为填满模块重复解读。';
 export const JOURNAL_RULE = '仅当原文明示内心独白、自述或内心变化时，可在对应personaChanges或performanceHints附innerLife:{stage:"原文支持的简短主题",text:"忠实记录原文明示内容",cause:"原文明示原因；未知留空",basis:"observed|character_claim",status:"current|historical"}，沿用该记录主体、对象、时间、eventRef及sourceRefs。没有明确内心内容则省略，不要求每个态度变化另写一份心理阶段，不从动作推演原因或替角色编写第一人称日记。私密心迹不是他人知情，也不表示角色实际写了日记。关键对话使用keyDialogues，保存双方各自原话及回应语境；台词status为active（仍重要）或historical（已变化），已撤回不能当作当前承诺。不要为这些视图增加模型调用或重复创建事件。';
 const clean=(v,max=12000)=>typeof v==='string'&&v.trim().length<=max?v.trim():'';
 export function normalizeInnerLife(value,{manual=false}={}){
@@ -77,7 +77,20 @@ export function markDiaryHistory(cards){
 const refs=r=>(r.sourceRefs??[]).map(s=>stableStringify([s.sourceId,s.fragmentId??null,s.hash??null]));
 const quoteKey=q=>stableStringify([q.speaker,q.to??'',q.text]);
 const quoteAwareness=(r,injection)=>(r.awareness??[]).length?(injection?`\n当时知情：\n${compactAwarenessText(r.awareness)}`:`\n知情限制：${r.awareness.map(a=>`${a.person??a.subject??'未注明角色'}：${narrativeText(a.knowledge??a.fact??a.content)}〔${awarenessLabel(a.status??a.knowledgeStatus)}；${viaLabel(a.via)}${hasStoryTime(a.learnedAt)?`；获知时间：${narrativeText(a.learnedAt)}`:''}〕`).join('；')}`):injection?'':'\n仅保留说话人与接收对象；未关联他人知情记录，不等于其他角色知道这段对话。';
-export function characterKeepsakes(cards=[],{withExpected=true}={}){
+export function sortJournalRows(rows, starredFloors=[]) {
+  const stars=new Set(starredFloors.map(s=>s?.floorIndex??s));
+  const ids=new Set(starredFloors.map(s=>s?.sourceId).filter(Boolean));
+  return rows.map(row=>{
+    const r=row.record, d=row.data, floors=sourceFloors(r);
+    const starred=Boolean(r.starred||d.starred||floors.some(f=>stars.has(f))||r.sourceRefs?.some(ref=>ids.has(ref.sourceId)));
+    const authored=r.user_authored||r.author==='user_authored'||d.user_authored||d.provenance==='user_authored'||d.basis==='user_asserted'||r.userAuthored||d.userAuthored||r.manual||r.epistemicStatus==='user_asserted'||r.via==='user_confirmed'||r.confirmed;
+    const turn=['relationshipChanges','commitmentChanges'].includes(r.category)||r.salience>=4||r.importance>=8||d.importance>=4||r.turningPoint;
+    return {row:{...row,starred},priority:Number(starred||Boolean(authored)),turn:Number(Boolean(turn)),
+      active:Number(!d.disabled && d.status!=='historical' && r.status!=='historical'),floor:Math.max(-1,...floors)};
+  }).sort((a,b)=>b.priority-a.priority||b.turn-a.turn||b.active-a.active||b.floor-a.floor).map(x=>x.row);
+}
+
+export function characterKeepsakes(cards=[],{withExpected=true,starredFloors=[]}={}){
   const dialogues=[],diaries=[];
   for(const r of cards){
     if(r.lifecycleState==='retracted'||r.lifecycleState==='superseded')continue;
@@ -104,7 +117,7 @@ export function characterKeepsakes(cards=[],{withExpected=true}={}){
       p.origins.push(...r.origins);p.record={...r.record,sourceFloors:[...new Set([...sourceFloors(p.record),...sourceFloors(r.record)])]};
     }else {phases.push(r);previous.set(key,r);}
   }
-  return {dialogues,diaries:phases.sort((a,b)=>last(b)-last(a))};
+  return {dialogues:sortJournalRows(dialogues,starredFloors),diaries:sortJournalRows(phases,starredFloors)};
 }
 export function editKeepsakePatch(record,{kind,index,data,remove=false}){
   if(kind==='diary'){

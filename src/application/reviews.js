@@ -56,9 +56,8 @@ function publishRetrospectiveView(){
 
 async function reviewMemoryConsistency(){
     await appScope.prepareSummaryChat();
-    if(appScope.personaLaunch||appScope.state.dynamicPersona?.busy||appScope.foregroundBusy()){
-      const personaBusy=Boolean(appScope.personaLaunch||appScope.state.dynamicPersona?.busy);
-      throw Object.assign(new Error(personaBusy?'人物任务尚未结束，请暂停或等它完成后再复盘':'聊天回复尚未结束，请等回复完成后再复盘'),{code:'RETROSPECTIVE_BUSY',details:{stage:'ui',reason:personaBusy?'retrospective_persona_busy':'retrospective_chat_busy',modelRequested:false}});
+    if(appScope.foregroundBusy()){
+      throw Object.assign(new Error('聊天回复尚未结束，请等回复完成后再复盘'),{code:'RETROSPECTIVE_BUSY',details:{stage:'ui',reason:'retrospective_chat_busy',modelRequested:false}});
     }
     const op=appScope.begin();appScope.retrospectiveOperation=op;
     try{return await appScope.logged('memory-retrospective',async()=>{
@@ -67,8 +66,8 @@ async function reviewMemoryConsistency(){
         const saved=await op.workspace.read(QUALITY_STORE_KEY,{});op.check();
         const accepted=new Set(MEMORY_CATEGORIES.flatMap(k=>(appScope.state.rawRecords[k]??[]).map(r=>r.id)));
         const records=Object.fromEntries(MEMORY_CATEGORIES.map(k=>[k,(view.records?.[k]??[]).filter(r=>accepted.has(r.id))]));
-        const base=projectQualityRecords(records,saved,view.controls,{copyUnchanged:false}),profiles=appScope.dynamicPersona.profiles();
-        return {records:base,profiles,controls:view.controls??{},revision:qualityFingerprint(view.records),dictionary:buildDictionary(memoryCards(base),{aliases:appScope.core.settings.aliases,automatic:appScope.core.settings.dictionaryEnabled,profiles})};
+        const base=projectQualityRecords(records,saved,view.controls,{copyUnchanged:false}),profiles=appScope.state.roster?.people??[];
+        return {records:base,profiles:[],controls:view.controls??{},revision:qualityFingerprint(view.records),dictionary:buildDictionary(memoryCards(base),{aliases:appScope.core.settings.aliases,automatic:appScope.core.settings.dictionaryEnabled,profiles})};
       };
       appScope.retrospectiveSaved=await runMemoryRetrospective({workspace:op.workspace,snapshot,client:appScope.client('summary'),settings:appScope.core.settings,readSources:rows=>appScope.core.readQualitySources(rows),check:op.check,signal:op.signal,onChange:value=>{if(op.token===appScope.epoch){appScope.state.memoryRetrospective=value;appScope.notify();}},parseResponse:r=>jsonContent(completion(r).content)});
       op.check();publishRetrospectiveView();return {diagnostics:{expected:appScope.state.memoryRetrospective.total,received:appScope.state.memoryRetrospective.scanned,accepted:appScope.state.memoryRetrospective.repaired,pendingItems:appScope.state.memoryRetrospective.unresolved}};
@@ -76,7 +75,7 @@ async function reviewMemoryConsistency(){
       try{if(op.token===appScope.epoch&&op.workspace.isCurrent()){
         const saved=await op.workspace.read(RETROSPECTIVE_STORE_KEY,null);
         if(op.token===appScope.epoch){appScope.retrospectiveSaved=saved;appScope.state.memoryRetrospective=retrospectiveState(saved);publishRetrospectiveView();}
-      }}finally{if(appScope.retrospectiveOperation===op)appScope.retrospectiveOperation=null;op.finish();appScope.dynamicPersona.wake();}
+      }}finally{if(appScope.retrospectiveOperation===op)appScope.retrospectiveOperation=null;op.finish();}
     }
   }
 

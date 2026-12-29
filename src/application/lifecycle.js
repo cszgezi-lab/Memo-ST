@@ -14,9 +14,8 @@ import { PROMPT_KEY } from './shared.js';
 const sourceEvents = ['CHAT_CHANGED','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_SWIPED','MESSAGE_DELETED','MESSAGE_SWIPE_DELETED'];
 
 function protectedSourceEnd(app) {
-  const dp=app.state.dynamicPersona??{};
   let end=Math.max(app.core.sourceEndIndex??-1,app.state.savedThrough??-1);
-  for (const group of [app.state.batches,dp.batches,dp.manualPlan?.items,dp.profiles]) {
+  for (const group of [app.state.batches]) {
     for (const r of group??[]) end=Math.max(end,r.endIndex??r.through??-1);
   }
   return end;
@@ -78,7 +77,6 @@ export function createFloorWatcher(app, reload, mount) {
     if (app.state.modules?.some(m => m.enabled && m.mode === 'mvu' && !m.archived)) await app.syncModulesQuietly();
     if (!live()) return;
     app.queueAutomaticSummary(last);
-    app.dynamicPersona.wake();
     app.notify();
   }
   async function flush() {
@@ -144,15 +142,6 @@ export function createLifecycleService(appScope) {
       }
     }
   }
-async function personaPromptManager() {
-    const exposed=appScope.host.promptManager??mvuContext(appScope.host)?.promptManager;
-    if(exposed)return exposed;
-    if(typeof appScope.host.document?.createElement!=='function')return null;
-    // Read the already-loaded host singleton. Optional capability: an older
-    // host keeps its original card fields when no provenance hook is available.
-    appScope.personaPromptModule??=import('/scripts/openai.js').catch(()=>null);
-    return (await appScope.personaPromptModule)?.promptManager??null;
-  }
 
 function bindGenerationLifecycle(){
     if(appScope.generationListeners.length)return;
@@ -163,11 +152,6 @@ function bindGenerationLifecycle(){
         markForeground(name==='GENERATION_STARTED');
       }));}catch{/* Injection has its own guard on older hosts. */}
     }
-    try{appScope.generationListeners.push(appScope.hostAdapter.subscribe('CHAT_COMPLETION_PROMPT_READY',async payload=>{
-      if(!await awaitRecallReady(appScope,()=>appScope.opening))return;
-      if(appScope.enabled&&appScope.core.settings.dynamicPersonaEnabled)await appScope.dynamicPersona.ensureSources();
-      appScope.personaWorldbook.applyCardPrompt(payload,appScope.enabled&&appScope.core.settings.dynamicPersonaEnabled&&!auxiliaryInjectionReason({messages:payload?.chat})?appScope.dynamicPersona.profiles():[]);
-    }));}catch{}
     try{appScope.generationListeners.push(appScope.hostAdapter.subscribe('CHAT_COMPLETION_SETTINGS_READY', async payload => {
       await watcher?.flush();
       if((appScope.state.stale || !appScope.workspace?.isCurrent()) && !appScope.opening && !appScope.active && !appScope.disposed){
@@ -180,16 +164,14 @@ function bindGenerationLifecycle(){
       }
       if(auxiliaryInjectionReason(payload)){
         if(appScope.injectedPayloads.has(payload))return;
-        await appScope.personaWorldbook.finalize(payload,[]);
         appScope.injectedPayloads.add(payload);
-        if(appScope.core.settings.injectionLogEnabled)appScope.injectionLog?.append({status:'auxiliary',persona:{replaced:0,supplemental:0,profiles:[]}});
+        if(appScope.core.settings.injectionLogEnabled)appScope.injectionLog?.append({status:'auxiliary'});
         return;
       }
-      appScope.injecting++;appScope.providerScheduler.setForeground?.(true);appScope.dynamicPersona.interruptReview();
+      appScope.injecting++;appScope.providerScheduler.setForeground?.(true);
       const preparation=injectionTiming(appScope.host.document);
       try{
-      if(appScope.personaWorldbook.foreignRequest(payload)){await appScope.personaWorldbook.finalize(payload,[]);return;}
-      if(!appScope.enabled||(!appScope.core.settings.injectionEnabled&&!appScope.core.settings.dynamicPersonaEnabled)){
+      if(!appScope.enabled||!appScope.core.settings.injectionEnabled){
         await appScope.inject(payload,{preparation});return;
       }
       const requestEpoch=appScope.epoch;
@@ -226,33 +208,28 @@ function bindGenerationLifecycle(){
       if(rewrite&&recallQuery.source!=='chat_source'){
         void appScope.runtimeLog.record({task:'recall',phase:'skipped',level:'warning',details:{stage:'prepare',reason:'rewrite_unanchored',querySource:recallQuery.source}});
         if(appScope.core.settings.injectionLogEnabled)appScope.injectionLog?.append({status:'unavailable',querySource:recallQuery.source});
-        await appScope.personaWorldbook.finalize(payload,[]);
         return;
       }
-      const sceneQuery=recallQuery.mainSceneProse?[recallQuery.mainSceneProse,recallQuery.intent].filter(Boolean).join('\n'):undefined;
       preparation.mark('sourceMs');
-      let personaInjection;
-      if(!appScope.injectedPayloads.has(payload))try{personaInjection=await appScope.dynamicPersona.inject(payload,{enabled: appScope.enabled,sceneQuery,playerSpeaker:recallQuery.playerSpeaker,anchorIndex:recallQuery.realUserIndex});}catch(error){void appScope.reportError(error,{task:'persona',stage:'prepare'});}
-      preparation.mark('personaMs');
       if(requestEpoch!==appScope.epoch){
         if(appScope.core.settings.injectionLogEnabled)appScope.injectionLog?.append({status:'changed'});
-        await appScope.personaWorldbook.finalize(payload,[]);return;
+        return;
       }
-      await appScope.inject(payload,{dossierPeople:personaInjection?.people??[],dossierProfiles:personaInjection?.profiles??[],personaInjection,preparation,recallQuery,sceneMessages:sourceMessages,rewriting:Boolean(rewrite)});
+      await appScope.inject(payload,{preparation,recallQuery,sceneMessages:sourceMessages,rewriting:Boolean(rewrite)});
       }catch(error){
         void appScope.reportError(error,{task:'recall',stage:'prepare'});
         if(!appScope.injectedPayloads.has(payload)&&appScope.core.settings.injectionLogEnabled){
           appScope.injectionLog?.append({status:'failed',preparation:preparation.finish()});
         }
-      }finally{preparation.finish();appScope.injecting--;appScope.providerScheduler.setForeground?.(appScope.foregroundBusy());if(!appScope.foregroundBusy()){wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();}}
+      }finally{preparation.finish();appScope.injecting--;appScope.providerScheduler.setForeground?.(appScope.foregroundBusy());if(!appScope.foregroundBusy()){wakeChatFollower();appScope.queueAutomaticSummary();}}
     }));}catch(error){void appScope.reportError(error,{task:'background',stage:'recall_subscription'});}
   }
 
 function markForeground(value){
     appScope.foreground=value;appScope.state.foregroundBusy=value;appScope.providerScheduler.setForeground?.(appScope.foregroundBusy());appScope.notify();
-    if(value){clearTimeout(appScope.followTimer);appScope.followTimer=null;appScope.dynamicPersona.interruptReview();appScope.retrospectiveOperation?.abort();
+    if(value){clearTimeout(appScope.followTimer);appScope.followTimer=null;appScope.retrospectiveOperation?.abort();
     }
-    else {wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();}
+    else {wakeChatFollower();appScope.queueAutomaticSummary();}
   }
 
 async function clearPrompt() { try { await appScope.hostAdapter?.setExtensionPrompt?.(PROMPT_KEY, '', 1, 1, false, 0); } catch { /* capability reported at enable */ } }
@@ -262,7 +239,7 @@ async function stopListeners() { for (const off of appScope.bindings.splice(0)) 
 function emptyChatView(status='loading'){
     appScope.sourcePrefixVerified=false;
     appScope.retrospectiveOperation?.abort();appScope.retrospectiveSaved=null;appScope.state.memoryRetrospective=retrospectiveState(null);
-    appScope.dynamicPersona.clear();
+    appScope.roster.clear();
     appScope.state.summaryHold=null;
     appScope.workspace=null;appScope.boundScope=null;appScope.boundRefKey=null;appScope.moduleSourceBaseline=null;appScope.modules.clear();
     appScope.qualitySaved={};appScope.preparedQuality=null;Object.assign(appScope.state,{rawRecords:{},memoryControls:{},quality:null,qualityPlan:null,qualityProgress:'',cards:[],records:{},batches:[],deletedRecords:[],hidden:[],savedThrough:-1,autoStartFloor:1,autoOriginFloor:undefined,autoLastIndex:null,sourceStatus:null,progress:'',preview:null,actual:null,status,stale:status==='loading'});
@@ -311,7 +288,7 @@ async function runChatFollower(){
       if(appScope.following!==following)return;
       appScope.following=null;
       if(appScope.followPending&&!appScope.disposed)wakeChatFollower();
-      else {for(const resolve of appScope.followWaiters.splice(0))resolve();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake();}
+      else {for(const resolve of appScope.followWaiters.splice(0))resolve();appScope.queueAutomaticSummary();}
     }
   }
 
@@ -378,8 +355,7 @@ function sourceEventRelevant(reason,{sameRef=false}={}){
     }))return false;
     if(reason==='CHAT_CHANGED')return true;
     if(!appScope.sourcePrefixVerified&&(reason!=='MESSAGE_UPDATED'||chat.length<baseline.length))return true;
-    const persona=appScope.state.dynamicPersona??{};
-    const ends=[appScope.core.sourceEndIndex,...appScope.state.batches.map(b=>b.endIndex),...(persona.batches??[]).map(b=>b.endIndex),...(persona.manualPlan?.items??[]).map(b=>b.endIndex),...(persona.profiles??[]).map(p=>p.through)];
+    const ends=[appScope.core.sourceEndIndex,...appScope.state.batches.map(b=>b.endIndex)];
     if(!Number.isInteger(ends[0]))return true;
     const through=Math.max(-1,...ends.filter(Number.isSafeInteger));
     if(appScope.moduleSourceBaseline.length<=through||chat.length<=through)return true;
@@ -403,11 +379,11 @@ async function settledHistoryTail(){
       return lastIndex;
     }
     const tail=await appScope.core.historyTail({includeMessage:true}),raw=chat.at(-1);
-    if(tail.totalCount!==chat.length||!raw||tail.message.text!==String(raw.text??raw.mes??raw.content??'')||tail.message.version!==(raw.version??raw.swipeId??raw.swipe_id??0))throw Object.assign(new Error('酒馆尚未保存本次回复，稍后重读；已有结果保留'),{code:'HISTORY_UNAVAILABLE',details:{stage:'prepare',reason:'history_save_pending'}});
+    if(tail.totalCount!==chat.length||!raw||tail.message.text!==String(raw.text??raw.mes??raw.content??'')||tail.message.version!==(raw.version??raw.swipeId??raw.swipe_id??0))throw Object.assign(new Error('宿主尚未保存本次回复，稍后重读；已有结果保留'),{code:'HISTORY_UNAVAILABLE',details:{stage:'prepare',reason:'history_save_pending'}});
     return tail.index;
   }
 
-function localPersonaHistoryState(){
+function localHistoryState(){
     // Eligibility only: actual dispatch still verifies the persisted tail.
     const context=mvuContext(appScope.host);
     if(!appScope.sourceContextComplete||appScope.state.stale||!appScope.workspace?.isCurrent()||context?.getCurrentChatId?.()!==appScope.moduleSourceChatId||!Array.isArray(context.chat))return null;
@@ -424,7 +400,7 @@ function invalidate(reason) {
     appScope.sourcePrefixVerified=false;
     if(reason==='CHAT_CHANGED')appScope.sourceContextComplete=false;
     if(reason==='CHAT_CHANGED'){appScope.foreground=false;appScope.state.foregroundBusy=false;appScope.providerScheduler.setForeground?.(appScope.injecting>0);appScope.autoFailureRange='';appScope.autoFailureCount=0;}
-    appScope.dynamicPersona.clear();
+    appScope.roster.clear();
     appScope.epoch++; appScope.abortAll(); appScope.moduleSourceBaseline=null;appScope.modules.clear();appScope.state.cards=appScope.state.cards.filter(c=>!c.readonly);appScope.state.stale = true; appScope.state.preview = null; appScope.state.actual = null;
     appScope.recallChanged({ clear: true });
     if(appScope.tracking){emptyChatView();appScope.state.feedback={id:++appScope.feedbackSequence,level:'info',text:'正在加载当前聊天的记忆和总结批次…'};}
@@ -472,16 +448,8 @@ async function open({enable = true, expectedRef, passive=false,rebind=false,skip
     checkOpen();
     if (!appScope.tracking) watch(appScope.bindings);
     appScope.state.status = 'ready';
-    const [memoryResult,personaResult]=await Promise.allSettled([
-      appScope.refresh({boundOnly:true,savedOnly:true,openingBatchRows:normalizedBatchRows}),
-      appScope.dynamicPersona.load({savedOnly:true}),
-    ]);
-    checkOpen();
-    if(memoryResult.status==='rejected')throw memoryResult.reason;
-    if(personaResult.status==='rejected'){
-      void appScope.reportError(personaResult.reason,{task:'persona',stage:'prepare'});
-      appScope.state.dynamicPersona={...appScope.dynamicPersona.state,message:appScope.dynamicPersona.state.message||failureText(personaResult.reason)};
-    }
+    await appScope.roster.load();checkOpen();
+    await appScope.refresh({boundOnly:true,savedOnly:true,openingBatchRows:normalizedBatchRows});checkOpen();
     const savedEnds=appScope.state.batches.filter(batch=>batch.status==='saved').map(batch=>batch.endIndex).filter(Number.isSafeInteger);
     if(savedEnds.length)appScope.state.savedThrough=Math.max(...savedEnds);
     else if(!appScope.state.summaryHold){
@@ -501,13 +469,10 @@ async function open({enable = true, expectedRef, passive=false,rebind=false,skip
     try {
       // Generation end must stay subscribed while chat listeners are rebound.
       // Otherwise a reply finishing during open() leaves foreground latched forever.
-      const cardPromptManager=await personaPromptManager();checkOpen();
-      if(cardPromptManager)appScope.bindings.push(appScope.personaWorldbook.attachPromptManager(cardPromptManager));
-      try{appScope.bindings.push(appScope.hostAdapter.subscribe('WORLDINFO_ENTRIES_LOADED',async payload=>{if(!appScope.enabled)return;try{const enabled=appScope.core.settings.dynamicPersonaEnabled;if(enabled)await appScope.dynamicPersona.ensureSources();await appScope.personaWorldbook.applyLoaded(payload,enabled&&appScope.core.settings.dynamicPersonaEnabled?appScope.dynamicPersona.profiles():[],{shieldEnabled:appScope.core.settings.dynamicPersonaShieldStatic!==false,unshieldedAddrs:new Set(appScope.state.dynamicPersona?.unshieldedAddrs??[])});}catch(error){void appScope.reportError(error,{task:'persona',stage:'prepare'});}}));}catch{/* Optional capability must not disable automatic summary. */}
       const events=appScope.host.Mvu?.events;
       for(const name of [events?.VARIABLE_INITIALIZED??'mag_variable_initiailized',events?.VARIABLE_UPDATE_ENDED??'mag_variable_update_ended']){
         const eventOn=appScope.host.eventOn??appScope.host.TavernHelper?.eventOn,eventRemove=appScope.host.eventRemoveListener??appScope.host.TavernHelper?.eventRemoveListener;
-        const callback=()=>{Promise.resolve().then(appScope.syncModulesQuietly);appScope.dynamicPersona.wake();};
+        const callback=()=>{Promise.resolve().then(appScope.syncModulesQuietly);};
         if(typeof eventOn==='function'){const listener=eventOn(name,callback);appScope.bindings.push(()=>{if(typeof listener?.stop==='function')listener.stop();else eventRemove?.(name,callback);});}
         else {try{appScope.bindings.push(appScope.hostAdapter.subscribe(name,callback));}catch{ /* explicit refresh still available */ }}
       }
@@ -516,11 +481,10 @@ async function open({enable = true, expectedRef, passive=false,rebind=false,skip
     if(passive){appScope.state.feedback={id:++appScope.feedbackSequence,kind:'chat',level:'info',text:appScope.state.message};appScope.notify();}
     return passive?undefined:appScope.publicState();
     } catch(error){checkOpen();appScope.workspace=null;appScope.boundScope=null;appScope.boundRefKey=null;appScope.state.cards=[];appScope.state.records={};appScope.state.batches=[];appScope.state.deletedRecords=[];appScope.state.progress='';appScope.modules.clear();appScope.state.status='unavailable';appScope.recallChanged({clear:true});await stopListeners();checkOpen();await clearPrompt();checkOpen();appScope.setMessage(`聊天读取未完成：${failureText(error)}`);throw error;
-    } finally { finishRecallOpen();appScope.operations.delete(opener);if(appScope.active===opener){appScope.active=null;appScope.opening=false;}appScope.notify();wakeChatFollower();appScope.queueAutomaticSummary();appScope.dynamicPersona.wake(); }
+    } finally { finishRecallOpen();appScope.operations.delete(opener);if(appScope.active===opener){appScope.active=null;appScope.opening=false;}appScope.notify();wakeChatFollower();appScope.queueAutomaticSummary(); }
   }
 
 async function stop(){
-    appScope.personaCommandVersion++;
     appScope.automaticPaused=true;
     const jobs=[];
     const launch=(task,fn)=>{
@@ -542,7 +506,6 @@ async function stop(){
     appScope.activeSummaryBatchId=null;
     appScope.state.batches=appScope.state.batches.map(row=>row.status==='running'?{...row,status:'interrupted'}:row);
     appScope.state.progress='';
-    appScope.personaLaunch=null;
     appScope.followVersion++;
     appScope.following=null;
     appScope.followPending=false;
@@ -556,8 +519,6 @@ async function stop(){
     appScope.retrospectiveOperation?.abort();
     appScope.retrospectiveOperation=null;
     launch('summary',()=>appScope.core.cancelSummary());
-    launch('persona',()=>appScope.dynamicPersona.pause());
-    if(appScope.state.dynamicPersona?.busy)appScope.state.dynamicPersona={...appScope.state.dynamicPersona,busy:false,status:'paused'};
     if(appScope.state.status==='loading'&&!appScope.workspace)appScope.state.status='unavailable';
     if(appScope.boundScope)launch('storage',()=>{
       const core=appScope.core.readViewState?.()??appScope.core.state;
@@ -572,12 +533,12 @@ async function stop(){
       new Promise(resolve=>{timer=setTimeout(()=>resolve(true),500);})
     ]);
     clearTimeout(timer);
-    if(!appScope.disposed&&version===appScope.cancelVersion&&!appScope.active&&!appScope.personaLaunch){
+    if(!appScope.disposed&&version===appScope.cancelVersion&&!appScope.active){
       appScope.setMessage(timedOut?'已停止等待，已保存的结果会保留。':'任务已停止，已保存的结果会保留。');
     }
     return {status:'stopped',timedOut};
   }
 
 async function disable(){appScope.enabled=false;appScope.automaticPaused=true;appScope.recallChanged({clear:true});await stop();await stopListeners();await clearPrompt();appScope.setMessage('已暂停插件任务和记忆注入，仍会跟随聊天加载记忆');}
-  return Object.freeze({ clearPrompt, wakeChatFollower, startChatTracking, followCurrentChat, rememberModuleSources, sourceEventRelevant, settledHistoryTail, localPersonaHistoryState, open, stop, disable });
+  return Object.freeze({ clearPrompt, wakeChatFollower, startChatTracking, followCurrentChat, rememberModuleSources, sourceEventRelevant, settledHistoryTail, localHistoryState, open, stop, disable });
 }

@@ -371,8 +371,8 @@ export class ProviderClient {
     try {
       const scheduler=resource==='chat'?schedulers.get(this.fetch):null;
       if(scheduler){
-        const limits=[Number(rpmLimit),...(this.modelRole==='personaReview'?[5]:[])].filter(value=>Number.isFinite(value)&&value>0);
-        lease=await scheduler.acquire(providerQueueScope(url,buildProviderHeaders(this.profile,headers)),{signal,onWait:details=>emit('queued',details),rpmLimit:limits.length?Math.min(...limits):0,minIntervalMs,bypassForeground,windowGroup,...(this.modelRole==='personaReview'?{priority:-1}:{})});
+        const limits=[Number(rpmLimit)].filter(value=>Number.isFinite(value)&&value>0);
+        lease=await scheduler.acquire(providerQueueScope(url,buildProviderHeaders(this.profile,headers)),{signal,onWait:details=>emit('queued',details),rpmLimit:limits.length?Math.min(...limits):0,minIntervalMs,bypassForeground,windowGroup});
       }
       networkStarted=Date.now();
       emit('request',{streaming:payload?.stream===true,stage:'request',...requestMeta,queueWaitMs:lease?.queueWaitMs??0,maxTokens:payload?.max_tokens??payload?.max_completion_tokens??payload?.max_output_tokens??0,timeoutMs:timeoutMs??this.profile.timeoutMs});

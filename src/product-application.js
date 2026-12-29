@@ -12,14 +12,13 @@ import { createRecallService } from './application/recall.js';
 import { createReviewsService } from './application/reviews.js';
 import { createDocumentsService } from './application/documents.js';
 import { createAssistantService } from './application/assistant.js';
-import { createPersonaService } from './application/persona.js';
 import { createApiService } from './application/api.js';
-import { MEMO_ST_IDENTITY } from './memo-identity.js';
+import { createMemoIdentity } from './memo-identity.js';
+import { EDITION } from '../edition.js';
+import { createRosterStore } from './roster-overrides.js';
 import { createMemoHostAdapter } from './memo-host-adapter.js';
 import { HostAdapter } from './host-adapter.js';
 
-import {createDynamicPersona} from './dynamic-persona.js';
-import {createPersonaWorldbook} from './persona2-worldbook.js';
 
 import { createProductShellController } from './product-shell-controller.js';
 
@@ -83,7 +82,7 @@ export function createProductApplication({ host = globalThis, adapter = null, co
     get dictionaryProfiles(){return dictionaryProfiles;}, set dictionaryProfiles(value){dictionaryProfiles=value;},
     get dictionaryRevision(){return dictionaryRevision;}, set dictionaryRevision(value){dictionaryRevision=value;},
     get disposed(){return disposed;}, set disposed(value){disposed=value;},
-    get dynamicPersona(){return dynamicPersona;},
+    get roster(){return roster;},
     get enabled(){return enabled;}, set enabled(value){enabled=value;},
     get epoch(){return epoch;}, set epoch(value){epoch=value;},
     get feedbackSequence(){return feedbackSequence;}, set feedbackSequence(value){feedbackSequence=value;},
@@ -127,10 +126,6 @@ export function createProductApplication({ host = globalThis, adapter = null, co
     get overwriteHash(){return overwriteHash;},
     get pendingMemoryMutation(){return pendingMemoryMutation;},
     get personDeleteFailure(){return personDeleteFailure;},
-    get personaCommandVersion(){return personaCommandVersion;}, set personaCommandVersion(value){personaCommandVersion=value;},
-    get personaLaunch(){return personaLaunch;}, set personaLaunch(value){personaLaunch=value;},
-    get personaPromptModule(){return personaPromptModule;}, set personaPromptModule(value){personaPromptModule=value;},
-    get personaWorldbook(){return personaWorldbook;},
     get prefixFor(){return prefixFor;},
     get preparedQuality(){return preparedQuality;}, set preparedQuality(value){preparedQuality=value;},
     get providerScheduler(){return providerScheduler;},
@@ -177,13 +172,12 @@ export function createProductApplication({ host = globalThis, adapter = null, co
     { name: 'reviews', contract: contracts.reviews, create: createReviewsService },
     { name: 'documents', contract: contracts.documents, create: createDocumentsService },
     { name: 'assistant', contract: contracts.assistant, create: createAssistantService },
-    { name: 'persona', contract: contracts.persona, create: createPersonaService }
   ], applicationBindings);
-  const { clearPrompt, wakeChatFollower, startChatTracking, followCurrentChat, rememberModuleSources, sourceEventRelevant, settledHistoryTail, localPersonaHistoryState, open, stop, disable } = services.lifecycle;
+  const { clearPrompt, wakeChatFollower, startChatTracking, followCurrentChat, rememberModuleSources, sourceEventRelevant, settledHistoryTail, localHistoryState, open, stop, disable } = services.lifecycle;
   const { assertCurrent, continuationCheck, begin, abortAll, beginApi, currentMemoryMutation, beginMemoryMutation, trackedMemoryMutation } = services.operations;
   const { trackDiagnostic, reportError, flushDiagnostics, logged } = services.diagnostics;
   const { activeDictionary, summaryMonitor, publicState, readViewState, setMessage, summaryFeedback } = services.view;
-  const { effectiveKeys, loadApiSettings, client, apiConnectionReady, resolvedPersonaSettings, saveUi, saveSettings, saveApi, forgetKey, listModels, testConnection } = services.settings;
+  const { effectiveKeys, loadApiSettings, client, apiConnectionReady, saveUi, saveSettings, saveApi, forgetKey, listModels, testConnection } = services.settings;
   const { migrateWorkspace, refresh, syncModulesQuietly, normalizeBatchRanges, readBatches, deleteRecord, deletePerson, deleteRecords, restoreRecord, editRecord, editPersonProfile, saveCharacterKeepsake, hideRecord, restoreHidden } = services.memory;
   const { prepareSummaryChat, previewSummary, summarize, regenerateBatch, retryBatch, retryIncompleteBatches, splitSummaryBatch, previewApplySummaryPrefix, applySummaryPrefix, manageBatches, deleteBatch, restoreBatch } = services.summary;
   const { validAutomaticBatches, automaticPlan, syncAutoStartFloor, inspectAutomaticProgress, setAutoStartFloor, setAutomatic, queueAutomaticSummary, wakeAutomaticSummary, autoSummary } = services.automatic;
@@ -191,12 +185,10 @@ export function createProductApplication({ host = globalThis, adapter = null, co
   const { queueAutomaticQuality, reviewMemoryConsistency, undoMemoryConsistency, processMergeQueue, previewQuality, inspectQualityRecord, saveQualityRecord, reviewMemory, undoQuality, retryMerges, keepMergeSeparate, chooseMergeTarget } = services.reviews;
   const { loadKnowledge, knowledgeCards, addDocument, removeDocument, analyzeDocuments, updateDocument, documentPreview, editDocumentChunk } = services.documents;
   const { replyLimit, assistant, applyProposal, undoSettings, newConversation, selectConversation, deleteConversation } = services.assistant;
-  const { assertNoRetrospective, reservePersonaCommand, queueDynamicPersona, retryDynamicPersonaManualBatch, manageDynamicPersonaCandidate } = services.persona;
 
-  adapter = createMemoHostAdapter(adapter ?? new HostAdapter(host), { identity: identity ?? adapter?.memoIdentity ?? MEMO_ST_IDENTITY, disposeUnderlying: adapter === null, independentLifetime: true });
+  adapter = createMemoHostAdapter(adapter ?? new HostAdapter(host), { identity: identity ?? adapter?.memoIdentity ?? createMemoIdentity(EDITION), disposeUnderlying: adapter === null, independentLifetime: true });
   fetchImpl = createProductFetch(host, fetchImpl);
   let hostAdapter = adapter;
-  let personaPromptModule = null;
   
   // Session pause is separate from the persisted feature opt-ins. A fresh
   // session must honor injectionEnabled after passive chat loading, without
@@ -225,11 +217,11 @@ export function createProductApplication({ host = globalThis, adapter = null, co
   let knowledgeJob=false,automaticPaused=false,autoInvalidSources=new Set();
   const operations = new Set(), apiOperations = new Set(), injectedPayloads = new WeakSet();
   const memoryMutationGuards=new Map();
-  const keys = { summary: '', supplement:'', assistant: '', rerank: '',dynamicPersona:'',personaReview:'',knowledge:'' };
+  const keys = { summary: '', supplement:'', assistant: '', rerank: '',knowledge:'' };
   const keyOrigins={},keyVersions={},keyEdited=new Set();let credentialsLoaded=false;
   const prefixFor=k=>k==='summary'?'provider':k;
   
-  const core = controller ?? createProductShellController({ host, adapterFactory: h => (hostAdapter ??= new HostAdapter(h)), adapter, fetchImpl, supplementModelFactory:()=>{if(core.settings.supplementFollowSummary&&!core.settings.supplementModel)return null;const c=client('supplement');return {profile:{model:c.profile.model,maxTokens:core.settings.outputBudgetUnits,summaryRequestMode:core.settings.summaryRequestMode,summaryStreaming:core.settings.summaryStreaming},chatCompletions:(p,o)=>c.chatCompletions(p,o)};}, customModulesProvider: () => state.modules, starredFloorsProvider: () => state.starredFloors, dictionaryProvider: () => activeDictionary(), castingOverridesProvider: () => state.dynamicPersona?.castingOverrides ?? {}, onChange: () => notify(), runtimeRules: ({currentOnly=false}={}) => currentOnly?moduleRules(state.modules):`故事时间以对应楼层原文为准；回忆、约定日期与当前场景日期分别记录，不套用全局日期。外部权威状态（只读）：${externalState()}\n${moduleRules(state.modules)}`, summaryBundleValidator:()=>{const definitions=clone(state.modules);return bundle=>checkModuleBundle(bundle,definitions);} });
+  const core = controller ?? createProductShellController({ host, adapterFactory: h => (hostAdapter ??= new HostAdapter(h)), adapter, fetchImpl, supplementModelFactory:()=>{if(core.settings.supplementFollowSummary&&!core.settings.supplementModel)return null;const c=client('supplement');return {profile:{model:c.profile.model,maxTokens:core.settings.outputBudgetUnits,summaryRequestMode:core.settings.summaryRequestMode,summaryStreaming:core.settings.summaryStreaming},chatCompletions:(p,o)=>c.chatCompletions(p,o)};}, customModulesProvider: () => state.modules, starredFloorsProvider: () => state.starredFloors, dictionaryProvider: () => activeDictionary(), castingOverridesProvider: () => state.roster?.castingOverrides ?? {}, onChange: () => notify(), runtimeRules: () => `故事时间以对应楼层原文为准；回忆、约定日期与当前场景日期分别记录，不套用全局日期。外部权威状态（只读）：${externalState()}\n${moduleRules(state.modules)}`, summaryBundleValidator:()=>{const definitions=clone(state.modules);return bundle=>checkModuleBundle(bundle,definitions);} });
   let globalWorkspace,globalLoaded=false,globalLoading=null,assistantActive=false;
   const globalStore=async()=>{
     hostAdapter??=new HostAdapter(host);await hostAdapter.ready?.();
@@ -238,7 +230,7 @@ export function createProductApplication({ host = globalThis, adapter = null, co
   };
   const apiSettings=createGlobalSettings({getStore:globalStore,onApply:settings=>{const recallSettingsChanged=stableStringify(summaryIndependentSettings({...core.settings,narrativeExtraction:''}))!==stableStringify(summaryIndependentSettings({...settings,narrativeExtraction:''})),readingChanged=core.settings.narrativeExtraction!==settings.narrativeExtraction;core.useGlobalSettings(settings);core.setSessionCredential(effectiveKeys().summary);if(recallSettingsChanged||readingChanged)recallChanged();notify();}});
   const credentials=createCredentialStore({getStore:globalStore});
-  let autoRunning=false,personaLaunch=null,personaCommandVersion=0;
+  let autoRunning=false;
   const state = { credentialSaved:{},credentialErrors:{}, modules:[],moduleSnapshots:[],moduleCurrent:[],mvuPaths:[],mvuStatus:'no_chat', starredFloors:[], directoryOverrides:{}, status: 'unbound', message: '开始总结时自动读取 TT 当前聊天', cards: [], documents: [], history: [], batches: [], records: {}, conversations: [], conversationId: 'main', proposal: null, lastApplied: null, draft: '', preview: null, actual: null, progress: '', savedThrough: -1, hidden: [], stale: false };
   state.memoryRetrospective=retrospectiveState(null);
   const notify = () => { try { if(onInvalidate)onInvalidate();else if(typeof onChange==='function')onChange(publicState()); } catch { /* paint failure must not affect persistence */ } };
@@ -260,7 +252,7 @@ export function createProductApplication({ host = globalThis, adapter = null, co
       else if(event.phase==='request')summaryMonitor(activeSummaryOperation,{phase:'composing'});
     }
     const waiting=queuedRequests.values().next().value;
-    const notice=waiting?`${({summary:'总结',supplement:'辅助整理',assistant:'助手',dynamicPersona:'动态人设'})[waiting.modelRole]??'聊天请求'}：${waiting.reason==='queue_foreground'?'等待当前聊天回复结束':waiting.reason==='queue_busy'?'等待同一接口上一条请求完成':`接口${waiting.reason==='queue_rpm'?'每分钟限额已满':'异常后冷却'}，本次等待约 ${Math.max(1,Math.ceil(waiting.retryDelayMs/1000))} 秒`}；可停止等待`:'';
+    const notice=waiting?`${({summary:'总结',supplement:'辅助整理',assistant:'助手'})[waiting.modelRole]??'聊天请求'}：${waiting.reason==='queue_foreground'?'等待当前聊天回复结束':waiting.reason==='queue_busy'?'等待同一接口上一条请求完成':`接口${waiting.reason==='queue_rpm'?'每分钟限额已满':'异常后冷却'}，本次等待约 ${Math.max(1,Math.ceil(waiting.retryDelayMs/1000))} 秒`}；可停止等待`:'';
     if(state.requestQueueNotice!==notice){state.requestQueueNotice=notice;notify();}
     const isTerminal=['complete','failed','canceled'].includes(event.phase);
     const tracked=transportRuns.get(id);
@@ -278,9 +270,8 @@ export function createProductApplication({ host = globalThis, adapter = null, co
   const stopErrorBoundary=installDiagnosticBoundary(host,(error,options)=>void reportError(error,options));
   
   const modules=createModuleController({host,core,state,load:loadApiSettings,getGlobal:()=>globalWorkspace,getChat:()=>workspace,check:assertCurrent,notify,refresh,changed:()=>recallChanged({})});
-  const personaWorldbook=createPersonaWorldbook({host,check:assertCurrent,context:()=>({scope:boundScope,epoch})});
-  const dynamicPersona=createDynamicPersona({settings:resolvedPersonaSettings,getWorkspace:()=>workspace,readRange:options=>core.readIndependentRange(options),historyTail:settledHistoryTail,historyState:localPersonaHistoryState,worldbook:personaWorldbook,client:()=>client('dynamicPersona'),dictionary:()=>activeDictionary(),cards:()=>state.cards,starredFloors:()=>state.starredFloors,playerName:()=>{try{const n=mvuContext(host)?.name1;return typeof n==='string'&&n.length<=160?n.trim():'';}catch{return '';}},log:logged,diagnostic:event=>runtimeLog.record(event),canRun:()=>!retrospectiveOperation&&!personaLaunch&&enabled&&!opening&&!followPending&&!following&&!state.stale&&!foregroundBusy()&&apiConnectionReady('dynamicPersona')&&host.document?.visibilityState!=='hidden',notify:value=>{state.dynamicPersona=value;notify();}});
-  const resumeAutomaticTasks=()=>{if(host.document?.visibilityState==='hidden')return;queueAutomaticSummary();dynamicPersona.wake();};
+  const roster=createRosterStore(()=>workspace,value=>{state.roster=value;recallChanged({});notify();});
+  const resumeAutomaticTasks=()=>{if(host.document?.visibilityState==='hidden')return;queueAutomaticSummary();};
   host.document?.addEventListener?.('visibilitychange',resumeAutomaticTasks);host.addEventListener?.('online',resumeAutomaticTasks);
 
   const memoryMutationKey=()=>boundScope?stableStringify([boundRefKey,boundScope]):null;
@@ -296,7 +287,7 @@ export function createProductApplication({ host = globalThis, adapter = null, co
 
   const moduleStamp=m=>({id:m.id??m.messageId??m.uuid,text:m.text??m.mes??m.content??'',swipe:m.swipe_id??m.swipeId,version:m.version,role:m.role??m.name,speaker:m.name??m.speaker,isUser:m.is_user,isSystem:m.is_system,hidden:m.is_hidden??m.hidden,streaming:m.streaming??m.isStreaming});
 
-  const summaryRecipeHash=()=>sha256([core.settings.recordingRules,core.settings.summaryPresets,core.settings.narrativeExtraction,...(core.settings.summaryCurrentOnly?[true]:[])]);
+  const summaryRecipeHash=()=>sha256([core.settings.recordingRules,core.settings.summaryPresets,core.settings.narrativeExtraction]);
   const replacementEditsHash=(ids,controls={})=>sha256(ids.map(id=>[id,controls.edits?.[id],controls.deletedRecords?.[id]]));
   const overwriteHash=plan=>sha256([plan.ranges,plan.affected.map(b=>[b.id,savedBatchOperation(b)]),plan.excludeOperations]);
 

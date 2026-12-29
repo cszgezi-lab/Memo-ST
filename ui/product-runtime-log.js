@@ -3,35 +3,17 @@ import { LOG_TASKS, LOG_PHASES, safeLogDetails } from '../src/product-runtime-lo
 import { esc } from '../src/product-settings-ui.js';
 import { failureText,productFailure } from '../src/product-feedback.js';
 import { safeValidationIssues, validationIssueText } from '../src/validation-diagnostics.js';
-import {PERSONA_ISSUES} from '../src/persona-validation.js';
-import {DIAGNOSTIC_REASONS,DIAGNOSTIC_PURPOSES,DIAGNOSTIC_STAGES,DIAGNOSTIC_ACTIONS,UPSTREAM_CODES,UPSTREAM_HINTS,PERSONA_STEPS,errorDiagnostics} from '../src/diagnostics.js';
+import {DIAGNOSTIC_REASONS,DIAGNOSTIC_PURPOSES,DIAGNOSTIC_STAGES,DIAGNOSTIC_ACTIONS,UPSTREAM_CODES,UPSTREAM_HINTS,errorDiagnostics} from '../src/diagnostics.js';
 
 export function runtimeLogHTML(){return `<div class="memo-template-stats"><div><span>已记录</span><strong data-log-template-count>0 条</strong></div><div><span>异常</span><strong data-log-template-issues>0 条</strong></div></div><div class="memo-log-toolbar"><div class="memo-template-tabs" role="tablist" aria-label="日志筛选"><button type="button" role="tab" data-log-template-filter="all" aria-selected="true">全部</button><button type="button" role="tab" data-log-template-filter="issues" aria-selected="false">异常</button></div><div class="memo-actions" data-log-actions><button type="button" data-log-text>查看／复制文本</button><button type="button" data-log-export>导出</button><button type="button" data-log-clear>清空</button></div></div><p data-log-export-status class="memo-help" role="status"></p><section data-log-fallback hidden><textarea data-log-text-value readonly rows="6" aria-label="日志文本"></textarea><div class="memo-actions"><button type="button" data-log-copy>复制</button><button type="button" data-log-recent-text>仅看最近 40 条（精简）</button><button type="button" data-log-close>收起</button></div></section><p data-log-storage class="memo-help" role="status"></p><div data-log-list></div><div class="memo-compact-pager" data-log-pager><select data-log-filter aria-label="日志类别"><option value="all">全部</option><option value="issues">异常</option><option value="summary">总结</option><option value="merge">合并</option><option value="api">API</option></select><select data-log-page-size aria-label="每页日志数"><option value="10">10 条</option><option value="20">20 条</option><option value="50">50 条</option><option value="120">120 条</option></select><button type="button" data-log-prev>上一页</button><span data-log-page></span><button type="button" data-log-next>下一页</button></div>`;}
 
-const fields={personaCharacter:'处理角色',personaCharacters:'本批角色名单',personaTier:'角色档位',personaMatchedFloors:'本批出场楼数',personaTargetCount:'独立对象态度数',personaUpdated:'已更新人数',personaUnchanged:'无变化人数',personaSkipped:'跳过人数',gateFixes:'工艺门禁清理数',bleedLifted:'串戏剥离数',personaSystemChars:'人设规则字符数',personaSourceChars:'本批正文字符数',personaBaselineChars:'人物底稿字符数',personaNotesChars:'当前补充字符数',personaDevelopmentChars:'人物变化记录字符数',personaMaterialsChars:'可选参考材料字符数',personaRequestChars:'人设消息字符数（不是 Token）',personaSourceParts:'人物底稿片段数',personaNoteParts:'当前补充段落数',personaPeople:'本批人物数',personaRequestView:'请求视图版本',readingOriginalChars:'原始正文字符数',readingSafeChars:'安全正文字符数',readingOutputChars:'读取副本字符数',readingFilteredChars:'额外过滤字符数',readingFallbacks:'回退原安全正文的楼数',requestNumber:'请求序号',requestItems:'输入片段数',inputChars:'本次输入字符数',ttftMs:'首字响应耗时（毫秒）',generateMs:'生成正文耗时（毫秒）',longestInputChars:'最长片段字符数',indexedItems:'已保存索引条数',pendingItems:'未完成索引条数',failedItems:'失败索引条数',batchNumber:'总结批次',childIndex:'内部子批（从 0 计）',sourceCount:'读取消息数',inputLimit:'输入预算',inputUnits:'实际输入估算',elapsedMs:'耗时（毫秒）',status:'HTTP 状态',expected:'应有逐楼摘要',received:'收到摘要条数',covered:'完整对应楼数',invalidRows:'来源无效或多楼合并',duplicateCount:'重复摘要条数',promptTokens:'服务报告输入 Token',completionTokens:'服务报告输出 Token',totalTokens:'服务报告总 Token',reasoningTokens:'其中推理 Token',responseChars:'回复文本字符数',savedBatches:'保存批数'};
+const fields={readingOriginalChars:'原始正文字符数',readingSafeChars:'安全正文字符数',readingOutputChars:'读取副本字符数',readingFilteredChars:'额外过滤字符数',readingFallbacks:'回退原安全正文的楼数',requestNumber:'请求序号',requestItems:'输入片段数',inputChars:'本次输入字符数',ttftMs:'首字响应耗时（毫秒）',generateMs:'生成正文耗时（毫秒）',longestInputChars:'最长片段字符数',indexedItems:'已保存索引条数',pendingItems:'未完成索引条数',failedItems:'失败索引条数',batchNumber:'总结批次',childIndex:'内部子批（从 0 计）',sourceCount:'读取消息数',inputLimit:'输入预算',inputUnits:'实际输入估算',elapsedMs:'耗时（毫秒）',status:'HTTP 状态',expected:'应有逐楼摘要',received:'收到摘要条数',covered:'完整对应楼数',invalidRows:'来源无效或多楼合并',duplicateCount:'重复摘要条数',promptTokens:'服务报告输入 Token',completionTokens:'服务报告输出 Token',totalTokens:'服务报告总 Token',reasoningTokens:'其中推理 Token',responseChars:'回复文本字符数',savedBatches:'保存批数'};
 export function runtimeLogSummary(entry){
   // 一条任务一条摘要，一次看到任务名 / 范围 / 结果，避免把技术详情全堆在一行里。
   const d=entry.details??{};
   const range=d.startIndex!==undefined?` · #${d.startIndex}–${d.endIndex??d.startIndex}`:'';
   const batch=d.batchNumber!==undefined?` · 第 ${d.batchNumber} 批`:'';
   const tail=[];
-  if(entry.task==='persona'){
-    if(d.personaCharacters){
-      if(entry.phase==='request')tail.push(`正在打包深雕 ${d.personaPeople??''} 位角色（${d.personaCharacters}）`);
-      else tail.push(`本批识别 ${d.personaPeople??''} 位活跃角色（${d.personaCharacters}），预计 ${d.plannedRequests??1} 次打包请求`);
-    }
-    if(d.personaCharacter){
-      const step=d.personaStepIndex&&d.personaStepTotal?`（${d.personaStepIndex}/${d.personaStepTotal}${d.personaTier?` · ${d.personaTier}`:''}）`:(d.personaTier?`（${d.personaTier}）`:'');
-      if(entry.phase==='request')tail.push(`正在深雕「${d.personaCharacter}」${step}${d.personaMatchedFloors?` · 出场 ${d.personaMatchedFloors} 楼`:''}`);
-      else if(d.personaOutcome==='unchanged')tail.push(`「${d.personaCharacter}」${step}无实质变化，原档案保留`);
-      else if(d.personaOutcome==='updated')tail.push(`「${d.personaCharacter}」${step}已更新 YAML${d.personaTargetCount?` · 对象态度 ${d.personaTargetCount} 条`:''}`);
-      else if(d.personaOutcome==='skipped')tail.push(`「${d.personaCharacter}」${step}未出场已跳过（0 API）`);
-      else tail.push(`角色「${d.personaCharacter}」${step}`);
-    }
-    if(d.personaUpdated!==undefined||d.personaUnchanged!==undefined){
-      tail.push(`本批更新 ${d.personaUpdated??0} 人${d.personaUnchanged?`、无变化 ${d.personaUnchanged} 人`:''}${d.personaSkipped?`、跳过 ${d.personaSkipped} 人`:''}`);
-    }
-  }
   if(d.sourceTimeCorrections){
     tail.push(`对照原文场景修正 ${d.sourceTimeCorrections} 处日期错位；未调用校对模型`);
   }
@@ -56,7 +38,6 @@ export function runtimeLogSummary(entry){
 }
 function detailsHTML(entry){
   const d=entry.details,lines=[];
-  if(PERSONA_STEPS[d.personaStep])lines.push(['人设出错步骤',PERSONA_STEPS[d.personaStep]]);
   if(d.historyStep)lines.push(['原文读取位置',d.historyStep==='tail'?'当前聊天末页':'较早历史分页']);
   if(d.historyReadAttempts!==undefined)lines.push(['本地读取尝试次数',d.historyReadAttempts]);
   if(d.modelRequested!==undefined)lines.push(['本次调用模型',d.modelRequested?'是':'否']);
@@ -93,12 +74,6 @@ function detailsHTML(entry){
   for(const [key,label]of [['plannedRequests','本批预计总结请求（不含重试）'],['totalChildren','本批处理片段数'],['completedChildren','已保存片段数'],['actualWaitMs','实际等待（毫秒）'],['timerLagMs','计时器延迟（毫秒）']])if(d[key]!==undefined)lines.push([label,d[key]]);
   for(const [key,label]of [['sourceInputUnits','正文输入估算'],['historyInputUnits','相关旧记忆估算'],['schemaInputUnits','结构约束估算'],['bridgeInputUnits','衔接上下文估算']])if(d[key]!==undefined)lines.push([label,d[key]]);
   if(d.reason)lines.push(['具体原因',DIAGNOSTIC_REASONS[d.reason]]);
-  if(d.personaField)lines.push(['人设检查字段',({name:'人物姓名',text:'档案正文',sourceFloors:'原文楼号'})[d.personaField]]);
-  if(Number.isSafeInteger(d.profileIndex))lines.push(['回答中第几份档案',d.profileIndex+1]);
-  if(PERSONA_ISSUES[d.personaIssue])lines.push(['人物检查原因',PERSONA_ISSUES[d.personaIssue]]);
-  if(Number.isSafeInteger(d.editIndex))lines.push(['档案中第几项修改',d.editIndex+1]);
-  if(Number.isSafeInteger(d.personaProfiles))lines.push(['通过检查的人物档案',d.personaProfiles]);
-  if(Number.isSafeInteger(d.personaBindings))lines.push(['程序确认的原设定片段',d.personaBindings]);
   if(d.outcome)lines.push(['批次保存结果',({committed:'完整保存入库',salvaged:'截断后抢救保存有效记录',resumed:'复用已保存断点',failed:'未保存'})[d.outcome]??d.outcome]);
   if(d.repairedOrSalvaged!==undefined)lines.push(['本地格式自动修复',d.repairedOrSalvaged?'是（未新增模型请求）':'否']);
   if(d.streaming!==undefined)lines.push(['流式接收',d.streaming?'是':'否']);
@@ -114,7 +89,7 @@ function detailsHTML(entry){
   if(d.upstreamCode)lines.push(['服务错误分类',UPSTREAM_CODES[d.upstreamCode]]);
   if(d.upstreamHint)lines.push(['服务报文提示',UPSTREAM_HINTS[d.upstreamHint]]);
   if(d.requestChars!==undefined)lines.push(['请求 JSON 字符数（不是 Token）',d.requestChars]);
-  if(d.modelRole)lines.push(['模型用途',({knowledge:'知识库分析模型',dynamicPersona:'动态人设模型',summary:'总结模型',supplement:'辅助整理模型',assistant:'配置助手',rerank:'重排模型'})[d.modelRole]]);
+  if(d.modelRole)lines.push(['模型用途',({knowledge:'知识库分析模型',summary:'总结模型',supplement:'辅助整理模型',assistant:'配置助手',rerank:'重排模型'})[d.modelRole]]);
   if(d.errorType)lines.push(['错误类型',d.errorType]);
   for(const [key,label]of [['bodyChars','接口正文字符数'],['jsonPosition','JSON 出错字符位置'],['jsonLine','JSON 出错行'],['jsonColumn','JSON 出错列'],['choicesCount','回复候选数量'],['toolCallsCount','工具调用数量'],['timeoutMs','请求等待上限（毫秒）']])if(d[key]!==undefined)lines.push([label,d[key]]);
   if(d.contentType)lines.push(['返回结构',({object:'对象',array:'数组',string:'文字',null:'空值',undefined:'缺失',number:'数值',boolean:'是/否'})[d.contentType]]);

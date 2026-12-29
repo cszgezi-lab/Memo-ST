@@ -174,11 +174,32 @@ function mentionedSubjects(beat, names) {
   return found;
 }
 
-const noDelta = value => !value || /^(?:null|undefined|unknown|none|n\/a|no[-_ ]?(?:op|change)|unchanged|same as before|未知|无|空|未变|无变化|无变动|不变|同上|维持原状|[|>][+-]?|\[\]|\{\})$/iu.test(value);
+const noDelta = value => !value || /^(?:null|undefined|unknown|none|n\/a|no[-_ ]?(?:op|change)|unchanged|same as before|未知|无|空|未变|无变化|无变动|没有变化|没有变动|无明显变化|无新增|无更新|无需更新|无需改动|无需修改|暂无|不变|同前|同上|维持原状|略过|[|>][+-]?|\[\]|\{\})$/iu.test(value);
 
 function deltaText(value) {
   const text = typeof value === 'string' ? value.trim() : '';
   return noDelta(text) ? '' : text;
+}
+
+export function chronicleNodes(raw) {
+  if (typeof raw === 'string' && /^\s*\[["{]/u.test(raw)) {
+    try { raw=JSON.parse(raw); } catch {}
+  }
+  const nodes=[], seen=new Set();
+  for (const item of Array.isArray(raw)?raw:[raw]) {
+    const value=typeof item==='string'?item:item?.text ?? item?.summary ?? item?.body;
+    const tag=[item?.stage,item?.storyTime].filter(Boolean).join('/');
+    for (const line of deltaText(value).split(/\r?\n/u)) {
+      const body=deltaText(line.replace(/^\s*-\s+/u,''));
+      if (!body) continue;
+      const text=tag && !body.startsWith('[') ? '['+tag+'] '+body : body;
+      if (seen.has(text)) continue;
+      seen.add(text);
+      const floor=item?.floor ?? item?.floorIndex;
+      nodes.push({text,...(Number.isSafeInteger(floor)?{floor}:{}),...(item?.closedArc?{closedArc:true}:{})});
+    }
+  }
+  return nodes;
 }
 
 function proofMetadata(row) {
@@ -749,7 +770,7 @@ function compactAnchorRefs(refs, sourceMessages, {
  * Convert parsed Memo 3.0 Event-Centric YAML into a valid standard DraftBundle
  * compatible with MemoryRepository, validateDraftBundle, batch management & archives.
  */
-export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = localEvidence(sourceMessages), bridgeMessages = [], customModules = [], starredFloors = [], existingEventIndex = null, existingThreadIndex = null, existingFacts = [], proseCleanEnabled = true } = {}) {
+export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = localEvidence(sourceMessages), bridgeMessages = [], customModules = [], starredFloors = [], existingEventIndex = null, existingThreadIndex = null, existingFacts = [], castingOverrides = {}, dictionary = null, proseCleanEnabled = true } = {}) {
 
   const resolveQuotes = quoteResolver(evidence);
   parsed = {...parsed};
@@ -788,10 +809,30 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
   const awarenessChanges = [];
   const personaChanges = [];
   const performanceHints = [];
+  const owners = new Map();
+  for (const entry of dictionary?.entries ?? []) {
+    if (entry.disabled || entry.kind !== '人物') continue;
+    for (const alias of [entry.name,...(entry.aliases??[])]) {
+      const key=foldName(alias);
+      owners.set(key, owners.has(key) && owners.get(key)!==entry.name ? null : entry.name);
+    }
+  }
+  const canonical = name => owners.get(foldName(name)) || name;
+  const priorByPerson = new Map();
+  for (const fact of existingFacts ?? []) {
+    if (!fact || fact.hidden || fact.is_hidden || fact.disabled || !['K_VOICE','K_CHRONICLE'].includes(facetKey(factKey(fact)))) continue;
+    const entity = canonical(fact.entity ?? fact.subject ?? fact.entityId ?? '');
+    const key = foldName(entity);
+    if (!priorByPerson.has(key)) priorByPerson.set(key,[]);
+    const floor = lastObserved(fact);
+    if (floors.length && floor >= minFloor) continue;
+    priorByPerson.get(key).push({...fact,entity,observed_tick:Math.max(0,floor)});
+  }
+  const pendingRolling = new Map();
   const confirmedFactKeys = new Set(
     (Array.isArray(existingFacts) ? existingFacts : [])
       .filter(f => f && f.confirmed === true)
-      .map(f => `${foldName(f.entity ?? f.entityId ?? '')}\0${foldName(canonicalFieldLabel(f.field ?? f.key ?? ''))}\0${factInstanceKey(f)}`)
+      .map(f => `${foldName(canonical(f.entity ?? f.subject ?? f.entityId ?? ''))}\0${foldName(canonicalFieldLabel(f.field ?? f.key ?? ''))}\0${factInstanceKey(f)}`)
   );
 
   const pushEventRecord = (rawEv, idx, isUpdate = false) => {
@@ -1096,7 +1137,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
   // 5. 人物更新 -> entityFactChanges + personaChanges / performanceHints (innerLife + keyDialogues)
   const msgById = new Map((sourceMessages ?? []).map(m => [m.id, m]));
   for (const [cIdx, cu] of (parsed?.characterUpdates ?? []).entries()) {
-    const name = String(cu?.name ?? '').trim();
+    const name = canonical(String(cu?.name ?? '').trim());
     if (!name || /^(?:无|空|未知|null|none)$/i.test(name)) continue;
     const inferredRole = normalizeCharacterRole(cu.role);
     const baseRefs = matchSourceRefs(cu.floors, sourceMessages);
@@ -1124,12 +1165,26 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
       ?.temporal?.occurredAt || '';
     const time = extractLatestPointTime(String(cu.time ?? '').trim() || charFloorTime || personEventTime || macroTime);
 
+    const rolling = { K_CHRONICLE:cu.chronicle, K_VOICE:cu.voice };
     const attrEntries = cu.attributes && typeof cu.attributes === 'object' && !Array.isArray(cu.attributes)
       ? Object.entries(cu.attributes).flatMap(([key, value]) =>
         Array.isArray(value) ? value.map(entry => [key, entry]) : [[key, value]])
       : [];
     for (const [rawField, rawVal] of attrEntries) {
       const field = canonicalFieldLabel(String(rawField ?? '').trim());
+      const facet = facetKey(field);
+      if (Object.hasOwn(rolling,facet)) {
+        const v = rawVal?.value ?? rawVal?.to ?? rawVal;
+        if (facet === 'K_CHRONICLE' && !cu.chronicle) {
+          const items = Array.isArray(v) ? v : [v];
+          rolling.K_CHRONICLE = Array.isArray(rolling.K_CHRONICLE)
+            ? [...rolling.K_CHRONICLE, ...items]
+            : rolling.K_CHRONICLE ? [rolling.K_CHRONICLE, ...items] : items;
+        } else {
+          rolling[facet] ??= v;
+        }
+        continue;
+      }
       const object = rawVal && typeof rawVal === 'object' ? rawVal : null;
       const source = object ?? (attrEntries.length === 1 ? cu : null);
       const meta = { ...factMetadata(source), ...(facetKey(field) === 'K_ITEMS' ? itemMetadata(source) : {}),
@@ -1151,8 +1206,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
       }
       const lock = `${foldName(name)}\0${foldName(field)}\0`;
       if (confirmedFactKeys.has(lock + '*') || confirmedFactKeys.has(lock + factInstanceKey(meta))) continue;
-      const isChronicle = facetKey(field) === 'K_CHRONICLE';
-      entityFactChanges.push({
+        entityFactChanges.push({
         id: stableRecordId('m2-char-fact', [minFloor, maxFloor, cIdx, name, field, val,
           ...(Object.keys(meta).length ? [meta] : [])]),
         memo2Version: 2,
@@ -1160,37 +1214,60 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
         field,
         ...(rawField !== field ? { raw_field: rawField } : {}),
         ...meta,
-        ...(isChronicle ? { kind: 'durable', durable: true } : {}),
         to: noDelta(val) ? null : val,
         ...(inferredRole ? { inferredRole } : {}),
         ...(time ? { temporal: { occurredAt: time } } : {}),
         ...(charCompact.floorSpans ? { floorSpans: charCompact.floorSpans } : {}),
         epistemicStatus: 'observed',
-        importance: isChronicle ? 8 : 7,
+        importance: 7,
         sourceRefs: charCompact.refs,
       });
     }
 
-    const chronicleText = deltaText(cu.chronicle);
-    if (chronicleText && !entityFactChanges.some(f => f.entity === name && facetKey(f.field) === 'K_CHRONICLE' && f.sourceRefs === charCompact.refs)) {
-      const lock = `${foldName(name)}\0${foldName('经历脉络')}\0`;
-      if (!confirmedFactKeys.has(lock + '*') && !confirmedFactKeys.has(lock + factInstanceKey({}))) {
-        entityFactChanges.push({
-          id: stableRecordId('m2-char-chronicle', [minFloor, maxFloor, cIdx, name, chronicleText]),
-          memo2Version: 2,
-          entity: name,
-          field: '经历脉络',
-          kind: 'durable',
-          durable: true,
-          ...proofMetadata(cu),
-          to: chronicleText,
+    const savedRole = castingOverrides?.[personFold] ?? Object.entries(castingOverrides ?? {}).find(([k]) => foldName(k) === personFold)?.[1];
+    const role = savedRole?.manual?.role ? savedRole.role : inferredRole;
+    if (role !== 'mob' && (rolling.K_CHRONICLE || cu.chronicleAppend || rolling.K_VOICE)) {
+      if (!pendingRolling.has(personFold)) {
+        const prior = projectCharacterFacts(priorByPerson.get(personFold) ?? [], { limit:Infinity, asOf:floors.length ? minFloor-1 : Infinity });
+        pendingRolling.set(personFold,new Map(prior.map(f=>[f.key,f])));
+      }
+      const current = pendingRolling.get(personFold);
+      for (const [key,field] of [['K_CHRONICLE','经历脉络'],['K_VOICE','说话习惯']]) {
+        if (confirmedFactKeys.has(`${personFold}\0${foldName(field)}\0*`)) continue;
+        const previous = current.get(key);
+        let to, nodes;
+        if (key === 'K_CHRONICLE') {
+          const compact = /^(?:true|yes|1|是|合并|压缩|compact|compaction)$/iu.test(String(cu.chronicleCompact ?? cu.chronicleMode ?? cu.op ?? ''));
+          const full = chronicleNodes(rolling[key]);
+          const prevNodes = previous ? chronicleNodes(previous.chronicleNodes ?? previous.value) : [];
+          let base;
+          if (!previous || (compact && full.length)) base = full;
+          else if (full.length > prevNodes.length) base = full;
+          else base = prevNodes;
+          const seen = new Set(base.map(n => n.text));
+          const extra = chronicleNodes(cu.chronicleAppend).filter(n => !seen.has(n.text)).slice(0, 5);
+          nodes = [...base, ...extra];
+          to = nodes.map(n => n.text).join('\n');
+        } else {
+          const voice=deltaText(rolling[key]);
+          const sentences=voice.match(/[^。！？!?\n]+(?:[。！？!?]+[”’」』]?|\n|$)/gu);
+          to=sentences?.length>3 ? sentences.slice(0,3).join('').trim() : voice;
+        }
+        if (!to || to===previous?.value) continue;
+        const priorDraft = previous?.draft;
+        const draft = {
+          id: stableRecordId('m2-char-rolling', [minFloor,maxFloor,cIdx,name,key,to]),
+          memo2Version:2, entity:name, field, kind:'durable', durable:true, to,
+          ...(nodes ? {chronicleNodes:nodes} : {}), ...proofMetadata(cu),
           ...(inferredRole ? { inferredRole } : {}),
-          ...(time ? { temporal: { occurredAt: time } } : {}),
-          ...(charCompact.floorSpans ? { floorSpans: charCompact.floorSpans } : {}),
-          epistemicStatus: 'observed',
-          importance: 8,
-          sourceRefs: charCompact.refs,
-        });
+          ...(time ? { temporal:{occurredAt:time} } : {}),
+          ...(charCompact.floorSpans ? {floorSpans:charCompact.floorSpans} : {}),
+          epistemicStatus:'observed', importance:8,
+          sourceRefs:mergeUniqueRefs(priorDraft?.sourceRefs ?? [],charCompact.refs),
+        };
+        if (priorDraft) entityFactChanges.splice(entityFactChanges.indexOf(priorDraft),1);
+        entityFactChanges.push(draft);
+        current.set(key,{value:to,chronicleNodes:nodes,draft});
       }
     }
 
@@ -1375,6 +1452,7 @@ const FACETS = [
   ['K_STATE', '身体状态', /^(?:身体状况|伤势|健康状态|身体状态)$/u],
   ['K_ID', '身份与归属', /^(?:kid|identity|role|disguise|身份|身份与归属|职业|社会身份|当前身份|所属势力|明面学籍身份)$/u],
   ['K_ITEMS', '重要持有物', /^(?:kitems|items|inventory|keepsakes?|possessions|重要持有物|物品|信物|纪念品|叙事信物|随身物品|持有物品|携带物品)$/u],
+  ['K_VOICE', '说话习惯', /^(?:kvoice|voice|说话习惯|说话方式|口吻|声口|语气变化)$/u],
   ['K_CHRONICLE', '经历脉络', /^(?:kchronicle|chronicle|biography|经历脉络|经历概括|人物经历|生平脉络|过往经历)$/u],
 ];
 
@@ -1540,7 +1618,10 @@ export function projectCharacterFacts(factCards, { query = '', limit = 6, asOf, 
     const remove = CUSTODY_END.has(op) || op === 'SCENE_EXIT' || card.revoked === true || card.scene_exit === true
       || custody === null || (transfer && (!holder || !card.from || (!card.source_ref && !card.id)
         || (entity && holder !== entity)));
-    const rawValue = narrativeText(transfer ? card.item_name ?? card.value ?? card.name ?? card.item_id : factValue(card));
+    const isChronicle=facetKey(rawLabel)==='K_CHRONICLE';
+    const savedNodes=isChronicle ? chronicleNodes(card.chronicleNodes) : [];
+    const nodes=isChronicle ? (savedNodes.length && savedNodes.map(n=>n.text).join('\n')===factValue(card) ? savedNodes : chronicleNodes(factValue(card))) : null;
+    const rawValue = nodes ? nodes.map(n=>n.text).join('\n') : narrativeText(transfer ? card.item_name ?? card.value ?? card.name ?? card.item_id : factValue(card));
     let value = rawValue.trim();
     if (!remove && (noDelta(value) || op === 'NOOP' || op === 'UNCHANGED')) continue;
     if ((rawLabel.length > 18 || /(?:^|[^\d])\d{1,2}$/u.test(rawLabel)) && /^\d{2}(?:\D|$)/u.test(value)) {
@@ -1583,14 +1664,14 @@ export function projectCharacterFacts(factCards, { query = '', limit = 6, asOf, 
       && (prev.conflict || ((card.rev != null || tracked) && (prev.value !== value || prev.remove !== remove
         || (tracked && (prev.source_ref !== source_ref || prev.holder !== holder)))));
     const candidate = {
-      bucket, owner, family, label, subKind, key, value, floor, live, queried, keepsake, rev: card.rev, remove, expires,
+      bucket, owner, family, label, subKind, key, value, ...(nodes ? {chronicleNodes:nodes} : {}), floor, live, queried, keepsake, rev: card.rev, remove, expires,
       hardExpiry, referenced, milestone, ...proof, ...(milestone ? { value_exact: rawValue } : {}),
       source_ref, item_id: card.item_id, kind, entity, holder: custody ? entity : holder, tracked, custody, thread_ref: card.thread_ref,
       importance: card.importanceLevel ?? 3, active: live && card.active_lock && now < hardExpiry, conflict,
       historical: now >= expires && !(live && card.active_lock && now < hardExpiry),
     };
     winners.set(slot, candidate);
-    if (remove || conflict || hardExpiry <= now || key === 'K_CHRONICLE') milestones.delete(slot);
+    if (remove || conflict || hardExpiry <= now || key === 'K_CHRONICLE' || key === 'K_VOICE') milestones.delete(slot);
     else if (milestone || projection && key==='K_ITEMS' && !item && !live && source_ref && (RETAINED_CLAIM.test(value) || RELEASED_CLAIM.test(value))) {
       if (!milestones.has(slot)) milestones.set(slot, new Map());
       milestones.get(slot).set(source_ref, candidate);
@@ -1630,7 +1711,7 @@ export function projectCharacterFacts(factCards, { query = '', limit = 6, asOf, 
   return ranked.slice(0,limit)
     .map(({ bucket, owner, family, conflict, remove, hardExpiry, ...f }) => ({
       ...f,
-      value: f.key === 'K_CHRONICLE'
+      value: f.key === 'K_CHRONICLE' || f.key === 'K_VOICE'
         ? (f.value_exact ?? f.value)
         : (f.value_exact ?? (f.key === 'K_ITEMS' ? clipItemList(f.value, 220, f.item_id ? [f] : []) : clipNarrative(f.value, 180) || f.value)),
     }));

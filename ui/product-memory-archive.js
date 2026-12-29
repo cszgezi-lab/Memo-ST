@@ -13,9 +13,9 @@ export function mountMemoryArchive({panel,app,run,download}){
   const rawText=(await file.text()).replace(/^\uFEFF/,'');if(!rawText.trim())throw new Error('所选档案文件为空（可能尚未下载完成），请稍后重新选择');
   let input;try{input=JSON.parse(rawText);}catch{throw new Error(/^\s*\{[^\r\n]*\}\s*\r?\n\s*\{/.test(rawText)?'所选文件是聊天记录(.jsonl)，请选择 Memo 导出的记忆档案(.json)':'档案 JSON 解析失败（文件可能尚未写入完成或已损坏），请稍后重新选择');}
   const preview=await app.previewMemoryArchive(input);if(current!==revision)return;archive=input;plan=preview;
-  status.textContent=preview.matchedThrough<0?'没有可继承的相同前缀。':`可继承 0–${preview.matchedThrough} 楼以内的 ${preview.summaryBatches} 个总结批次、${preview.personaBatches} 个人设批次；主总结从 ${preview.nextSummaryFloor} 楼继续。模型请求：0 次。确认后覆盖当前记忆，自动任务暂停。`;
+  status.textContent=preview.matchedThrough<0?'没有可继承的相同前缀。':`可继承 0–${preview.matchedThrough} 楼以内的 ${preview.summaryBatches} 个总结批次；主总结从 ${preview.nextSummaryFloor} 楼继续。模型请求：0 次。确认后覆盖当前记忆，自动任务暂停。`;
   apply.hidden=preview.matchedThrough<0;
  });};
- apply.onclick=()=>task(async()=>{if(!archive||!plan)return;apply.disabled=true;try{status.textContent='正在保存独立档案分支…';const result=await app.importMemoryArchive(archive,{previewHash:plan.previewHash});status.textContent=`档案已保存并覆盖当前记忆；继承 ${result.summaryBatches} 个总结批次、${result.personaBatches} 个人设批次。可从 ${result.nextSummaryFloor} 楼继续整理。`;archive=null;plan=null;apply.hidden=true;}finally{apply.disabled=false;}});
+ apply.onclick=()=>task(async()=>{if(!archive||!plan)return;apply.disabled=true;try{status.textContent='正在保存独立档案分支…';const result=await app.importMemoryArchive(archive,{previewHash:plan.previewHash});status.textContent=`档案已保存并覆盖当前记忆；继承 ${result.summaryBatches} 个总结批次。可从 ${result.nextSummaryFloor} 楼继续整理。`;archive=null;plan=null;apply.hidden=true;}finally{apply.disabled=false;}});
  return {dispose(){revision++;select.onclick=null;q('[data-archive-export]').onclick=null;q('[data-archive-file]').onchange=null;apply.onclick=null;}};
 }

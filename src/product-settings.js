@@ -28,41 +28,16 @@ const DEFINITIONS = [
   {key:'directoryInjectionEnabled',label:'远期事件速查',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2']},
   {key:'rawDetailSniperEnabled',label:'往期原文补漏',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2']},
   {key:'worldEvolutionMode',label:'场外世界演变',defaultValue:'opportunistic',type:'enum',values:['off','opportunistic','proactive'],consumers:['recallMemoryMemo2']},
-  {key:'proseCleanEnabled',label:'记忆与人设去八股',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2','memo2ToDraftBundle','buildPersonaInjection']},
+  {key:'proseCleanEnabled',label:'记忆去八股',defaultValue:true,type:'boolean',consumers:['recallMemoryMemo2','memo2ToDraftBundle']},
   {key:'directoryBudgetUnits',label:'远期速查预算',defaultValue:null,auto:true,type:'integer',min:0,max:4000,consumers:['recallMemoryMemo2']},
-  {key:'summaryCurrentOnly',label:'仅总结本批正文（不发送旧资料）',defaultValue:false,type:'boolean',consumers:['ProductShellController.createBatch','SummaryEngine']},
   {key:'skillEvidenceEnabled',label:'启用习得依据与能力约束',defaultValue:false,type:'boolean',consumers:['ProductShellController.createBatch','ProductApplication.preview','recallMemory']},
-  {key:'personaReviewEnabled',label:'启用按角色辅助精修（额外调用，默认关闭）',defaultValue:false,type:'boolean',consumers:['PersonaRefinement']},
-  {key:'personaReviewEndpoint',label:'人设精修 API 地址',defaultValue:'',type:'string',maxLength:2048,consumers:['PersonaRefinement']},
-  {key:'personaReviewModel',label:'人设精修模型',defaultValue:'',type:'string',maxLength:240,consumers:['PersonaRefinement']},
-  {key:'personaReviewEndpointMode',label:'人设精修地址模式',defaultValue:'base',type:'enum',values:['base','exact','gemini','anthropic','responses'],consumers:['PersonaRefinement']},
-  {key:'personaReviewAuthMode',label:'人设精修认证方式',defaultValue:'bearer',type:'enum',values:['none','bearer','api-key'],consumers:['PersonaRefinement']},
-  {key:'personaReviewInputUnits',label:'精修输入上限（估算）',defaultValue:16000,type:'integer',min:2000,max:32000,consumers:['PersonaRefinement']},
-  {key:'personaReviewOutputTokens',label:'精修输出上限（Token）',defaultValue:3072,type:'integer',min:512,max:8192,consumers:['PersonaRefinement']},
-  {key:'personaReviewDeadlineMs',label:'精修超时（毫秒）',defaultValue:90000,type:'integer',min:1000,max:180000,consumers:['PersonaRefinement']},
-  {key:'personaReviewCooldownFloors',label:'同一人物精修间隔楼数',defaultValue:30,type:'integer',min:10,max:1000,consumers:['PersonaRefinement']},
   {key:'knowledgeFollowAssistant',label:'资料分析沿用配置助手连接',defaultValue:true,type:'boolean',consumers:['ProductApplication.analyzeDocuments']},
   {key:'knowledgeEndpoint',label:'资料分析 API 地址',defaultValue:'',type:'string',maxLength:2048,consumers:['ProductApplication.analyzeDocuments']},
   {key:'knowledgeModel',label:'资料分析模型',defaultValue:'',type:'string',maxLength:240,consumers:['ProductApplication.analyzeDocuments']},
   {key:'knowledgeEndpointMode',label:'资料分析地址模式',defaultValue:'base',type:'enum',values:['base','exact','gemini','anthropic','responses'],consumers:['ProductApplication.analyzeDocuments']},
   {key:'knowledgeAuthMode',label:'资料分析认证方式',defaultValue:'bearer',type:'enum',values:['none','bearer','api-key'],consumers:['ProductApplication.analyzeDocuments']},
   {key:'knowledgeOutputTokens',label:'资料分析回复上限（Token）',defaultValue:4096,type:'integer',min:0,max:131072,consumers:['ProductApplication.analyzeDocuments']},
-  {key:'narrativeExtraction',label:'正文提取规则',defaultValue:'',type:'string',maxLength:16384,consumers:['SummaryEngine','DynamicPersonaController','planQuality']},
-  {key:'dynamicPersonaEnabled',label:'启用动态人设',defaultValue:false,type:'boolean',consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaShieldStatic',label:'屏蔽已接管原世界书静态人物条目',defaultValue:true,type:'boolean',consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaFactReviewEnabled',label:'重要变化后核查（已退役兼容保留）',defaultValue:false,type:'boolean',consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaEvery',label:'人设每多少楼检查水位',defaultValue:40,type:'integer',min:1,max:200,consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaKeepRecent',label:'保留最近楼数（推荐 2）',defaultValue:2,type:'integer',min:0,max:1000,consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaInputUnits',label:'人设输入预算（估算）',defaultValue:200000,type:'integer',min:1000,max:1000000,consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaOutputTokens',label:'人设回复上限（Token，0 为不设上限）',defaultValue:0,type:'integer',min:0,max:131072,consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaJsonMode',label:'人设强制 JSON 输出（接口需支持 response_format）',defaultValue:false,type:'boolean',consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaDeadlineMs',label:'人设请求超时（毫秒）',defaultValue:600000,type:'integer',min:1000,max:1200000,consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaEndpoint',label:'动态人设 API 地址',defaultValue:'',type:'string',maxLength:2048,consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaModel',label:'动态人设模型',defaultValue:'',type:'string',maxLength:240,consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaEndpointMode',label:'动态人设地址模式',defaultValue:'base',type:'enum',values:['base','exact','gemini','anthropic','responses'],consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaAuthMode',label:'动态人设认证方式',defaultValue:'bearer',type:'enum',values:['none','bearer','api-key'],consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaPrompt',label:'动态人设预设',defaultValue:'',type:'string',maxLength:60000,consumers:['DynamicPersonaController']},
-  {key:'dynamicPersonaMvuMode',label:'人物演绎主次',defaultValue:'narrative',type:'enum',values:['narrative','strict'],consumers:['DynamicPersonaController']},
+  {key:'narrativeExtraction',label:'正文提取规则',defaultValue:'',type:'string',maxLength:16384,consumers:['SummaryEngine','planQuality']},
   {key:'summaryPresets',label:'总结预设库',defaultValue:'',type:'string',maxLength:600000,consumers:['SummaryEngine','ProductShellController.createBatch']},
   { key:'summaryStaged', label:'分工总结', defaultValue:false, type:'boolean', consumers:['SummaryEngine'] },
   { key:'summaryReviewEnabled', label:'主总结＋原文复核（两次）', defaultValue:false, type:'boolean', consumers:['SummaryEngine'] },
@@ -173,7 +148,8 @@ function validateDefinition(definition, value) {
 function normalizePresets(value){
   if(value==='')return '';
   const parsed=readSummaryPresets(value);
-  return JSON.parse(value).items.some(item=>Object.hasOwn(item,'armor'))?JSON.stringify(parsed):value;
+  const original=JSON.parse(value).items;
+  return original.some((item,i)=>Object.hasOwn(item,'armor') || item.id==='default' && ['instructions','memo2Instructions'].some(k=>item[k] && item[k]!==parsed.items[i]?.[k]))?JSON.stringify(parsed):value;
 }
 
 export function validateProductPatch(patch) {
@@ -202,7 +178,7 @@ export function defaultProductSettings() {
 /** Read stored recipe bytes without compiling them; new edits remain strict. */
 export function validateStoredProductPatch(patch){
   if (isPlainObject(patch)) {
-    patch = Object.fromEntries(Object.entries(patch).filter(([key]) => !/^(?:vector|embedding|focusSummary|focusBudgetUnits$)/i.test(key)));
+    patch = Object.fromEntries(Object.entries(patch).filter(([key]) => !/^(?:vector|embedding|focusSummary|focusBudgetUnits$|dynamicPersona|personaReview|summaryCurrentOnly$)/i.test(key)));
     if (patch.summaryRequestMode === 'legacy-json') patch.summaryRequestMode = 'chat-stream';
   }
   if(!isPlainObject(patch)||!Object.hasOwn(patch,'narrativeExtraction'))return validateProductPatch(patch);
@@ -283,7 +259,7 @@ export const PRODUCT_PERSISTED_SETTING_KEYS = PERSISTED_KEYS;
 // Connection settings belong to this TT installation, not a story or chat.
 // Credentials remain runtime-only and are deliberately absent from this list.
 export const PRODUCT_API_SETTING_KEYS = Object.freeze([
-  ...['provider','assistant','supplement','rerank','dynamicPersona','personaReview','knowledge'].flatMap(prefix => ['Endpoint','EndpointMode','Model','AuthMode'].map(suffix => prefix + suffix)),
+  ...['provider','assistant','supplement','rerank','knowledge'].flatMap(prefix => ['Endpoint','EndpointMode','Model','AuthMode'].map(suffix => prefix + suffix)),
   'knowledgeFollowAssistant','knowledgeOutputTokens',
   'assistantFollowSummary','supplementFollowSummary','deadlineMs','summaryDeadlineMs','summaryStreaming','summaryRequestMode','chatRequestsPerMinute','assistantBudgetUnits','assistantOutputTokens',
 ]);

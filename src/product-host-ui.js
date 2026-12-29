@@ -1,3 +1,4 @@
+import { EDITION } from '../edition.js';
 import { exportAndroidJson, hasAndroidDocumentPicker } from './product-android-export.js';
 import { exportDesktopJson, isDesktopNativeExport } from './product-native-export.js';
 
@@ -197,7 +198,7 @@ export async function exportProductJson(data, name, {
   const text = data?.kind === 'memo-memory-archive' ? JSON.stringify(data) : JSON.stringify(data, null, 2);
   if (typeof text !== 'string' || !text.trim()) throw exportFailure('导出内容不可用，未开始保存；原数据保留。', 'export_payload_invalid', { stage: 'export_prepare' });
   const blob = new Blob([text], { type: 'application/json' });
-  const isAndroid = Boolean(host?.[BRIDGE_NAME]) || (Boolean(host?.__TAURITAVERN__?.api) && /android/i.test(host?.navigator?.userAgent ?? ''));
+  const isAndroid = Boolean(host?.[BRIDGE_NAME]) || ((EDITION === "tt" || Boolean(host?.__TAURITAVERN__?.api)) && /android/i.test(host?.navigator?.userAgent ?? ''));
   let priorPickerError = null;
   if (preferBrowser === 'picker' && hasAndroidDocumentPicker(host)) {
     try {

@@ -6,7 +6,7 @@ import {readOptionalEntry} from './optional-store.js';
 import {normalizeHostMessage} from './product-host-adapters.js';
 import {memoStorageLock} from './memo-storage-lock.js';
 import {summaryFrontier,summaryOrigin} from './product-auto-summary.js';
-import {applyPersonaCasting} from './persona-casting.js';
+import {rosterData,ROSTER_KEY} from './roster-overrides.js';
 import {savedBatchOperation} from './product-batches.js';
 
 const NS='shiyi-memory-archives-3.0',MEMORY='shiyi-product-memory',WORK='shiyi-product-workspace';
@@ -62,9 +62,7 @@ export async function collectArchiveDocuments(store,scope,check=()=>{}){
  store=losslessStore(store);const entries=new Map(),queue=[],ops=new Set(),seen=new Set();
  const add=(namespace,key,required=false)=>{if(typeof key!=='string'||key.length>600)throw fail('档案引用无效');queue.push({namespace,key,required});};
  const op=id=>{if(typeof id!=='string'||!id||ops.has(id))return;ops.add(id);add(MEMORY,keyOf('operation',id));};
- const scan=(v,optionalVersions=false)=>{if(!v||typeof v!=='object')return;if(Array.isArray(v)){v.forEach(item=>scan(item,optionalVersions));return;}for(const[k,x]of Object.entries(v)){if(['operationId','savedOperationId','previousOperation'].includes(k))op(x);if(k==='attempts'&&Array.isArray(x))x.forEach(op);if(versionFields.has(k)&&typeof x==='string'&&x)add(WORK,workKey(scope,x),!(optionalVersions||/^persona-v2-/i.test(x)||k==='versionId'&&Number.isSafeInteger(v.startIndex)&&Number.isSafeInteger(v.endIndex)));if(k==='batchSnapshotId'&&typeof x==='string'&&x)add(WORK,workKey(scope,x),false);scan(x,optionalVersions);}
-  if(Number.isSafeInteger(v.startIndex)&&Number.isSafeInteger(v.endIndex))add(WORK,workKey(scope,`persona-result-${v.startIndex}-${v.endIndex}`));
-  if(v.id&&Array.isArray(v.items)){for(const item of v.items)add(WORK,workKey(scope,`persona-result-${v.id}-${item.startIndex}-${item.endIndex}`));for(const p of ['persona-manual-archive-','persona-rebuild-archive-'])add(WORK,workKey(scope,p+v.id));}
+ const scan=v=>{if(!v||typeof v!=='object')return;if(Array.isArray(v)){v.forEach(scan);return;}for(const[k,x]of Object.entries(v)){if(['operationId','savedOperationId','previousOperation'].includes(k))op(x);if(k==='attempts'&&Array.isArray(x))x.forEach(op);if(versionFields.has(k)&&typeof x==='string'&&x)add(WORK,workKey(scope,x),!(k==='versionId'&&Number.isSafeInteger(v.startIndex)&&Number.isSafeInteger(v.endIndex)));scan(x);}
  };
  add(MEMORY,memoryPointer(scope));for(const root of roots)add(WORK,workKey(scope,root));
  let chars=0;
@@ -83,8 +81,7 @@ export async function collectArchiveDocuments(store,scope,check=()=>{}){
   chars+=stableStringify(row.value).length;if(chars>256*1024*1024||entries.size>20000)throw fail('档案超过本次导出容量');entries.set(id,{...a,value:row.value});
   if(a.namespace===MEMORY&&a.key===memoryPointer(scope)&&row.value.manifestRef)add(MEMORY,row.value.manifestRef,true);
   if(a.namespace===MEMORY&&row.value?.kind==='memory-manifest')for(const ref of row.value.chunks??[])add(MEMORY,ref.key,true);
-   const isPersonaV2=a.namespace===WORK&&((a.key===workKey(scope,'dynamic-persona')&&row.value?.engineVersion===2)||(typeof row.value?.kind==='string'&&row.value.kind.startsWith('persona2-')));
-   scan(row.value,isPersonaV2);
+   if(a.namespace!==WORK || a.key!==workKey(scope,ROSTER_KEY))scan(row.value);
   }
   await yieldLocalWork({prioritized:false});
  }
@@ -158,29 +155,12 @@ function slimMemo2ChunkRecords(chunk,liveById){
 
 async function pruneArchiveDocuments(docs,scope,sourceRows,view,check){
  const byAddr=new Map(docs.map(d=>[addressKey(d),clone(d)])),liveById=new Map(sourceRows.map(s=>[s.id,s]));
- // Slim Persona 2.0 batch-rollback snapshots inside exported archives: retain the
- // latest 3 saved floor-batch snapshots (covering ~120-150 recent floors for exact
- // branch rollback) while dropping older full-profile snapshots that otherwise bloat
- // long-chat archives by 70%+. Local TT storage is untouched.
- const keepBatchSnapKeys=(()=>{
-  const dp=byAddr.get(addressKey({namespace:WORK,key:workKey(scope,'dynamic-persona')}))?.value;
-  if(dp?.engineVersion!==2)return null;
-  const savedFloor=(dp.batches??[])
-   .filter(b=>b&&b.status==='saved'&&b.batchSnapshotId)
-   .sort((a,b)=>(a.endIndex??0)-(b.endIndex??0));
-  const recentIds=new Set(savedFloor.slice(-3).map(b=>workKey(scope,b.batchSnapshotId)));
-  for(const it of dp.manualPlan?.items??[])if(it?.batchSnapshotId)recentIds.add(workKey(scope,it.batchSnapshotId));
-  return recentIds;
- })();
- const keepWorkEntry=e=>{
-  if(e.namespace!==WORK||!keepBatchSnapKeys)return true;
-  if(e.value?.kind==='persona2-batch-snapshot')return keepBatchSnapKeys.has(e.key);
-  return true;
- };
+ const roster=byAddr.get(addressKey({namespace:WORK,key:workKey(scope,ROSTER_KEY)}));
+ if(roster?.value)roster.value=rosterData(roster.value);
  const ptrKey=memoryPointer(scope),ptrEntry=byAddr.get(addressKey({namespace:MEMORY,key:ptrKey}));
  const batchesKey=workKey(scope,'summary-batches'),batchesEntry=byAddr.get(addressKey({namespace:WORK,key:batchesKey}));
  if(!ptrEntry?.value?.manifestRef){
-  return [...byAddr.values()].filter(e=>keepWorkEntry(e)&&(e.namespace!==MEMORY||(!e.key.startsWith('task-')&&!e.key.startsWith('checkpoint-'))));
+  return [...byAddr.values()].filter(e=>(e.namespace!==MEMORY||(!e.key.startsWith('task-')&&!e.key.startsWith('checkpoint-'))));
  }
  const manifestKey=ptrEntry.value.manifestRef,manifestEntry=byAddr.get(addressKey({namespace:MEMORY,key:manifestKey}));
  const manifest=clone(manifestEntry?.value);
@@ -248,18 +228,16 @@ async function pruneArchiveDocuments(docs,scope,sourceRows,view,check){
   });
   byAddr.set(addressKey({namespace:WORK,key:batchesKey}),{namespace:WORK,key:batchesKey,value:cleanBatches});
  }
- return [...byAddr.values()].filter(e=>keepWorkEntry(e)&&(e.namespace!==MEMORY||keptMemoryKeys.has(e.key)));
+ return [...byAddr.values()].filter(e=>(e.namespace!==MEMORY||keptMemoryKeys.has(e.key)));
 }
 
-export async function exportMemoryArchive({session,store,cleanMessages=x=>x,check=()=>{}}){
+export async function exportMemoryArchive({session,store,check=()=>{}}){
  const rawDocs=await collectArchiveDocuments(store,session.scope,check),sourceRows=await historySnapshot(session,check);
  const sourceStore=documentStore(rawDocs),repo=new MemoryRepository({store:sourceStore,namespace:MEMORY}),view=await repo.readScope(session.scope);await check();
- const persona=(await readOptionalEntry(sourceStore,{namespace:WORK,key:workKey(session.scope,'dynamic-persona')})).value;
- const personaChecks=(persona?.batches??[]).filter(b=>b.status==='saved'&&typeof b.sourceHash==='string').map(b=>({startIndex:b.startIndex,endIndex:b.endIndex,valid:b.sourceHash===sha256(cleanMessages(sourceRows.slice(b.startIndex,b.endIndex+1).map(({speaker,...m})=>m)))}));
  for(const a of [{namespace:MEMORY,key:memoryPointer(session.scope)},...roots.map(name=>({namespace:WORK,key:workKey(session.scope,name)}))]){const before=await readOptionalEntry(sourceStore,a),after=await readOptionalEntry(store,a);await check();if(stableStringify(before)!==stableStringify(after))throw fail('导出期间档案发生变化，请重新导出');}
  const docs=await pruneArchiveDocuments(rawDocs,session.scope,sourceRows,view,check);
  await new MemoryRepository({store:documentStore(docs),namespace:MEMORY}).readScope(session.scope);await check();
- const data={kind:'memo-memory-archive',version:3,archiveId:session.archive?.archiveId??sha256(makeId('archive')).slice(0,32),scope:clone(session.scope),createdAt:Date.now(),sources:sourceRows.map(descriptor),personaChecks,documents:docs};
+ const data={kind:'memo-memory-archive',version:3,archiveId:session.archive?.archiveId??sha256(makeId('archive')).slice(0,32),scope:clone(session.scope),createdAt:Date.now(),sources:sourceRows.map(descriptor),documents:docs};
  data.hash=await sha256Async({...data,hash:undefined});await check();return data;
 }
 
@@ -291,32 +269,11 @@ function archiveBatches(rows,view,sources) {
  return saved.sort((a,b)=>a.startIndex-b.startIndex);
 }
 
-function personaPlan(persona,through,docs,scope) {
- const v2=persona?.engineVersion===2;
- const saved=(persona?.batches??[]).filter(b=>b.status==='saved'&&(!v2||!b.kind||b.kind==='floor_batch')).sort((a,b)=>a.startIndex-b.startIndex);
- const removed=saved.find(b=>b.endIndex>through);
- if(!removed)return {mode:'current',through};
- const byKey=new Map(docs.filter(d=>d.namespace===WORK).map(d=>[d.key,d.value]));
- for(const b of saved.filter(b=>b.startIndex<=removed.startIndex).reverse()){
-  const id=v2?b.batchSnapshotId:b.versionId;
-  if(!id)continue;
-  const snap=byKey.get(workKey(scope,id));
-  if(!Array.isArray(snap?.profiles))continue;
-  if(!v2 && (snap.batchId!=null&&snap.batchId!==b.id || snap.startIndex!=null&&snap.startIndex!==b.startIndex || snap.endIndex!=null&&snap.endIndex!==b.endIndex))continue;
-  if(v2 && (snap.kind!=='persona2-batch-snapshot'||snap.batchId!==b.id||snap.startIndex!==b.startIndex||snap.endIndex!==b.endIndex))continue;
-  if(snap.profiles.some(p=>!p||!p.manual&&p.through!=null&&(!Number.isSafeInteger(p.through)||p.through>=b.startIndex)))continue;
-  if(Object.values(snap.characterProgress??{}).some(v=>v?.lastProcessedFloor>=b.startIndex))continue;
-  return {mode:b===removed?'snapshot':'earlier_snapshot',source:id,through:b===removed?through:b.startIndex-1,resumeAt:b.startIndex,requestedThrough:through};
- }
- const resumeAt=Math.max(1,Math.min(saved[0].startIndex,through+1));
- return {mode:'restart',reason:'PERSONA_SNAPSHOT_UNAVAILABLE',requestedThrough:through,through:resumeAt-1,resumeAt};
-}
-
-function unreferencedOpening(archive,current,view,rows,persona) {
+function unreferencedOpening(archive,current,view,rows) {
  const first=archive.sources[0],now=current[0];
  if(!first || !now || first.role!=='assistant' || now.role!==first.role || first.speaker!==now.speaker || first.hash===now.hash)return false;
  if(!rows.some(b=>b.status==='saved' && b.startIndex>0 && b.endIndex<current.length))return false;
- if([...rows,...(persona?.batches??[])].some(b=>b.status==='saved'&&b.startIndex===0))return false;
+ if(rows.some(b=>b.status==='saved'&&b.startIndex===0))return false;
  const refsZero=r=>r?.sourceFloors?.includes(0)||r?.floorRange?.[0]===0||r?.floorSpans?.some(span=>span[0]===0)||
    r?.originalSource?.sourceId===first.id||[...(r?.sourceRefs??[]),...(r?.bridgeRefs??[])].some(ref=>ref.sourceId===first.id)||
    (r?.keyDialogues??[]).some(q=>q?.sourceRefs?.some(ref=>ref.sourceId===first.id));
@@ -331,22 +288,16 @@ export async function previewMemoryArchive({archive,session,check=()=>{}}){
  const current=await historySnapshot(session,check);let prefix=0;while(prefix<archive.sources.length&&sameBody(archive.sources[prefix],current[prefix]))prefix++;
  const batchRoot=(await readOptionalEntry(store,{namespace:WORK,key:workKey(archive.scope,'summary-batches')})).value;
  const rows=archiveBatches(batchRoot,view,archive.sources);
- const persona=(await readOptionalEntry(store,{namespace:WORK,key:workKey(archive.scope,'dynamic-persona')})).value;
- const openingChanged=prefix===0&&unreferencedOpening(archive,current,view,rows,persona);
+ const openingChanged=prefix===0&&unreferencedOpening(archive,current,view,rows);
  const through=openingChanged?Math.min(archive.sources.length,current.length)-1:prefix-1;
- let summaryThrough=through,personaThrough=through;
- for(const p of archive.personaChecks??[])if(!p.valid)personaThrough=Math.min(personaThrough,p.startIndex-1);
- const personaRestore=personaPlan(persona,personaThrough,archive.documents,archive.scope);
- personaThrough=personaRestore.through;
+ let summaryThrough=through;
  const byId=new Map(archive.sources.map(s=>[s.id,s])),activeOps=new Set(rows.filter(r=>r.status==='saved').map(savedBatchOperation).filter(Boolean));
  for(const h of view.records.history??[]){if(h.excluded)continue;const baseOp=String(h.operationId??'').split('/child-')[0];if(rows.length&&baseOp.startsWith('product-summary_')&&!activeOps.has(baseOp))continue;for(const ref of h.coverage?.sourceRefs??[]){if(ref.sourceId.startsWith('user-note'))continue;const s=byId.get(ref.sourceId);if(!s||s.hash!==ref.hash||s.version!==ref.version)summaryThrough=Math.min(summaryThrough,s?s.index-1:-1);}}
- // Each stream keeps its independently completed batches. A partial persona
- // batch must not discard a complete main summary over the same prefix.
  const kept=rows.filter(r=>r.status==='saved'&&r.endIndex<=summaryThrough);
  const progress=(await readOptionalEntry(store,{namespace:WORK,key:workKey(archive.scope,'auto-progress')})).value??{};
  const origin=summaryOrigin(kept,{startFloor:progress.originFloor??1,originFloor:progress.originFloor});
  const nextSummaryFloor=summaryFrontier(kept,Math.min(origin,through+1));
- const plan={matchedThrough:through,summaryThrough,personaThrough,personaRestore,openingChanged,reconstructedBatches:!batchRoot?.length&&rows.length>0,identicalThrough:prefix-1,totalCount:current.length,summaryBatches:kept.length,personaBatches:(persona?.batches??[]).filter(r=>r.status==='saved'&&r.endIndex<=personaThrough).length,nextSummaryFloor,requests:0};
+ const plan={matchedThrough:through,summaryThrough,openingChanged,reconstructedBatches:!batchRoot?.length&&rows.length>0,identicalThrough:prefix-1,totalCount:current.length,summaryBatches:kept.length,nextSummaryFloor,requests:0};
  return {...plan,previewHash:sha256([archive.hash,session.refKey,session.archive?.branchId??null,current.map(descriptor),plan]),_sources:current.map(descriptor)};
 }
 
@@ -368,35 +319,8 @@ export async function importMemoryArchive({archive,session,global,previewHash,ch
   for(const b of batches)if(b.endIndex>plan.summaryThrough||b.status!=='saved'){for(const id of [b.operationId,b.savedOperationId,...(b.attempts??[])])if(typeof id==='string')discard[id]='deleted';}
   await repo.updateControls(archive.scope,{operations:discard,automation:{summaryHold:{reason:'archive_import',endIndex:plan.nextSummaryFloor-1}}},{check});
   await verifiedWrite(store,wp('summary-batches'),batches.map(b=>b.endIndex<=plan.summaryThrough&&b.status==='saved'?b:{...b,status:'deleted',archiveExcluded:true}));
-  const persona=await read('dynamic-persona');if(persona){
-   if(persona.engineVersion===2){
-    const keptBatches=(persona.batches??[]).filter(b=>b.status==='saved'&&b.endIndex<=plan.personaThrough);
-    const restore=plan.personaRestore;
-    const prior=restore.source?await read(restore.source):null;
-    const baseProfiles=prior?.profiles??persona.profiles??[];
-    const baseProgress=prior?.characterProgress??(restore.mode==='current'?persona.characterProgress:{})??{};
-    const manual=(persona.profiles??[]).filter(p=>p.manual&&!p.deleted);
-    const profiles=[
-     ...baseProfiles.filter(p=>!manual.some(m=>m.id===p.id)&&(p.manual||p.through==null&&restore.mode!=='restart'||Number.isSafeInteger(p.through)&&p.through<=plan.personaThrough)),
-     ...manual,
-    ].map(p=>applyPersonaCasting(p,persona.castingOverrides));
-    const nextProgress={};
-    for(const [k,v] of Object.entries(baseProgress)){
-     if(v&&Number.isInteger(v.lastProcessedFloor)&&v.lastProcessedFloor<=plan.personaThrough)nextProgress[k]=v;
-    }
-    let nextStartFloor=Number.isSafeInteger(persona.startFloor)?persona.startFloor:1;
-    if(restore.resumeAt!=null)nextStartFloor=restore.resumeAt;
-    else if(nextStartFloor>plan.personaThrough+1)nextStartFloor=Math.max(1,plan.personaThrough+1);
-    await verifiedWrite(store,wp('dynamic-persona'),{...persona,engineVersion:2,startFloor:nextStartFloor,profiles,characterProgress:nextProgress,batches:keptBatches,manualPlan:null,paused:true});
-   }else{
-    const restore=plan.personaRestore;
-    const prior=restore.source?await read(restore.source):null;
-    let profiles=prior?.profiles??persona.profiles??[];
-    const manual=(persona.profiles??[]).filter(p=>p.manual);
-    profiles=[...profiles.filter(p=>!manual.some(m=>m.id===p.id)&&(p.through==null&&restore.mode!=='restart'||Number.isSafeInteger(p.through)&&p.through<=plan.personaThrough)),...manual].map(p=>applyPersonaCasting(p,persona.castingOverrides));
-    await verifiedWrite(store,wp('dynamic-persona'),{...persona,...(restore.resumeAt!=null?{startFloor:restore.resumeAt}:{}),profiles,batches:(persona.batches??[]).filter(b=>b.status==='saved'&&b.endIndex<=plan.personaThrough),manualPlan:null,batchRemoval:null,paused:true,historyCheck:null,refinement:{version:1,queue:[],last:{},status:'idle'},factualReview:{version:1,queue:[],last:{},status:'idle'}});
-   }
-  }
+  const roster=await read(ROSTER_KEY);
+  if(roster)await verifiedWrite(store,wp(ROSTER_KEY),rosterData(roster));
   await verifiedWrite(store,wp('auto-progress'),{startFloor:plan.nextSummaryFloor,originFloor:Math.min((await read('auto-progress'))?.originFloor??1,plan.nextSummaryFloor)});
   await verifiedWrite(store,wp('ui'),{...(await read('ui')??{}),savedThrough:plan.nextSummaryFloor-1});
   await repo.readScope(archive.scope);await check();

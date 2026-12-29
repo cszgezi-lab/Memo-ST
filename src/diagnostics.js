@@ -1,26 +1,14 @@
-import {PERSONA_ISSUES} from './persona-validation.js';
 // Shared, content-free diagnostics. Never serialize Error.message, API bodies,
 // headers, URLs, user filenames or arbitrary server error objects into exports.
 export const DIAGNOSTIC_REASONS = Object.freeze({
   retrospective_validation:'复盘材料或返回格式未通过检查，原记录保留',
   retrospective_record_too_large:'单条已存记录超过复盘输入预算，未截断或发送',
   retrospective_input_budget:'完整复盘请求超过输入预算，未发送',
-  retrospective_persona_busy:'人物任务尚未结束，本次未启动复盘',
   retrospective_chat_busy:'聊天回复尚未结束，本次未启动复盘',
   summary_batch_split:'已将所选未完成总结批次按完整楼层拆小，其它批次与已完成结果保留，未调用模型',
   summary_prefix_applied:'已按确认终点应用连续完成的总结前段，剩余任务已取消，旧结果已归档，自动接续暂停',
   summary_batches_deleted:'已按所选范围或已确认的级联范围撤下总结批次，原文保留',
   summary_batches_restored:'已恢复所选总结批次；未完成候选仍需继续处理或应用',
-  persona_source_changed:'原文校验发现变化，已归档并撤下受影响的人设批次，自动更新暂停',
-  persona_plan_created:'已保存人设计划；正式档案与批次尚未替换',
-  persona_plan_discarded:'已归档并放弃本次人设候选计划，正式档案保留',
-  persona_prefix_applied:'已按确认终点应用连续完成的人设前段，其余候选和旧状态已归档，自动更新暂停',
-  persona_append_saved:'新增人设批次已保存，早期正式批次保留',
-  persona_range_applied:'手动人设计划整组完成，已按范围应用；保留与撤下批次数见记录',
-  persona_rebuild_applied:'人设重建整组完成，已按确认范围替换并保留归档',
-  persona_batches_deleted:'已按累积依赖撤下所选及后续人设批次，归档已保存',
-  persona_batches_restored:'已核对原文并恢复上次撤下的人设批次',
-  persona_start_changed:'已修改人设起算楼层，已有正式批次保留',
   queue_foreground:'正在生成聊天回复，后台请求等待本轮结束',
   log_io_timeout:'日志存储响应超时；本次保留在内存，不阻止任务或日志导出',
   export_module_unavailable:'宿主文件导出接口加载失败，可复制日志文本',
@@ -48,11 +36,6 @@ export const DIAGNOSTIC_REASONS = Object.freeze({
   history_save_pending:'TT 本次回复尚未保存，等待后有限重读；已有结果保留',
   history_before_failed:'读取较早聊天分页失败，未跳过缺失楼层',
   history_retry_wait:'等待聊天原文就绪后重读；这不是模型调用成功',
-  persona_waiting:'楼层尚未满足自动人设周期，未调用模型',
-  persona_previous_failure:'上一批尚未恢复，本次没有调用人设模型',
-  persona_recovery_upgraded:'恢复协议已更新，重新排入旧的回答失败批次；已保存结果不重做',
-  persona_host_binding:'忽略模型填写的旧绑定字段；由程序按唯一人物身份绑定本次已提供的原设定',
-  persona_fields:'动态人设的姓名、正文格式或来源楼层不合要求，旧档案保留',persona_character:'人设姓名未在本批原文或既有档案中确认',persona_binding:'所选原设定无法确认属于当前人物，未替换原书',persona_duplicate:'同一人物阶段被重复返回，未覆盖旧档案',persona_stage_changed:'原设定或MVU当前阶段已改变，本批旧阶段回答未应用',
   queue_busy:'等待同一接口的上一条聊天请求完成',queue_cooldown:'接口异常后冷却等待',queue_rpm:'等待每分钟请求名额',
   input_budget_exceeded:'模型输入超过配置预算，请求尚未发送；已返回的结果保留',
   stream_invalid:'流式响应格式异常，未保存不完整内容',stream_incomplete:'流式响应在完成标记之前中断，未保存半份总结',stream_error:'服务在流式返回途中报告错误',
@@ -90,7 +73,6 @@ export const DIAGNOSTIC_REASONS = Object.freeze({
   person_delete_partial:'人物删除的保存结果尚未全部确认，需核对已处理与剩余项',
   log_document_invalid:'旧日志格式无法读取，未覆盖旧文件', unclassified:'错误未提供可识别原因；请结合阶段与代码位置定位',
 });
-export const PERSONA_STEPS=Object.freeze({history_tail:'读取当前聊天进度',history_range:'读取本批原文',api_config:'检查人设 API 配置',worldbook_read:'读取角色原世界书',prepare_profile:'整理人设输入',cached_response:'读取暂存回答',model_request:'请求人设模型',parse_profile:'解析与检查人设回答',source_verify:'保存前复查原文',worldbook_verify:'保存前复查世界书',profile_save:'保存人物档案',failure_save:'保存失败进度'});
 export const DIAGNOSTIC_PURPOSES=Object.freeze({summary_verification:'原文复核与补漏',summary_narrative:'事件与楼层整理',summary_details:'人物与知情整理',reference_repair:'纠正事件引用',summary:'主总结',floor_repair:'逐楼摘要补全',category_repair:'区块补全',enum_repair:'字段纠错',chat:'聊天模型',rerank:'重排',models:'模型列表',ui:'界面操作',background:'后台任务'});
 export const DIAGNOSTIC_STAGES=Object.freeze({export_picker_open:'打开系统保存位置窗口',export_native_save:'调用宿主保存接口（内部阶段未确认）',queue:'等待共享请求队列',prepare:'准备请求',request:'等待接口',read_body:'读取响应正文',parse_envelope:'解析接口响应',parse_content:'解析模型正文',validate:'校验结果',repair:'补全结果',storage:'本机保存',ui:'界面操作',background:'后台处理',export_load:'加载宿主导出接口',export_prepare:'准备导出文件',export_dispatch:'派发下载动作',export_save_verify:'校验导出文件内容',export_target_verify:'读回核对所选位置的文件',export_save_copy:'写入导出文件',export_save_publish:'发布到系统下载目录'});
 export const UPSTREAM_CODES=Object.freeze({invalid_api_key:'密钥无效',api_key_missing:'服务要求密钥',context_length_exceeded:'超出模型上下文',insufficient_quota:'额度不足',rate_limit_exceeded:'服务限流',model_not_found:'模型不存在',server_error:'服务内部错误',invalid_request_error:'服务拒绝请求格式',outbound_host_denied:'出站地址被服务拒绝'});
@@ -167,8 +149,8 @@ export function nativeStreamErrorCode(message){
   ];
   return prefixes.find(([,pattern])=>pattern.test(line))?.[0];
 }
-export const DIAGNOSTIC_ACTIONS=Object.freeze({editDocumentChunk:'修改资料片段',catchUpAutomatic:'补采未记录楼层',inspectAutomaticProgress:'检查记录覆盖',open:'打开聊天',refresh:'刷新记忆',saveSettings:'保存设置',saveApi:'保存 API',forgetKey:'清除密钥',editRecord:'修改记忆',editPersonProfile:'修改人物档案',previewNarrativeExtraction:'预览正文提取',readNarrativeSource:'读取聊天原文',prepareNarrativeReading:'准备正文读取',deletePerson:'删除人物',deleteRecord:'删除记忆',deleteRecords:'批量删除记忆',remember:'新增记忆',manageBatches:'管理总结批次',deleteBatch:'删除批次',regenerateBatch:'重新总结',retryBatch:'重试总结',retryIncompleteBatches:'重试未完成批次',saveModule:'保存扩展模块',editModuleRecord:'修改扩展记忆',rememberModule:'新增扩展记忆',importModules:'导入模块',exportModules:'导出模块',inspectMvu:'读取 MVU',syncModules:'同步 MVU',applyProposal:'应用助手方案',undoSettings:'撤销配置',saveDictionaryEntry:'修改字典',exportMemoryArchive:'构建记忆档案',exportBackup:'导出聊天备份',exportGlobalBackup:'导出全局备份',setAutoStartFloor:'设置自动总结起点',setAutomatic:'配置自动总结',processAutomatic:'执行自动总结',setDraft:'保存助手草稿',newConversation:'新建助手对话',selectConversation:'切换助手对话',deleteConversation:'删除助手对话',hideRecord:'排除记忆',restoreHidden:'恢复被排除记忆',removeDocument:'删除知识库资料',updateDocument:'更新知识库资料',adoptCanonWorldbook:'直采原书 YAML 角色卡',sculptDynamicPersona:'1对1 深雕角色 YAML',stop:'停止任务',disable:'暂停插件'});
-const files=new Set(['provider-scheduler.js','summary-planner.js','request-deadline.js','provider.js','summary-context.js','summary-engine.js','summary-recovery.js','summary-row-isolation.js','summary-enum-repair.js','summary-transport.js','contracts.js','repository.js','reliable-storage.js','host-adapter.js','dynamic-persona.js','persona2-worldbook-sync.js','persona2-sculptor.js','persona2-profile-ops.js','persona2-yaml.js','persona2-craft-gate.js','persona2-prompts.js','persona2-worldbook.js','persona2-recall.js','memo2-recall.js','memo2-recall-graph.js','memo2-recall-active.js','memo2-recall-recent.js','v4-evidence.js','v4-pack.js','v4-graph.js','v4-sync.js','v4-ingest.js','memo2-summary.js','memo2-schema.js','memo2-yaml.js','memo2-context.js','memo2-directory.js','memo2-raw-sniper.js','memo2-render.js','product-application.js','product-workspace.js','product-network.js','product-shell-controller.js','product-host-adapters.js','product-view.js','product-runtime-log.js','product-model-list.js','product-dictionary.js','product-event-merge.js','product-credentials.js','product-global-settings.js','product-module-controller.js','diagnostics.js']);
+export const DIAGNOSTIC_ACTIONS=Object.freeze({editDocumentChunk:'修改资料片段',catchUpAutomatic:'补采未记录楼层',inspectAutomaticProgress:'检查记录覆盖',open:'打开聊天',refresh:'刷新记忆',saveSettings:'保存设置',saveApi:'保存 API',forgetKey:'清除密钥',editRecord:'修改记忆',editPersonProfile:'修改人物档案',previewNarrativeExtraction:'预览正文提取',readNarrativeSource:'读取聊天原文',prepareNarrativeReading:'准备正文读取',deletePerson:'删除人物',deleteRecord:'删除记忆',deleteRecords:'批量删除记忆',remember:'新增记忆',manageBatches:'管理总结批次',deleteBatch:'删除批次',regenerateBatch:'重新总结',retryBatch:'重试总结',retryIncompleteBatches:'重试未完成批次',saveModule:'保存扩展模块',editModuleRecord:'修改扩展记忆',rememberModule:'新增扩展记忆',importModules:'导入模块',exportModules:'导出模块',inspectMvu:'读取 MVU',syncModules:'同步 MVU',applyProposal:'应用助手方案',undoSettings:'撤销配置',saveDictionaryEntry:'修改字典',exportMemoryArchive:'构建记忆档案',exportBackup:'导出聊天备份',exportGlobalBackup:'导出全局备份',setAutoStartFloor:'设置自动总结起点',setAutomatic:'配置自动总结',processAutomatic:'执行自动总结',setDraft:'保存助手草稿',newConversation:'新建助手对话',selectConversation:'切换助手对话',deleteConversation:'删除助手对话',hideRecord:'排除记忆',restoreHidden:'恢复被排除记忆',removeDocument:'删除知识库资料',updateDocument:'更新知识库资料',renamePerson:'更改人物姓名',mergePerson:'合并人物',stop:'停止任务',disable:'暂停插件'});
+const files=new Set(['provider-scheduler.js','summary-planner.js','request-deadline.js','provider.js','summary-context.js','summary-engine.js','summary-recovery.js','summary-row-isolation.js','summary-enum-repair.js','summary-transport.js','contracts.js','repository.js','reliable-storage.js','host-adapter.js','roster-overrides.js','memo2-recall.js','memo2-recall-graph.js','memo2-recall-active.js','memo2-recall-recent.js','v4-evidence.js','v4-pack.js','v4-graph.js','v4-sync.js','v4-ingest.js','memo2-summary.js','memo2-schema.js','memo2-yaml.js','memo2-context.js','memo2-directory.js','memo2-raw-sniper.js','memo2-render.js','product-application.js','product-workspace.js','product-network.js','product-shell-controller.js','product-host-adapters.js','product-view.js','product-runtime-log.js','product-model-list.js','product-dictionary.js','product-event-merge.js','product-credentials.js','product-global-settings.js','product-module-controller.js','diagnostics.js']);
 // JavaException is the WebView wrapper around a throwable raised inside an
 // Android @JavascriptInterface method (TT's native export bridge). Only the
 // fixed type name is ever recorded; its message may contain host paths and is
@@ -176,7 +158,6 @@ const files=new Set(['provider-scheduler.js','summary-planner.js','request-deadl
 const errorTypes=new Set(['Error','TypeError','SyntaxError','RangeError','ReferenceError','AbortError','NotAllowedError','DOMException','JavaException','ShiyiError','SummaryResponseError','ValidationError','PersistenceError','ScopeConflictError','RevisionConflictError']);
 files.add('product-host-ui.js');
 files.add('product-people-view.js');
-files.add('product-dynamic-persona.js');
 files.add('narrative-extraction.js');
 files.add('narrative-reading.js');
 files.add('product-android-export.js');
@@ -192,52 +173,6 @@ const verificationPath=/^(?:verification|reviewedSourceIds|reviews|checks|update
 let sequence=0;
 export const QUALITY_REASONS=Object.freeze(['证据片段不存在或已变化','获知证据未对应人物与原文','约定状态不正确','知情状态不正确','知情途径不正确','角色心迹字段不正确','关键台词字段不正确','台词不属于原文发言','返回格式或条数不正确','缺少原文依据','依据不能对应原文','含不允许修改的字段','事实性质不正确','文字字段不正确','列表字段不正确','更新对象不在本批或重复','更新依据不属于原记录','新增区块或来源锚点不正确','新增记录不正确','新增依据不属于来源锚点','新增依据不属于本次校对来源','新增记录过长','新增记录含未知字段','知情字段缺失或事件不存在','知情字段缺失或关联事件/属性不存在','人物属性缺失或越权确认','疑点没有关联原记录','没有一项校对结果通过验证','校对项未通过原文与字段校验']);
 export function diagnosticRequestId(){return `req-${Date.now().toString(36)}-${(++sequence).toString(36)}`;}
-// Privacy projection of the existing persona recovery/review labels. Keep this
-// boundary independent of the business modules: no parser, identity or I/O import.
-const personaValidationFields=new Set(['name','text','sourceFloors','changeCheck','updates','noteUpdates','development','examples','entryReview']);
-const personaPendingReasons=new Set(['not_independent_source_style','source_style_bytes_changed','missing_edit_evidence','missing_scoped_style_transition','protected_source_quote','before_mismatch','incomplete_style_group','missing_note_updates','invalid_note_updates','unknown_note_ref','duplicate_note_ref','invalid_note_text','note_before_mismatch','missing_note_evidence']);
-const personaCheckIssues=new Set(['未返回变化核对','缺少可定位的本人物核对依据','冲突片段范围未确认','声明的旧设定冲突尚未逐项修改','有变化声明但缺少已接受的转折记录','无变化声明却新增或改写人物弧光','表达变化缺少本批已接受语料','无变化声明与修改冲突']);
-const personaReviewCodes=new Set(['REQUEST_SHAPE','REVIEW_MISSING','REVIEW_SHAPE','ROW_SHAPE','UNKNOWN_FOCUS','DUPLICATE_FOCUS','MISSING_FOCUS','NAME_OWNERSHIP','REF_OWNERSHIP','INVALID_EVIDENCE','FOCUS_EVIDENCE','INVALID_CURRENT','INVALID_DECISION','INTEGRATION_NOT_APPLIED','REFLECTED_REF_MISSING']);
-const personaRef=value=>typeof value==='string'&&/^(?:[BN][1-9]\d{0,5}|new)$/.test(value);
-const personaFocus=value=>typeof value==='string'&&/^F[1-9]\d{0,5}$/.test(value);
-const personaDiagnosticKeys=['personaField','profileIndex','editIndex','changeCheckIssues','pendingEditReasons','pendingEdits','entryReviewIssues','editRef','evidenceFloor','evidenceField','personaValidationOmitted'];
-const diagnosticCount=value=>Number.isSafeInteger(value)&&value>=0&&value<=1000000?value:0;
-export function safePersonaValidationDetails(value,{compact=false}={}){
-  const out={};if(!value||typeof value!=='object')return out;
-  const rowLimit=compact?1:24,coordinateLimit=compact?3:12,omitted={};
-  for(const key of ['changeCheckIssues','pendingEditReasons','pendingEdits','entryReviewIssues','changeCheckRefs'])if(diagnosticCount(value.personaValidationOmitted?.[key]))omitted[key]=value.personaValidationOmitted[key];
-  if(personaValidationFields.has(value.personaField))out.personaField=value.personaField;
-  for(const key of ['profileIndex','editIndex','evidenceFloor'])if(Number.isSafeInteger(value[key])&&value[key]>=0)out[key]=value[key];
-  if(typeof value.editRef==='string'&&/^[BN][1-9]\d{0,5}$/.test(value.editRef))out.editRef=value.editRef;
-  if(value.evidenceField==='evidence.quote')out.evidenceField=value.evidenceField;
-  const select=(key,rows)=>{
-    if(!rows.length)return;
-    out[key]=rows.slice(0,rowLimit);
-    if(rows.length>rowLimit)omitted[key]=Math.min(1000000,(omitted[key]??0)+rows.length-rowLimit);
-  };
-  const coordinates=(row,key,valid)=>{
-    const all=[...new Set((Array.isArray(row[key])?row[key]:[]).slice(0,128).filter(valid))],result={[key]:all.slice(0,coordinateLimit)};
-    const count=Math.min(1000000,diagnosticCount(row[key+'Omitted'])+Math.max(0,all.length-coordinateLimit));
-    if(count)result[key+'Omitted']=count;
-    return result;
-  };
-  if(Array.isArray(value.changeCheckIssues))select('changeCheckIssues',[...new Set(value.changeCheckIssues.slice(0,128).flatMap(issue=>{
-    if(personaCheckIssues.has(issue)||typeof issue==='string'&&/^[1-9]\d{0,3}项局部修改尚未应用，未变内容保留$/.test(issue))return [issue];
-    if(typeof issue!=='string'||issue.length>1000)return [];
-    const refs=/^本批转变仍逐字指向未更新的旧片段：([BN][1-9]\d{0,5}(?:、[BN][1-9]\d{0,5})*)；需显式局部修改，未自动移除$/.exec(issue)?.[1].split('、');
-    if(!refs)return [];
-    if(refs.length>coordinateLimit)omitted.changeCheckRefs=Math.min(1000000,(omitted.changeCheckRefs??0)+refs.length-coordinateLimit);
-    return [`本批转变仍逐字指向未更新的旧片段：${refs.slice(0,coordinateLimit).join('、')}；需显式局部修改，未自动移除`];
-  }))]);
-  if(Array.isArray(value.pendingEditReasons))select('pendingEditReasons',[...new Set(value.pendingEditReasons.slice(0,128).filter(reason=>personaPendingReasons.has(reason)))]);
-  if(Array.isArray(value.pendingEdits))select('pendingEdits',value.pendingEdits.slice(0,128).filter(row=>row&&personaPendingReasons.has(row.reason)).map(row=>({
-    ...(['source','notes'].includes(row.kind)?{kind:row.kind}:{}),...(personaRef(row.ref)?{ref:row.ref}:{}),
-    ...(Array.isArray(row.refs)?coordinates(row,'refs',personaRef):{}),reason:row.reason,
-  })));
-  if(Array.isArray(value.entryReviewIssues))select('entryReviewIssues',value.entryReviewIssues.slice(0,128).filter(row=>row&&personaReviewCodes.has(row.code)).map(row=>({code:row.code,...coordinates(row,'focusIds',personaFocus),...coordinates(row,'refs',personaRef)})));
-  if(Object.keys(omitted).length)out.personaValidationOmitted=omitted;
-  return out;
-}
 export function safeDiagnosticFields(value={}){
   const result={};
   if(providerParams.has(value?.upstreamParam))result.upstreamParam=value.upstreamParam;
@@ -251,7 +186,6 @@ export function safeDiagnosticFields(value={}){
   if(Number.isSafeInteger(value?.ruleIndex)&&value.ruleIndex>=0&&value.ruleIndex<64)result.ruleIndex=value.ruleIndex;
   if(['include','exclude'].includes(value?.kind))result.kind=value.kind;
   if(Object.hasOwn(NATIVE_NETWORK_MESSAGES,value?.nativeErrorCode))result.nativeErrorCode=value.nativeErrorCode;
-  if(Object.hasOwn(PERSONA_STEPS,value?.personaStep))result.personaStep=value.personaStep;
   if(['tail','before'].includes(value?.historyStep))result.historyStep=value.historyStep;
   for(const key of ['historyReadAttempts','lastIndex','keepRecent'])if(Number.isSafeInteger(value?.[key])&&value[key]>=0)result[key]=value[key];
   if(typeof value?.modelRequested==='boolean')result.modelRequested=value.modelRequested;
@@ -287,12 +221,8 @@ export function safeDiagnosticFields(value={}){
   if(typeof value?.requestId==='string'&&/^req-[a-z0-9]{1,16}-[a-z0-9]{1,10}$/.test(value.requestId))result.requestId=value.requestId;
   if(errorTypes.has(value?.errorType))result.errorType=value.errorType;
   if(errorTypes.has(value?.causeErrorType))result.causeErrorType=value.causeErrorType;
-  Object.assign(result,safePersonaValidationDetails(value));
-  if(Object.hasOwn(PERSONA_ISSUES,value?.personaIssue))result.personaIssue=value.personaIssue;
   if(Number.isSafeInteger(value?.editIndex)&&value.editIndex>=0)result.editIndex=value.editIndex;
   if(typeof value?.recoveryExhausted==='boolean')result.recoveryExhausted=value.recoveryExhausted;
-  for(const key of ['profileIndex','personaProfiles','personaBindings'])if(Number.isSafeInteger(value?.[key])&&value[key]>=0)result[key]=value[key];
-  if(typeof value?.legacyBindingsIgnored==='boolean')result.legacyBindingsIgnored=value.legacyBindingsIgnored;
   if(Object.hasOwn(UPSTREAM_CODES,value?.upstreamCode))result.upstreamCode=value.upstreamCode;
   if(Object.hasOwn(UPSTREAM_HINTS,value?.upstreamHint))result.upstreamHint=value.upstreamHint;
   for(const key of ['firstBodyMs','responseHeadersMs','messageCount'])if(Number.isSafeInteger(value?.[key])&&value[key]>=0)result[key]=value[key];
@@ -314,8 +244,6 @@ export function errorDiagnostics(error){
   const details={...error?.details,errorType:errorTypes.has(error?.name)?error.name:'Error',code:error?.code??'OPERATION_FAILED',stackFrames:allFrames.slice(0,12),stackFramesOmitted:Math.max(0,allFrames.length-12)};
   // A producer may attach rich private repair data. New diagnostic fields must
   // cross the same closed boundary here and again on persistence/export.
-  for(const key of personaDiagnosticKeys)delete details[key];
-  Object.assign(details,safePersonaValidationDetails(error?.details));
   if(!details.reason)details.reason='unclassified';
   // The wrapped host error keeps its own type beside the wrapper, so a Java
   // bridge failure stays identifiable without any raw message or path.

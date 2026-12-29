@@ -1,3 +1,4 @@
+import { withRoster } from '../roster-overrides.js';
 import { buildDictionary } from '../product-dictionary.js';
 import { autoSummaryPlan, hasNewerSavedCoverage } from '../product-auto-summary.js';
 import { clone } from '../utils.js';
@@ -14,8 +15,8 @@ function hostPlayerName(){
     }catch{return '';}
   }
 function activeDictionary(){
-    const profiles=appScope.state.dynamicPersona?.profiles??[],identityKey=JSON.stringify(profiles.map(p=>[p.name,p.aliases,p.deleted]));
-    if(appScope.dictionaryRevision!==appScope.recallRevision||appScope.dictionaryProfiles!==identityKey||!appScope.dictionaryCache){appScope.dictionaryCache=buildDictionary([...(appScope.state.stale?[]:appScope.state.cards.filter(c=>c.category!=='conflicts')),...(appScope.core.settings.knowledgeEnabled?appScope.knowledgeCache.filter(c=>!appScope.state.hidden.includes(c.id)):[])],{aliases:appScope.core.settings.aliases,automatic:appScope.core.settings.dictionaryEnabled,profiles:appScope.state.stale?[]:profiles});appScope.dictionaryRevision=appScope.recallRevision;appScope.dictionaryProfiles=identityKey;}
+    const profiles=appScope.state.roster?.people??[],identityKey=JSON.stringify(profiles.map(p=>[p.name,p.aliases,p.deleted]));
+    if(appScope.dictionaryRevision!==appScope.recallRevision||appScope.dictionaryProfiles!==identityKey||!appScope.dictionaryCache){appScope.dictionaryCache=withRoster(buildDictionary([...(appScope.state.stale?[]:appScope.state.cards.filter(c=>c.category!=='conflicts')),...(appScope.core.settings.knowledgeEnabled?appScope.knowledgeCache.filter(c=>!appScope.state.hidden.includes(c.id)):[])],{aliases:appScope.core.settings.aliases,automatic:appScope.core.settings.dictionaryEnabled,profiles:appScope.state.stale?[]:profiles}),profiles);appScope.dictionaryRevision=appScope.recallRevision;appScope.dictionaryProfiles=identityKey;}
     return appScope.dictionaryCache;
   }
 
@@ -47,11 +48,10 @@ function taskMonitor(plan=appScope.automaticPlan()){
     else if(appScope.autoRunOwner||appScope.autoTaskOwner)current={kind:'summary',trigger:'auto',phase:'preparing',startIndex:plan.nextStart,endIndex:plan.nextEnd};
     else if(appScope.opening)current={kind:'chat',trigger:null,phase:'preparing'};
     else if(appScope.active)current={kind:'operation',trigger:null,phase:'running'};
-    else if(appScope.personaLaunch||appScope.state.dynamicPersona?.busy)current={kind:'persona',trigger:null,phase:appScope.state.dynamicPersona?.busy?'running':'preparing'};
     else if(appScope.qualityOperation)current={kind:'quality',trigger:'auto',phase:'running'};
     else if(appScope.apiOperations.size)current={kind:'api',trigger:null,phase:'running'};
     const providerRequests=[...appScope.queuedRequests.entries()].map(([requestId,details])=>({requestId,...Object.fromEntries(['modelRole','purpose','reason','queuePosition','queueWaitMs','retryDelayMs'].filter(key=>details[key]!==undefined).map(key=>[key,details[key]]))}));
-    const owner=appScope.activeSummaryOperation??appScope.autoRunOwner??appScope.autoTaskOwner??appScope.active??appScope.personaLaunch??appScope.qualityOperation??appScope.apiOperations.values().next().value;
+    const owner=appScope.activeSummaryOperation??appScope.autoRunOwner??appScope.autoTaskOwner??appScope.active??appScope.qualityOperation??appScope.apiOperations.values().next().value;
     const runId=owner?appScope.viewIdentity(owner):providerRequests[0]?.requestId;
     return {current,providerRequests,automatic,...(runId!=null?{runId}:{})};
   }
@@ -79,8 +79,7 @@ function viewAutomaticPlan(){
 const SHARED_READONLY_VIEW_KEYS = new Set([
   'cards', 'batches', 'records', 'rawRecords', 'deletedRecords', 'starredFloors', 'directoryOverrides',
   'documents', 'history', 'moduleSnapshots', 'merges', 'preview', 'actual',
-  // Already a fresh published copy from the persona controller (profiles cloned once per change).
-  'dynamicPersona',
+  'roster',
 ]);
 
 function readViewState(){
@@ -103,9 +102,7 @@ function readViewState(){
       taskMonitor:()=>taskMonitor(viewAutomaticPlan()),
       playerName:()=>hostPlayerName(),
       // Compare source identities before the people view consumes/clones large fields.
-      // Only the inputs the people view actually reads; per-turn persona status/injection
-      // updates must not rebuild the whole directory.
-      peopleRevision:()=>{const settings=appScope.core.settings,dp=appScope.state.dynamicPersona;return JSON.stringify([cardRevision,appScope.viewIdentity(dp?.profiles),appScope.viewIdentity(dp?.castingOverrides),appScope.viewIdentity(dp?.autoCastings),appScope.viewIdentity(dp?.directiveOverrides),appScope.viewIdentity(activeDictionary()),settings.aliases,settings.dynamicPersonaMvuMode,hostPlayerName()]);},
+      peopleRevision:()=>{const settings=appScope.core.settings,dp=appScope.state.roster;return JSON.stringify([cardRevision,appScope.viewIdentity(dp?.people),appScope.viewIdentity(dp?.castingOverrides),appScope.viewIdentity(dp?.directiveOverrides),appScope.viewIdentity(activeDictionary()),settings.aliases,hostPlayerName()]);},
       merges:()=>appScope.workspace?.isCurrent()&&!appScope.state.stale?(appScope.state.merges??[]):[],
       injectionLog:()=>appScope.workspace?.isCurrent()?appScope.injectionLog?.state:null,
       dictionary:()=>activeDictionary(),

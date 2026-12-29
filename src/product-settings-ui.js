@@ -20,15 +20,6 @@ const copy = {
   worldEvolutionMode:['场外世界演变','顺势演化会在撞上旧地旧物与约定时间，或者遇到转场空档时，捎上 1 至 2 条场外故人和未完伏笔。积极演化会在平时对话里也轮换递入场外线索。关闭后只围绕在场和点名人物召回。'],
   proseCleanEnabled:['记忆与人设去八股',''],
   directoryBudgetUnits:['远期速查预算','自动分配时占总预算的 8%。'],
- summaryCurrentOnly:['仅总结本批正文（不发送旧资料）','开启后只发送选定楼层提取的正文，不附旧记忆、衔接楼层或外部状态；跨批接续可能重复。仅对新建或重新生成的批次生效。'],
-  dynamicPersonaEvery:['动态人设巡检周期（楼）','默认 40 楼巡检一次，按单角色对手戏水位线 1对1 深度演进。'],
-  dynamicPersonaKeepRecent:['保留最近多少楼（默认 2）','保留近期楼层原文，给修改与重生成留出缓冲空间。'],
-  dynamicPersonaShieldStatic:['安全接管原书纯静态人物条目','默认开启：仅在内存中替换经原书源码校验确认不含 EJS/变量脚本的纯静态人物条目；原卡文件与含 EJS/阶段脚本条目自动保护放行。'],
-  dynamicPersonaInputUnits:['人设输入预算（估算）','推荐 24000；包含正文、原书和已有材料。超限会明确提示，不偷偷拆分你选的批次。'],
-  dynamicPersonaOutputTokens:['人设回复上限（Token，0 为不设上限）','默认 0：不发送上限，跟随接口上限，避免浓缩人物输出。设数值则限制本次回复长度；不影响已保存的完整档案。'],
-  dynamicPersonaJsonMode:['人设强制 JSON 输出','仅供支持 response_format 的接口按需开启。空响应可能触发一次不带此参数的重试；普通人设更新无需开启。'],
-  dynamicPersonaDeadlineMs:['人设请求超时（毫秒）','推荐 60000，即 1 分钟；后台更新，不增加前台召回等待时间。初次生成与纠错请求均使用此上限。'],
-  dynamicPersonaMvuMode:['人物演绎主次','推荐剧情主导：MVU 数值只作参考，不把人物锁在固定阶段。不会改写变量、阈值或脚本；旧卡也可选择严格阶段兼容。'],
   summaryRequestMode:['总结请求方式','推荐方式不强制服务端 JSON 模式；仍按预设输出、完整校验后保存。不支持流式的接口可选兼容非流式。'],
   autoQualityEnabled:['自动追加内容校对','每组疑点会额外调用一次模型。关闭时保留疑点，可手动校对。'],
   qualityBatchRecords:['每次校对条数','仅影响后台内容校对，推荐 6；每组一次请求，预览后固定，不拆主总结。'],
@@ -63,7 +54,7 @@ const copy = {
   aliases:['人物别名','每行填写：主名=别名,别名。'],
   dictionaryEnabled:['使用自动字典','总结和资料分析时生成；别称有歧义时不自动归并。'],
   tagRecallEnabled:['标签辅助召回','结合本轮相关主题补充候选，仍保留普通语义检索。'],
-  externalStatePaths:['额外读取哪些变量','默认不额外读取：普通卡和动态人设都可正常使用。需要时填写 chatMetadata 或 lastMessageExtra 的具体路径；只读、不改 MVU。'],
+  externalStatePaths:['额外读取哪些变量','默认不额外读取。需要时填写 chatMetadata 或 lastMessageExtra 的具体路径；只读、不改 MVU。'],
   storyDate:['缺少正文日期时的参照','默认留空＝自动以正文日期为准。仅在剧情明确、正文没有日期时手填；不会用现实日期猜填，也不覆盖正文。'],
   deadlineMs:['模型请求超时（毫秒）','120000 即 2 分钟。'],
   summaryDeadlineMs:['后台总结与复核超时（毫秒）','600000 即单次最多等待 10 分钟，可修改；不延长召回的等待时间。'],
@@ -99,7 +90,7 @@ const card = (title, body) => `<details class="memo-card memo-option-group"><sum
 
 export const SETTING_GROUPS = Object.freeze({
   memo2: ['autoStripRpgBlocks','stripBilingual'],
-  recording: ['summaryCurrentOnly','recordingRules','focusMode','inputBudgetUnits','outputBudgetUnits','summaryBatchSize'],
+  recording: ['recordingRules','focusMode','inputBudgetUnits','outputBudgetUnits','summaryBatchSize'],
   automatic: ['autoSummaryEnabled','autoSummaryEvery','autoKeepRecent'],
   injection: ['injectionEnabled','injectionPosition','retrievalLimit','retrievalBudgetUnits','worldEvolutionMode','starButtonEnabled','directoryInjectionEnabled','rawDetailSniperEnabled','proseCleanEnabled','timeProtection','personaEnabled','performanceEnabled','dialogueEnabled','journalEnabled','injectionRole','injectionLogEnabled','skillEvidenceEnabled'],
   retrieval: ['rerankEnabled','tagRecallEnabled','distributedEnabled','distributedStrategy','rerankTimeoutMs'],
@@ -121,7 +112,6 @@ export function settingsSection(kind) {
 
 export const API_INFO = Object.freeze({
   summary: { prefix:'provider', title:'日常总结模型', help:'按事件归档与演进更新，同步维护关系演变与长期伏笔。', resource:'/chat/completions' },
-  dynamicPersona: {prefix:'dynamicPersona',title:'动态人设模型',help:'负责 1对1 角色 YAML 深度演进与声口打磨。留空时沿用日常总结连接；也可单独配置。',resource:'/chat/completions'},
   rerank: { prefix:'rerank', title:'重排模型', help:'配置后从候选记忆里挑出更相关的内容；未配置时使用本地检索。', resource:'/rerank' },
 });
 export function apiSettingsHTML() {
@@ -130,7 +120,7 @@ export function apiSettingsHTML() {
     <div data-api-connection="${kind}">
     ${registry[`${prefix}EndpointMode`].values.includes('gemini')?chatFormatField(prefix):''}
     ${setting(`${prefix}Endpoint`, 'API 地址', registry[`${prefix}EndpointMode`].values.includes('gemini')?'填写服务提供的地址。Gemini 原生可填反代基础地址，例如 http://127.0.0.1:8080。':`基础地址只补 ${resource}，不自动添加 /v1。`, '填写你的服务商地址')}
-    ${field('API Key', `<input type="password" autocomplete="new-password" data-key="${kind}" placeholder="无需认证的服务可以留空"><small class="memo-help">随 API 保存到本机酒馆数据，重启自动恢复；不加入助手消息或拾忆导出。${['rerank'].includes(kind) ? '硅基流动需要填写 Key。' : ''}</small>`)}
+    ${field('API Key', `<input type="password" autocomplete="new-password" data-key="${kind}" placeholder="无需认证的服务可以留空"><small class="memo-help">随 API 保存到本机，重启自动恢复；不加入助手消息或拾忆导出。${['rerank'].includes(kind) ? '硅基流动需要填写 Key。' : ''}</small>`)}
     <p class="memo-help" data-key-status="${kind}" role="status"></p>
     </div>
     <div class="memo-model-picker"><div class="memo-top"><span>选择模型</span>${button(`models-${kind}`, '拉取模型列表')}</div>
@@ -151,8 +141,7 @@ export function apiConnectionSummary(kind, state = {}, readSetting) {
   const text=key=>String(value(key)??'').trim();
   const provider=()=>text('providerModel');
   let model=text(`${API_INFO[kind].prefix}Model`), context='';
-  if(kind==='dynamicPersona'&&!text('dynamicPersonaEndpoint')&&!model&&!state.credentialPresent?.dynamicPersona){model=provider();context='沿用总结';}
-  const enabledKey={dynamicPersona:'dynamicPersonaEnabled',rerank:'rerankEnabled'}[kind];
+  const enabledKey={rerank:'rerankEnabled'}[kind];
   if(enabledKey&&!value(enabledKey))context=context?'未启用 · '+context:'未启用';
   return [context,model||'未设置模型'].filter(Boolean).join(' · ');
 }
@@ -165,7 +154,7 @@ export function paintApiConnectionSummaries(panel, state = {}) {
   const read=key=>{const field=panel.querySelector(`[data-setting="${key}"]`);return field?(field.type==='checkbox'?field.checked:field.value):settings[key]??registry[key]?.defaultValue;};
   for(const [kind,{prefix}]of Object.entries(API_INFO)){
     const summary=panel.querySelector(`[data-api-summary="${kind}"]`);if(!summary)continue;
-    const enabledKey={dynamicPersona:'dynamicPersonaEnabled',rerank:'rerankEnabled'}[kind];
+    const enabledKey={rerank:'rerankEnabled'}[kind];
     const keys=[`${prefix}Endpoint`,`${prefix}Model`,`${prefix}EndpointMode`,`${prefix}AuthMode`,...(enabledKey?[enabledKey]:[])];
     const dirty=keys.some(key=>Object.hasOwn(settings,key)&&String(read(key))!==String(settings[key]));
     summary.textContent=apiConnectionSummary(kind,state,read)+(dirty?' · 未保存':'');

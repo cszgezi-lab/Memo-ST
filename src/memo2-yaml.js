@@ -89,7 +89,10 @@ const SECTION_FIELD_ALIASES = Object.freeze({
     ['定位', 'role'], ['角色定位', 'role'], ['剧情定位', 'role'], ['role', 'role'],
     ['属性', 'attributes'], ['人物属性', 'attributes'], ['核心属性', 'attributes'], ['状态', 'attributes'], ['近况', 'attributes'], ['外貌', 'attributes'], ['衣着', 'attributes'], ['物品', 'attributes'], ['持有物品', 'attributes'], ['能力', 'attributes'], ['身份', 'attributes'], ['attributes', 'attributes'],
     ['人设变化', 'personaShift'], ['态度变化', 'personaShift'], ['阶段变化', 'personaShift'], ['人设', 'personaShift'], ['personaShift', 'personaShift'],
-    ['经历脉络', 'chronicle'], ['经历概括', 'chronicle'], ['人物经历', 'chronicle'], ['生平脉络', 'chronicle'], ['过往经历', 'chronicle'], ['chronicle', 'chronicle'], ['biography', 'chronicle'],
+    ['追加经历','chronicleAppend'], ['经历追加','chronicleAppend'], ['经历脉络追加','chronicleAppend'], ['chronicleAppend','chronicleAppend'],
+    ['合并经历','chronicleCompact'], ['压缩经历','chronicleCompact'], ['chronicleCompact','chronicleCompact'], ['chronicleMode','chronicleMode'],
+    ['说话习惯','voice'], ['说话方式','voice'], ['声口','voice'], ['口吻','voice'], ['语气变化','voice'], ['voice','voice'], ['K_VOICE','voice'],
+    ['经历脉络', 'chronicle'], ['经历概括', 'chronicle'], ['人物经历', 'chronicle'], ['生平脉络', 'chronicle'], ['过往经历', 'chronicle'], ['chronicle', 'chronicle'], ['K_CHRONICLE','chronicle'], ['biography', 'chronicle'],
     ['心迹', 'innerLife'], ['角色心迹', 'innerLife'], ['内心', 'innerLife'], ['内心想法', 'innerLife'], ['内心独白', 'innerLife'], ['innerLife', 'innerLife'],
     ['关键台词', 'keyDialogues'], ['关键原话', 'keyDialogues'], ['台词', 'keyDialogues'], ['原话', 'keyDialogues'], ['keyDialogues', 'keyDialogues'],
     ['楼层', 'floors'], ['依据', 'floors'], ['依据楼层', 'floors'], ['来源楼层', 'floors'], ['floors', 'floors'],
@@ -164,7 +167,8 @@ function normalizeMetadata(node) {
   if (Object.hasOwn(node, 'thread_ids')) node.thread_ids = threadIds(node.thread_ids);
   for (const k of ['thread_id', 'prev_ref']) if (Object.hasOwn(node, k) && !validThreadId(node[k])) delete node[k];
 }
-const OPTIONAL_LIST_FIELDS = new Set(['location']);
+const CHRONICLE_FIELDS = new Set(['chronicle','chronicleAppend']);
+const OPTIONAL_LIST_FIELDS = new Set(['location', ...CHRONICLE_FIELDS]);
 const PROSE_FIELDS = new Set(['summary', 'body', 'change', 'content', 'immutable_anchor', 'mutable_progress', 'infoGap', 'aftermath', 'value', 'personaShift', 'innerLife']);
 
 function trimQuotes(text) {
@@ -520,6 +524,7 @@ function normalizeObjectFields(obj, aliasMap) {
       }));
     } else if (field === 'thread_ids') res[field] = threadIds(v);
     else if (LIST_FIELDS.has(field)) res[field] = parseInlineList(v);
+    else if (CHRONICLE_FIELDS.has(field)) res[field] = v;
     else if (OPTIONAL_LIST_FIELDS.has(field)) res[field] = Array.isArray(v) ? parseInlineList(v) : trimQuotes(v);
     else res[field] = typeof v === 'string' ? v.trim() : v;
   }
@@ -621,7 +626,12 @@ export function parseMemo2Yaml(rawText) {
     if (LIST_FIELDS.has(field)) {
       target[field] = field === 'keyDialogues' ? dialogueList(rawVal) : parseInlineList(rawVal);
     } else if (OPTIONAL_LIST_FIELDS.has(field)) {
-      target[field] = rawVal.startsWith('[') ? parseInlineList(rawVal) : trimQuotes(rawVal);
+      if (CHRONICLE_FIELDS.has(field)) {
+        if (/^\[\s*(?:["'\[\{]|\]$)/u.test(rawVal) && rawVal.endsWith(']')) {
+          try { target[field] = JSON.parse(rawVal); }
+          catch { target[field] = rawVal.slice(1,-1).split(/,\s*(?=['"\[])/u).map(trimQuotes); }
+        } else target[field] = trimQuotes(rawVal);
+      } else target[field] = rawVal.startsWith('[') ? parseInlineList(rawVal) : trimQuotes(rawVal);
     } else {
       target[field] = trimQuotes(rawVal);
     }
@@ -711,6 +721,16 @@ export function parseMemo2Yaml(rawText) {
       }
       // Nested attribute bullet `- 字段: 值` (or `- 字段: |`) under `属性:`
       if (currentItem && currentField === 'attributes' && (itemFieldIndent < 0 || indent >= itemFieldIndent)) {
+        if (attrBlockKey && indent > attrBlockIndent) {
+          if (afterDash && !/^(?:无|空|\[\]|\{\})$/u.test(afterDash)) {
+            const val = trimQuotes(afterDash);
+            const prev = currentItem.attributes[attrBlockKey];
+            currentItem.attributes[attrBlockKey] = Array.isArray(prev)
+              ? [...prev, val]
+              : prev ? [prev, val] : [val];
+          }
+          continue;
+        }
         const kv = splitKeyVal(afterDash);
         const isSiblingSectionField = kv && fieldMap?.has(kv.key) && itemFieldIndent >= 0 && indent < itemFieldIndent;
         if (!isSiblingSectionField) {
@@ -955,6 +975,8 @@ export function renderRecallYaml({
   relationships = [],
   pairHistories = [],
   characterChronicles = [],
+  characterVoices = [],
+  directives = [],
   diyItems = [],
   characterFacts = [],
   epistemicGuards = [],
@@ -971,11 +993,14 @@ export function renderRecallYaml({
   const metaLines = [
     '记忆说明: 以下只用来核对发生过的事和知情范围，写正文时按原本的文风自然往下写，不用照搬资料里的概括措辞。私密往事和关系变化看「知情」名单，没在名单里的人就当不知情；各人懂不懂某门语言、知不知道某件事也照记录走，标明「公开」的算在场或公开之事。',
   ];
+  metaLines.push('人物如今的样子若和最初的角色卡有出入，按最近的经历来写。');
   if (sceneTime) metaLines.push(`当前时间参照: ${stripProvenanceFloors(sceneTime)}`);
   if (ambiguities.length) {
     metaLines.push(`同名待区分: ${ambiguities.map(a => `${a.name}（${(a.owners ?? []).join(' / ')}）`).join('；')}`);
   }
   blocks.push(metaLines.join('\n'));
+  if (directives.length) blocks.push('玩家强调:\n' + directives.map(d=>'  - '+d.subject+'：'+JSON.stringify(d.text)).join('\n'));
+  if (characterVoices.length) blocks.push('说话习惯:\n' + characterVoices.map(v=>'  - '+v.subject+'（'+v.sceneTag+'）：'+JSON.stringify(stripProvenanceFloors(v.text))).join('\n'));
 
   if (hotMicros.length || warmMacros.length) {
     const lines = ['近期事件:'];
@@ -1082,8 +1107,8 @@ export function renderRecallYaml({
         if (!name || !body) continue;
         const tags = [ch.roleLabel, ch.sceneTag].filter(Boolean).join('｜');
         lines.push(`    - 人物: ${tags ? `${name}（${tags}）` : name}`);
-        const cLine = yamlField('脉络', body, 6);
-        if (cLine) lines.push(cLine);
+        lines.push('      脉络:');
+        for (const item of body.split('\n').filter(Boolean)) lines.push('        - ' + JSON.stringify(item));
       }
     }
     if (diyItems.length) {
@@ -1332,6 +1357,7 @@ export function renderSummaryStateSnapshot({
       if (validThreadId(t.prev_ref)) lines.push('    prev_ref: ' + t.prev_ref);
       lines.push(`    状态: ${t.status || '进行中'}`);
       if (t.participants?.length) lines.push(`    相关人: ${yamlInlineList(t.participants)}`);
+      if (t.record?.mutable_progress?.next_trigger) lines.push(yamlField('触发条件',t.record.mutable_progress.next_trigger,4,{stripFloors:false}));
       if (t.origin && t.progress && t.origin !== t.progress) {
         const oLine = yamlField('原始约定', t.origin, 4, { stripFloors: false });
         const pLine = yamlField('最新动向', t.progress, 4, { stripFloors: false });
@@ -1360,34 +1386,28 @@ export function renderSummaryStateSnapshot({
       lines.push(`  - 姓名: ${p.subject}`);
       if (p.roleLabel) lines.push(`    当前定位: ${p.roleLabel}`);
       for (const f of p.facts ?? []) {
-        if (f.historical) {
-          if (f.milestone && Number.isSafeInteger(f.floor)) {
-            const item = yamlField('as_of_' + f.floor + '_' + f.label,f.value,4,{stripFloors:false});
-            if (item) lines.push(item);
-          }
-          continue;
-        }
+        if (f.historical) continue;
         const fLine = yamlField(f.label, f.value, 4, { stripFloors: false });
         if (fLine) lines.push(fLine);
       }
     }
     parts.push(lines.join('\n'));
   }
-  const past = historicalFacts(existingCharacterFacts);
-  if (past) parts.push(past.trimStart());
   if (existingChronicles.length) {
-    const lines = ['既有主要人物经历脉络（本批有新经历、关系变化或旧约了结时顺着时间改写，无变动不用重写）:'];
+    const lines = ['既有主要人物经历脉络（有新进展只写追加经历，尚无脉络时请从早到晚写出经历脉络）:'];
     for (const ch of existingChronicles) {
       lines.push(`  - 姓名: ${ch.subject}`);
       if (ch.roleHint) lines.push(`    定位与篇幅参考: ${ch.roleHint}`);
+      if (ch.voice) lines.push(yamlField('说话习惯', ch.voice, 4, { stripFloors: false }));
       if (ch.chronicle) {
-        const cLine = yamlField('现有经历脉络', ch.chronicle, 4, { stripFloors: false });
-        if (cLine) lines.push(cLine);
+        lines.push('    现有经历脉络:');
+        for (const item of String(ch.chronicle).split('\n').filter(Boolean)) lines.push('      - ' + JSON.stringify(item));
       }
       if (ch.pendingUpdates?.length) {
         lines.push('    待并入的过往要点与已结伏笔:');
         for (const item of ch.pendingUpdates) {
-          lines.push(`      - ${String(item ?? '').trim()}`);
+          const clean = String(item ?? '').replace(/\s+/gu, ' ').trim();
+          if (clean) lines.push(`      - ${clean}`);
         }
       }
     }
@@ -1475,7 +1495,7 @@ function completeMemo2Text(input) {
         (!has('title','targetEvent') || !has('body'))) fail();
     if (['eventUpdates','microSummaries'].includes(section) &&
         has('status') && has('salience') && has('thread_ids') && !has('floors')) fail();
-    if (section === 'characterUpdates' && (!has('name') || !has('attributes','personaShift','innerLife','keyDialogues','chronicle','role','op','item_id','holder','kind'))) fail();
+    if (section === 'characterUpdates' && (!has('name') || !has('attributes','personaShift','innerLife','keyDialogues','chronicle','chronicleAppend','voice','role','op','item_id','holder','kind'))) fail();
     if (section === 'relationshipShifts' && (!has('pair') || !has('change','stage'))) fail();
     if (section === 'longThreads' && (!has('title','targetThread','thread_id','prev_ref') || (!has('immutable_anchor','mutable_progress','content') && !(has('status','op') && has('floors'))))) fail();
     if (section === 'diyUpdates' && !has('value')) fail();
@@ -1543,7 +1563,7 @@ function completeMemo2Text(input) {
     }
     if (dialogue && key === 'text') dialogue.text = true;
     const val = kv ? kv.val : line;
-    if (!kv && !dash && !(depth > lastDepth && ['body','summary','content','immutable_anchor','mutable_progress','text','infoGap','personaShift','innerLife','chronicle','change','title','context','value','attributes','stage'].includes(lastField))) fail('unexpected_continuation');
+    if (!kv && !dash && !(depth > lastDepth && ['body','summary','content','immutable_anchor','mutable_progress','text','infoGap','personaShift','innerLife','voice','chronicle','chronicleAppend','change','title','context','value','attributes','stage'].includes(lastField))) fail('unexpected_continuation');
     if (!val || /^#(?:\s|$)/.test(val) || BLOCK_HEADER.test(val)) {
       const isLiteralHeader = BLOCK_HEADER.test(val);
       const mustHaveValue = isLiteralHeader || ['body','title','text','summary','name','targetEvent','targetThread','pair','immutable_anchor','mutable_progress','content'].includes(key);

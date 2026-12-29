@@ -13,6 +13,7 @@ import {
   validateDraftBundle,
 } from './contracts.js';
 import { clone, isPlainObject, makeId, sha256, sha256Async, stableStringify } from './utils.js';
+import { projectPersonNames } from './roster-overrides.js';
 import { mergeEventDetails, exactEventDuplicate } from './event-consolidation.js';
 import {losslessStore,verifiedWrite,runStorageOperation} from './reliable-storage.js';
 
@@ -165,7 +166,10 @@ async function projectScope(repository,header,verifiedChunks,{includeOperations=
   }
   check();
   projectManualNoteKnowledge(records,controls);
-  for(const category of CATEGORIES)records[category]=records[category].filter(r=>!controls.deletedRecords?.[r.id]).map(r=>controls.edits?.[r.id]?{...r,...clone(controls.edits[r.id]),epistemicStatus:'user_asserted'}:r);
+  for(const category of CATEGORIES)records[category]=records[category].filter(r=>!controls.deletedRecords?.[r.id]).map(r=>{
+    const edit=controls.edits?.[r.id];
+    return projectPersonNames(edit?{...r,...clone(edit),epistemicStatus:'user_asserted'}:r,category,controls.renames);
+  });
   const eventIds=new Set(records.events.map(r=>r.id));
   records.awarenessChanges=records.awarenessChanges.filter(r=>[r.eventRef,...(r.eventRefs??[])].filter(Boolean).every(id=>eventIds.has(id)));
   const snapshot={scope:frozenScope,committedRevision:pointer.committedRevision,records,pointer,manifest};
@@ -546,7 +550,7 @@ export class MemoryRepository {
       check();const previous=await this._loadScope(frozen,{check}),keys=this._keys(frozen);
       check();
       const controls=clone(previous.manifest?.controls??{});
-      for(const key of ['operations','deletedRecords','edits','automation'])controls[key]={...controls[key],...clone(patch[key]??{})};
+      for(const key of ['operations','deletedRecords','edits','renames','automation'])controls[key]={...controls[key],...clone(patch[key]??{})};
       const revision=previous.committedRevision+1,operationId=makeId('memory-view');
       const manifest={schemaVersion:1,kind:'memory-manifest',scope:frozen,scopeKey:scopeKey(frozen),committedRevision:revision,chunks:previous.manifest?.chunks??[],controls,operationId,createdAt:this.now()};
       const manifestSha256=sha256(manifest),manifestRef=`${keys.manifestPrefix}-${revision}-${manifestSha256.slice(0,20)}`;

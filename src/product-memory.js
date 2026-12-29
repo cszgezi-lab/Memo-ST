@@ -426,7 +426,7 @@ export async function prepareRecallIndex(cache, cards, settings, { scopeKey, rev
   return cache.prepare(selected, { scopeKey, revision: { snapshot: revision, persona: settings.personaEnabled, performance: settings.performanceEnabled, knowledge: settings.knowledgeEnabled,journal:settings.journalEnabled,reading:settings.narrativeExtraction??'' }, k1: settings.bm25K1, b: settings.bm25B, signal });
 }
 
-export async function recallMemory(cards, query, settings, { reranker = null, signal, indexCache = null, scopeKey, revision, dictionary = null, focusQuery = query, sceneContext = '', dossierPeople = [], playerName = '', playerSpeaker = '', castingOverrides = {}, customModules = [], starredFloors = [], directoryOverrides = {}, excludeCardIds = null, includeDirectory = true, liveChat = null, deliveredState = null, triggeredCast = [], triggeredPairs = [], triggeredTopics = [] } = {}) {
+export async function recallMemory(cards, query, settings, { reranker = null, signal, indexCache = null, scopeKey, revision, dictionary = null, focusQuery = query, sceneContext = '', dossierPeople = [], playerName = '', playerSpeaker = '', castingOverrides = {}, directiveOverrides = {}, customModules = [], starredFloors = [], directoryOverrides = {}, excludeCardIds = null, includeDirectory = true, liveChat = null, deliveredState = null, triggeredCast = [], triggeredPairs = [], triggeredTopics = [] } = {}) {
   if (settings.sceneClock) settings = { ...settings, storyDate: settings.sceneClock.status === 'known' ? settings.sceneClock.date ?? '' : '' };
   throwIfAborted(signal);
   let index = null;
@@ -452,7 +452,7 @@ export async function recallMemory(cards, query, settings, { reranker = null, si
     triggeredTopics,
     dossierPeople,
     playerName: playerName || playerSpeaker,
-    castingOverrides,
+    castingOverrides, directiveOverrides,
     customModules,
     starredFloors,
     directoryOverrides,

@@ -1,5 +1,4 @@
 import {STHostAdapter} from './st-host-adapter.js';
-import {createSTWorldbookBridge} from './st-worldbook.js';
 
 import {initProductShell} from '../ui/product-view.js';
 import {ShiyiError} from './errors.js';
@@ -58,7 +57,7 @@ export async function initST({host=globalThis,importModule=url=>import(url),fetc
     if(!response.ok)throw new ShiyiError('无法核实酒馆版本，请刷新后重试。','ST_HOST_UNAVAILABLE');
     const {pkgVersion}=await response.json();check();assertSTHost(host,pkgVersion);
     if(host.document?.getElementById('memo-floating-layer'))throw new ShiyiError('已有Memo窗口，请只启用一个Memo版本。','ST_DUPLICATE_EDITION');
-    const [worldInfoModule,userModule]=await Promise.all([importModule('/scripts/world-info.js'),importModule('/scripts/user.js')]);
+    const userModule=await importModule('/scripts/user.js');
     check();
     const accountResponse=await liveFetch('/api/users/me',{headers:context.getRequestHeaders(),credentials:'same-origin',cache:'no-store',signal:abort.signal});check();
     if(!accountResponse.ok)throw new ShiyiError('无法确认当前酒馆账户，请重新登录后重试。','ST_ACCOUNT_UNAVAILABLE');
@@ -66,10 +65,8 @@ export async function initST({host=globalThis,importModule=url=>import(url),fetc
     check();
     if(typeof account.handle!=='string'||!account.handle||userModule.getCurrentUserHandle?.()!==account.handle)
       throw new ShiyiError('酒馆账户已变化，请刷新后重试。','ST_ACCOUNT_CHANGED');
-    const getContext=()=>host.SillyTavern?.getContext?.()??host.getContext?.();
     const getAccountId=()=>userModule.getCurrentUserHandle();
-    const bridge=createSTWorldbookBridge({context:getContext,worldInfoModule,fetchImpl:liveFetch});
-    const facade=createSTHostFacade(host,bridge);
+    const facade=createSTHostFacade(host);
     const rawAdapter=new STHostAdapter(facade,{fetchImpl:liveFetch,getAccountId,nativeHost:host,deviceStorage:host.localStorage,locks:host.navigator?.locks});
     await rawAdapter.ready();check();
     const adapter=createMemoHostAdapter(rawAdapter,{edition:'st',disposeUnderlying:true});

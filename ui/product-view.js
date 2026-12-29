@@ -1,7 +1,5 @@
 import {mountMemoryArchive} from './product-memory-archive.js';
 import { createProductApplication } from '../src/product-application.js';
-import {dynamicPersonaHTML,mountDynamicPersona} from './product-dynamic-persona.js';
-import { personaBatchKey } from '../src/dynamic-persona.js';
 import { characterJournalHTML,mountCharacterJournal } from './product-character-journal.js';
 import { frameScheduler, readViewState, reconcileMemoryList } from '../src/product-view-scheduling.js';
 import { memoryListHTML,memoryPage } from './product-management.js';
@@ -33,18 +31,18 @@ import {qualityPanelHTML,mountQualityView} from './product-quality-view.js';
 import {peopleHTML,mountPeopleView} from './product-people-view.js';
 import {extractionHTML,mountExtractionView} from './product-extraction-view.js';
 import {taskMonitorHTML,mountTaskMonitor} from './product-task-monitor.js';
-import {resumeButton,pendingPersonaKeys,phoneHomeHTML,paintPhoneHome,UI_PRODUCT_LABEL,homeBatchTarget} from './product-phone-home.js';
+import {resumeButton,phoneHomeHTML,paintPhoneHome,UI_PRODUCT_LABEL,homeBatchTarget} from './product-phone-home.js';
 import {paintPlannedBatchPreview} from './product-batch-list.js';
 import {memo2TimelineHTML,mountMemo2Timeline,eventDirectoryHTML,mountEventDirectory,longThreadsHTML,mountLongThreads} from './product-memo2-timeline.js';
 import {mountFloorStarButtons} from './product-floor-stars.js';
 
 const ID='memo-product-shell';
 const NAV=['home','memory','people','recall','log','modules'];
-const PAGE_GROUP=page=>['people','dialogue','diary','persona-profiles'].includes(page)?'people':['recall','current'].includes(page)?'recall':page==='merge'?'memory':NAV.includes(page)?page:'modules';
-const PAGE_LABELS={recall:'召回与注入',dictionary:'召回字典',retrieval:'检索策略',injection:'注入方式',current:'本轮记忆',merge:'事件合并',api:'API 与模型',world:'世界与知识库',compatibility:'变量与剧情日期',settings:'数据与备份',assistant:'配置助手',log:'运行日志',dialogue:'人物语料',diary:'人物日记','persona-profiles':'动态人设档案','dynamic-persona':'人设更新设置'};
+const PAGE_GROUP=page=>['people','dialogue','diary'].includes(page)?'people':['recall','current'].includes(page)?'recall':page==='merge'?'memory':NAV.includes(page)?page:'modules';
+const PAGE_LABELS={recall:'召回与注入',dictionary:'召回字典',retrieval:'检索策略',injection:'注入方式',current:'本轮记忆',merge:'事件合并',api:'API 与模型',world:'世界与知识库',compatibility:'变量与剧情日期',settings:'数据与备份',assistant:'配置助手',log:'运行日志',dialogue:'人物语料',diary:'人物日记'};
 
 export function memoryRetrospectiveHTML(){
- return `<div class="memo-summary-settings" data-memory-retrospective><div class="memo-actions"><button type="button" data-memory-retrospective-start aria-describedby="memo-memory-retrospective-status">复盘记忆</button><button type="button" data-memory-retrospective-stop hidden>停止复盘</button><button type="button" data-memory-retrospective-undo hidden>撤销本次修复</button></div><p class="memo-help" id="memo-memory-retrospective-status" data-memory-retrospective-status role="status" aria-live="polite" aria-atomic="true">检查当前聊天已保存的记忆与人设，沿用主总结模型。</p><details class="memo-summary-settings" data-memory-retrospective-results hidden><summary>复盘结果</summary><div class="memo-help" data-memory-retrospective-result-list></div></details></div>`;
+ return `<div class="memo-summary-settings" data-memory-retrospective><div class="memo-actions"><button type="button" data-memory-retrospective-start aria-describedby="memo-memory-retrospective-status">复盘记忆</button><button type="button" data-memory-retrospective-stop hidden>停止复盘</button><button type="button" data-memory-retrospective-undo hidden>撤销本次修复</button></div><p class="memo-help" id="memo-memory-retrospective-status" data-memory-retrospective-status role="status" aria-live="polite" aria-atomic="true">检查当前聊天已保存的记忆，沿用主总结模型。</p><details class="memo-summary-settings" data-memory-retrospective-results hidden><summary>复盘结果</summary><div class="memo-help" data-memory-retrospective-result-list></div></details></div>`;
 }
 
 export function mountMemoryRetrospective({panel,app,run}){
@@ -52,7 +50,7 @@ export function mountMemoryRetrospective({panel,app,run}){
  let inFlight=false;
  function paint(s){
   if(!start)return;
-  const review=s.memoryRetrospective??{},running=review.status==='running',busy=inFlight||Boolean(s.busy)||Boolean(s.dynamicPersona?.busy),resume=['paused','failed'].includes(review.status);
+  const review=s.memoryRetrospective??{},running=review.status==='running',busy=inFlight||Boolean(s.busy),resume=['paused','failed'].includes(review.status);
   start.disabled=running||busy||!s.chatReady;
   start.textContent=running?'正在复盘…':resume?'继续复盘':'复盘记忆';
   start.setAttribute('aria-busy',String(running||inFlight));
@@ -60,12 +58,12 @@ export function mountMemoryRetrospective({panel,app,run}){
   undo.hidden=!review.canUndo;undo.disabled=running||busy||!s.chatReady;
   const count=value=>Math.max(0,Number.isFinite(Number(value))?Math.floor(Number(value)):0);
   const progress=Number(review.total)>0?`已检查 ${count(review.scanned)}/${count(review.total)} 条 · 已修复 ${count(review.repaired)} 条${count(review.unresolved)?` · 待确认 ${count(review.unresolved)} 条`:''}`:'';
-  const message=review.message||({running:'正在检查已保存的记录。',paused:'复盘已停止，可继续未完成部分。',failed:'复盘未完成，可再次点击继续。',completed:'本次复盘完成。'}[review.status])||(s.chatReady?'检查当前聊天已保存的记忆与人设，沿用主总结模型。':'打开聊天后可复盘已保存的记录。');
+  const message=review.message||({running:'正在检查已保存的记录。',paused:'复盘已停止，可继续未完成部分。',failed:'复盘未完成，可再次点击继续。',completed:'本次复盘完成。'}[review.status])||(s.chatReady?'检查当前聊天已保存的记忆，沿用主总结模型。':'打开聊天后可复盘已保存的记录。');
   const text=[message,progress].filter(Boolean).join(' ');if(status.textContent!==text)status.textContent=text;
   const issues=(review.issues??[]).filter(issue=>issue.kind!=='coexist'),repairs=review.repairs??[];
   if(results){results.hidden=!issues.length&&!repairs.length;if(results.open){
-   const cards=new Map((s.cards??[]).map(card=>[card.id,card])),personas=new Map((s.dynamicPersona?.profiles??[]).map(profile=>[`persona:${profile.id??profile.name}`,profile.name]));
-   const title=(id,fallback)=>fallback||(!id?'':cards.has(id)?recordTitle(cards.get(id)):personas.has(id)?`${personas.get(id)}的人设`:id);
+   const cards=new Map((s.cards??[]).map(card=>[card.id,card]));
+   const title=(id,fallback)=>fallback||(!id?'':cards.has(id)?recordTitle(cards.get(id)):id);
    const pair=(ids,titles=[])=>ids.map((id,i)=>title(id,titles[i])).filter(Boolean).join(' → ');
    const html=[...issues.map(issue=>`<p><b>待确认</b> ${esc(issue.description??issue.reason??'需要核对记录')}<br>${esc(pair(issue.referenceIds??issue.recordIds??[],issue.titles))}</p>`),...repairs.map(repair=>`<p><b>已转为历史</b> ${esc(pair([repair.oldId,repair.newId],[repair.oldTitle,repair.newTitle]))}<br>${esc(repair.reason??'')}</p>`)].join('');
    if(resultList.innerHTML!==html)resultList.innerHTML=html;
@@ -84,8 +82,8 @@ export function mountMemoryRetrospective({panel,app,run}){
 }
 
  function summaryModulesHTML(){
-  return ['memory','persona'].map(kind=>{
-    return `<section class="memo-summary-module" data-summary-module="${kind}" id="memo-phone-panel-${kind}" role="tabpanel" aria-labelledby="memo-phone-tab-${kind}" ${kind==='persona'?'hidden':''}>
+  return ['memory'].map(kind=>{
+    return `<section class="memo-summary-module" data-summary-module="${kind}" id="memo-phone-panel-${kind}" role="tabpanel" aria-labelledby="memo-phone-tab-${kind}" >
     <div class="memo-workflow-progress" hidden><progress data-summary-progress max="100" value="0" aria-label="已保存覆盖进度"></progress><span data-summary-percent>0%</span></div>
     <div class="memo-module-meta">
       <div class="memo-module-head"><b data-summary-title hidden></b><span class="memo-tag" data-summary-state></span></div>
@@ -98,12 +96,9 @@ export function mountMemoryRetrospective({panel,app,run}){
       <button type="button" class="primary" data-summary-next-batch>总结下一批</button>
       <details class="memo-workflow-more memo-context-more" data-workflow-more="${kind}"><summary>更多</summary><div class="memo-workflow-secondary memo-context-actions">
       <button type="button" data-summary-pause>暂停</button>
-      ${kind==='persona'?'<button type="button" data-persona-resume-auto hidden>继续自动</button><div data-persona-plan-actions hidden><button type="button" data-persona-resume-batches hidden>继续队列</button><button type="button" data-persona-pause-batches hidden>暂停队列</button><button type="button" data-persona-discard-plan>清空队列</button></div>':''}
       <div data-workflow-manual-slot="${kind}"></div></div></details>
     </div>
-    ${kind==='persona'?'<p class="memo-summary-settings memo-help" data-persona-task-status role="status" aria-live="polite"></p>':''}
     ${kind==='memory'?`<details class="memo-summary-settings" data-summary-memory-batches><summary>总结批次 <small data-summary-batch-count></small></summary><div data-planned-batches="memory"></div>${batchManagementHTML()}</details>`:''}
-    ${kind==='persona'?`<details class="memo-summary-settings" data-summary-persona-batches><summary>人设批次 <small data-persona-batch-count></small></summary>${resumeButton('persona')}<div data-planned-batches="persona"></div><div class="memo-batch-selection" data-persona-batch-selection><div class="memo-batch-selection-top"><button type="button" data-persona-select-toggle aria-pressed="false" aria-expanded="false">多选批次</button><button type="button" data-persona-clear-queue hidden>清空待执行队列</button><div class="memo-batch-selection-header" data-persona-selection-header hidden><strong data-persona-selected-count role="status" aria-live="polite"></strong><button type="button" data-persona-select-page>全选本页</button><button type="button" data-persona-clear-selection>清空</button></div></div><div class="memo-batch-selection-toolbar" data-persona-selection-toolbar role="group" aria-label="所选人设批次操作" hidden><div class="memo-batch-selection-actions"><button type="button" class="memo-primary" data-persona-bulk="regenerate">按顺序重生</button><button type="button" data-persona-bulk="retry">重试所选</button><button type="button" data-persona-bulk="delete">删除所选</button></div></div></div><p class="memo-help" data-persona-batch-hint>每批按楼层顺序推进，前批演进的动态人设自动传递给后批；点开批次可看各角色明细，或直接重试、重生、删除。</p><div data-persona-batch-rows></div><div class="memo-batch-pagination" data-persona-batch-pagination><button type="button" data-persona-batch-prev>上一页</button><span data-persona-batch-page></span><button type="button" data-persona-batch-next>下一页</button></div></details>`:''}
     <p class="memo-help" data-summary-legend></p>
   </section>`;}).join('');
 }
@@ -112,7 +107,7 @@ export function productShellHTML(){
  <div class="memo-top"><span data-scope>尚未打开聊天</span></div><p role="status" aria-live="polite" class="memo-status" data-status>连接一个模型，就可以开始整理故事。</p>
 
  <div class="memo-page-context" data-page-context hidden><button type="button" data-page-back>返回</button><span data-page-title></span></div>
- ${phoneHomeHTML()}<details class="memo-card memo-home-task-center" data-home-task-center hidden><summary data-home-drawer-title>当前任务</summary><button type="button" data-home-drawer-close aria-label="收起当前任务">收起</button><div data-home-task-monitor></div><div data-home-workflow-body></div><details class="memo-option-group" data-home-memory-manual><summary>手动整理记忆</summary></details><details class="memo-option-group" data-home-persona-manual><summary>手动更新人物</summary></details></details><section data-view="tasks" hidden>${taskMonitorHTML()}</section>
+ ${phoneHomeHTML()}<details class="memo-card memo-home-task-center" data-home-task-center hidden><summary data-home-drawer-title>当前任务</summary><button type="button" data-home-drawer-close aria-label="收起当前任务">收起</button><div data-home-task-monitor></div><div data-home-workflow-body></div><details class="memo-option-group" data-home-memory-manual><summary>手动整理记忆</summary></details></details><section data-view="tasks" hidden>${taskMonitorHTML()}</section>
  <section data-view="memory" class="memo-memory-reading" hidden><header class="memo-memory-header" hidden><h3>记忆</h3><div class="memo-memory-header-actions"><button type="button" data-page="dictionary">字典</button><details class="memo-inline-menu memo-memory-more" data-memory-more><summary>更多</summary><div class="memo-actions"><button type="button" data-page="recall">召回与注入</button><button type="button" data-page="merge">事件合并</button>${button('refresh','刷新')}</div><details class="memo-add-memory" data-add-memory-inline><summary>新增记忆</summary><div data-add-memory-body></div></details></details></div></header>
  <div data-quick-slot="memory">${quickMemoryHTML()}</div>
  <div class="memo-subtabs" data-memory-subtabs role="tablist" aria-label="剧情记忆视图"><button type="button" data-memory-subtab="timeline" class="active" aria-selected="true">时间线</button><button type="button" data-memory-subtab="directory" aria-selected="false">速查</button><button type="button" data-memory-subtab="threads" aria-selected="false">长期伏笔</button></div>
@@ -129,8 +124,8 @@ export function productShellHTML(){
  <details class="memo-memory-tools memo-card" data-memory-tools hidden><summary>记忆工具</summary>${qualityPanelHTML()}${memoryEditorHTML()}</details>
  </div>
  </section>
- <div data-summary-overview hidden><div class="memo-phone-workflows" data-phone-workflows role="tablist" aria-label="总结类型"><button type="button" id="memo-phone-tab-memory" data-phone-workflow="memory" role="tab" aria-selected="true" aria-controls="memo-phone-panel-memory"><b>记忆</b><small data-phone-workflow-status="memory" hidden></small></button><button type="button" id="memo-phone-tab-persona" data-phone-workflow="persona" role="tab" aria-selected="false" aria-controls="memo-phone-panel-persona"><b>人设</b><small data-phone-workflow-status="persona" hidden></small></button></div><div data-summary-modules>${summaryModulesHTML()}</div><details class="memo-card memo-summary-utilities"><summary>复盘与进度检查</summary><div class="memo-feature-switches" aria-label="启用功能"><button type="button" data-feature="memory" aria-pressed="false" aria-describedby="memo-memory-feature-status">记忆功能</button><span id="memo-memory-feature-status" data-feature-status="memory" class="memo-sr-only">未启用</span><button type="button" data-feature="persona" aria-pressed="false" aria-describedby="memo-persona-feature-status">动态人设</button><span id="memo-persona-feature-status" data-feature-status="persona" class="memo-sr-only">未启用</span></div><button type="button" data-action="auto-inspect">检查进度</button>${memoryRetrospectiveHTML()}<details class="memo-summary-settings memo-tag-settings" data-tag-settings><summary>标签管理</summary>${extractionHTML({embedded:true})}</details></details></div>
- <details class="memo-card" data-record-tools hidden><summary>记忆更新设置</summary><div class="memo-record-tabs" hidden><button type="button" data-record-tab="compose" class="active">手动总结</button><button type="button" data-record-tab="automatic">自动总结</button><button type="button" data-record-tab="presets">主总结设置</button><button type="button" data-record-tab="dynamic-persona">人设更新设置</button></div>
+ <div data-summary-overview hidden><div class="memo-phone-workflows" data-phone-workflows role="tablist" aria-label="总结类型"><button type="button" id="memo-phone-tab-memory" data-phone-workflow="memory" role="tab" aria-selected="true" aria-controls="memo-phone-panel-memory"><b>记忆</b><small data-phone-workflow-status="memory" hidden></small></button></div><div data-summary-modules>${summaryModulesHTML()}</div><details class="memo-card memo-summary-utilities"><summary>复盘与进度检查</summary><div class="memo-feature-switches" aria-label="启用功能"><button type="button" data-feature="memory" aria-pressed="false" aria-describedby="memo-memory-feature-status">记忆功能</button><span id="memo-memory-feature-status" data-feature-status="memory" class="memo-sr-only">未启用</span></div><button type="button" data-action="auto-inspect">检查进度</button>${memoryRetrospectiveHTML()}<details class="memo-summary-settings memo-tag-settings" data-tag-settings><summary>标签管理</summary>${extractionHTML({embedded:true})}</details></details></div>
+ <details class="memo-card" data-record-tools hidden><summary>记忆更新设置</summary><div class="memo-record-tabs" hidden><button type="button" data-record-tab="compose" class="active">手动总结</button><button type="button" data-record-tab="automatic">自动总结</button><button type="button" data-record-tab="presets">主总结设置</button></div>
  <section data-view="recording" hidden><div data-record-panel="compose"><div class="memo-card"><h4>手动总结</h4>${field('总结范围','<select data-range-mode><option value="recent">最近 N 楼</option><option value="range">指定起止楼层</option></select>')}<div data-range-fields="recent">${field('最近多少楼','<input type="number" min="1" max="100000" value="8" data-count>')}<p class="memo-help">最后一楼为 20、填 10，即整理 11–20。</p></div><div data-range-fields="range" hidden><div class="memo-grid">${field('从哪一楼','<input type="number" min="0" data-start placeholder="与聊天楼号相同" disabled>')}${field('到哪一楼','<input type="number" min="0" data-end placeholder="包含结束楼" disabled>')}</div></div>${field('每批楼数','<input type="number" min="1" max="200" value="10" data-batch-size>')}<p class="memo-help" data-summary-selection role="status"></p><p class="memo-help" data-summary-queued role="status" hidden></p>${field('侧重点','<textarea rows="3" data-focus placeholder="选填，按侧重点覆盖整理所选楼层；留空沿用长期记录偏好"></textarea>')}<div class="memo-actions">${button('sequential-summary','顺序总结',true)}${button('stop','停止')}</div><p class="memo-help memo-extraction-shortcut">楼层含思维链、状态栏或外语标签？<button type="button" class="memo-inline-link" data-page="extraction">打开标签管理快速过滤</button></p></div>${settingsSection('recording')}${button('save-settings','保存总结设置',true)}</div><div data-record-panel="automatic" hidden>${settingsSection('automatic')}</div><div data-record-panel="presets" hidden>${summaryPresetsHTML()}</div></section>
  </details><section data-view="merge" hidden>${mergeManagementHTML()}</section>
  <section data-view="current" hidden><h3>本轮记忆</h3><p class="memo-help">本地预览不发送模型请求。重排仅在启用且实际使用时调用。</p>${field('当前剧情查询','<textarea rows="3" data-query></textarea>')}${button('preview','预览本地召回',true)}${button('preview-online','按已启用接口试召回')}<div data-preview></div><h3>最近一次请求准备</h3><div data-actual><p class="memo-empty">尚未向宿主请求加入记忆。</p></div></section>
@@ -138,10 +133,9 @@ export function productShellHTML(){
  <section data-view="api" hidden><h3>API 与模型</h3><p class="memo-help">所有聊天共用，无需打开聊天即可配置、拉取模型和测试连接。</p>${apiSettingsHTML()}${button('save-settings','保存 API 设置',true)}</section>
  ${recallSectionsHTML()}
  ${characterJournalHTML()}
- ${dynamicPersonaHTML()}
  ${peopleHTML()}
  <section data-view="log" class="memo-page-template" hidden><header class="memo-template-heading"><h3>日志</h3><p>查看任务进度、处理结果和异常。</p></header><div data-log-view>${runtimeLogHTML()}</div></section>
- <section data-view="modules" class="memo-page-template" hidden><header class="memo-template-heading"><h3>设置</h3><p>模型、更新规则与数据管理。</p></header><div class="memo-tool-list">${[['api','API 与模型','总结、人设、重排各自的连接'],['injection','注入方式','调整实际发给 AI 的记忆'],['retrieval','检索策略','关键词、重排'],['world','世界与知识库','导入、编辑资料与自动建索引'],['compatibility','变量与剧情日期','只读变量、日期来源与兼容选项'],['settings','数据与备份','备份、回收站与版本'],['assistant','配置助手','按需生成配置方案'],['log','运行日志','查看失败原因与恢复记录']].map(([key,title,help],i)=>`<button type="button" data-page="${key}"><span class="memo-tool-number">0${i+1}</span><span><strong>${title}</strong><small>${help}</small></span><span aria-hidden="true">›</span></button>`).join('')}</div><details class="memo-card memo-update-settings" data-update-settings><summary>更新设置</summary><div data-update-memory-settings></div><div data-update-persona-settings></div><details class="memo-option-group" data-update-feature-settings><summary>功能开关与标签</summary><div data-update-feature-body></div></details></details></section>
+ <section data-view="modules" class="memo-page-template" hidden><header class="memo-template-heading"><h3>设置</h3><p>模型、更新规则与数据管理。</p></header><div class="memo-tool-list">${[['api','API 与模型','总结与重排的连接'],['injection','注入方式','调整实际发给 AI 的记忆'],['retrieval','检索策略','关键词、重排'],['world','世界与知识库','导入、编辑资料与自动建索引'],['compatibility','变量与剧情日期','只读变量、日期来源与兼容选项'],['settings','数据与备份','备份、回收站与版本'],['assistant','配置助手','按需生成配置方案'],['log','运行日志','查看失败原因与恢复记录']].map(([key,title,help],i)=>`<button type="button" data-page="${key}"><span class="memo-tool-number">0${i+1}</span><span><strong>${title}</strong><small>${help}</small></span><span aria-hidden="true">›</span></button>`).join('')}</div><details class="memo-card memo-update-settings" data-update-settings><summary>更新设置</summary><div data-update-memory-settings></div><details class="memo-option-group" data-update-feature-settings><summary>功能开关与标签</summary><div data-update-feature-body></div></details></details></section>
  <section data-view="injection" hidden><h3>注入</h3>${settingsSection('injection')}${button('save-settings','保存注入设置',true)}<button type="button" data-page="current">查看本轮记忆与召回预览</button></section>
  <section data-view="retrieval" hidden><h3>检索</h3>${settingsSection('retrieval')}<div class="memo-actions">${button('save-settings','保存检索设置',true)}</div></section>
  <section data-view="world" hidden><h3>世界与知识库</h3><p class="memo-help">导入原始资料，自动生成用于检索的字典和索引；资料不等于本聊天的已发生事件或角色知情。</p>${knowledgeImportHTML()}<details class="memo-card"><summary>知识库设置</summary>${settingsSection('world')}${button('save-settings','保存知识库设置',true)}</details></section>
@@ -159,7 +153,7 @@ export function initProductShell({documentRef=globalThis.document,host=globalThi
  // Move the original dictionary and its settings exactly once. Matching,
  // editing and aliases keep the existing nodes and their original writers.
  const settingsRoot=$('[data-view="modules"]'),settingsTiles=new Map([...settingsRoot.querySelectorAll('.memo-tool-list>[data-page]')].map(n=>[n.dataset.page,n]));
- const settingsGroups=[['connections','模型与连接','日常总结、动态人设、重排',['api','assistant']],['updates','预设与更新规则','总结与人设预设',[]],['tags','标签管理','按标签名或快捷模板过滤非正文',[]],['recall','召回与注入','检索方式、重排与字典',['retrieval','injection']],];
+ const settingsGroups=[['connections','模型与连接','日常总结与重排',['api','assistant']],['updates','预设与更新规则','总结预设',[]],['tags','标签管理','按标签名或快捷模板过滤非正文',[]],['recall','召回与注入','检索方式、重排与字典',['retrieval','injection']],];
  const settingsDirectory=documentRef.createElement('div');settingsDirectory.className='memo-settings-directory';
  for(const [key,title,caption,pages]of settingsGroups){const group=documentRef.createElement('details');group.className='memo-person-category memo-settings-category';group.dataset.settingsCategory=key;group.innerHTML='<summary><span>'+title+'</span><small>'+caption+'</small></summary><div class="memo-person-category-body"><div class="memo-tool-list"></div></div>';const list=group.querySelector('.memo-tool-list');for(const page of pages){let tile=settingsTiles.get(page);if(!tile){tile=documentRef.createElement('button');tile.type='button';tile.dataset.page=page;tile.innerHTML='<span><strong>' + PAGE_LABELS[page] + '</strong><small>打开设置</small></span><span aria-hidden="true">›</span>';}list.append(tile);}settingsDirectory.append(group);}
  settingsRoot.querySelector(':scope>.memo-tool-list').remove();settingsRoot.querySelector('header').after(settingsDirectory);
@@ -168,24 +162,24 @@ export function initProductShell({documentRef=globalThis.document,host=globalThi
  const tagOwner=settingsRoot.querySelector('[data-settings-category="tags"]'),tagForm=$('[data-tag-settings]');tagOwner.querySelector('.memo-tool-list').remove();tagOwner.querySelector(':scope>.memo-person-category-body').append(tagForm);tagForm.open=true;tagForm.querySelector(':scope>summary').hidden=true;tagForm.classList.add('memo-tag-working-form');
  tagOwner.addEventListener('toggle',()=>{if(tagOwner.open){fill({apiOnly:true});extractionView?.paint(readViewState(app));}});
  const tagPreview=$('[data-extraction-preview-panel]'),tagPreviewSummary=tagPreview.querySelector(':scope>summary'),tagPreviewButton=documentRef.createElement('button');tagPreviewButton.type='button';tagPreviewButton.className='memo-section-button';tagPreviewButton.textContent=tagPreviewSummary.textContent;tagPreviewButton.setAttribute('aria-expanded','false');tagPreviewSummary.textContent='';tagPreviewSummary.append(tagPreviewButton);tagPreviewButton.addEventListener('click',e=>{e.preventDefault();tagPreview.open=!tagPreview.open;tagPreviewButton.setAttribute('aria-expanded',String(tagPreview.open));});
- const apiSection=$('[data-view="api"]'),apiOwner=$('[data-settings-category="connections"]');apiOwner.querySelector('summary small').textContent='日常总结、动态人设、重排';apiOwner.querySelector('.memo-tool-list').hidden=true;apiOwner.querySelector(':scope>.memo-person-category-body').append(apiSection);apiSection.classList.add('memo-inline-api');
+ const apiSection=$('[data-view="api"]'),apiOwner=$('[data-settings-category="connections"]');apiOwner.querySelector('summary small').textContent='日常总结与重排';apiOwner.querySelector('.memo-tool-list').hidden=true;apiOwner.querySelector(':scope>.memo-person-category-body').append(apiSection);apiSection.classList.add('memo-inline-api');
  const apiTabs=documentRef.createElement('div');apiTabs.className='memo-api-tabs';apiTabs.dataset.apiTabs='';const apiEditors=documentRef.createElement('div');apiEditors.dataset.apiEditors='';apiSection.prepend(apiTabs,apiEditors);
- for(const [kind,title]of [['summary','日常总结'],['dynamicPersona','动态人设'],['rerank','重排']]){const card=$('[data-api-card="'+kind+'"]'),b=documentRef.createElement('button');b.type='button';b.dataset.apiTab=kind;b.setAttribute('aria-expanded','false');b.innerHTML='<strong>'+title+'</strong><small data-api-tab-model="'+kind+'"></small>';apiTabs.append(b);apiEditors.append(card);card.hidden=true;card.open=true;card.querySelector(':scope>summary').hidden=true;b.addEventListener('click',()=>{const opening=card.hidden;for(const n of apiEditors.children)n.hidden=true;for(const t of apiTabs.children)t.setAttribute('aria-expanded','false');card.hidden=!opening;b.setAttribute('aria-expanded',String(opening));if(opening){fill({apiOnly:true});paintApiConnectionSummaries(panel,readViewState(app));}});}
+ for(const [kind,title]of [['summary','日常总结'],['rerank','重排']]){const card=$('[data-api-card="'+kind+'"]'),b=documentRef.createElement('button');b.type='button';b.dataset.apiTab=kind;b.setAttribute('aria-expanded','false');b.innerHTML='<strong>'+title+'</strong><small data-api-tab-model="'+kind+'"></small>';apiTabs.append(b);apiEditors.append(card);card.hidden=true;card.open=true;card.querySelector(':scope>summary').hidden=true;b.addEventListener('click',()=>{const opening=card.hidden;for(const n of apiEditors.children)n.hidden=true;for(const t of apiTabs.children)t.setAttribute('aria-expanded','false');card.hidden=!opening;b.setAttribute('aria-expanded',String(opening));if(opening){fill({apiOnly:true});paintApiConnectionSummaries(panel,readViewState(app));}});}
  for(const node of $$('.memo-inline-api>h3,.memo-inline-api>.memo-help'))node.hidden=true;
  $('[data-api-connections]').hidden=true;
  for(const summary of $$('[data-settings-category]>summary,[data-recall-manager]>summary,[data-current-recall]>summary,[data-recall-module="dictionary"]>summary')){const owner=summary.parentElement,trigger=documentRef.createElement('button');trigger.type='button';trigger.className='memo-section-button';trigger.setAttribute('aria-expanded',String(owner.open));trigger.append(...summary.childNodes);summary.append(trigger);trigger.addEventListener('click',event=>{event.preventDefault();owner.open=!owner.open;trigger.setAttribute('aria-expanded',String(owner.open));});owner.addEventListener('toggle',()=>trigger.setAttribute('aria-expanded',String(owner.open)));}
- const apiBudgetKeys={summary:['summaryRequestMode','inputBudgetUnits','outputBudgetUnits','chatRequestsPerMinute','summaryDeadlineMs','deadlineMs'],dynamicPersona:['dynamicPersonaInputUnits','dynamicPersonaOutputTokens','dynamicPersonaDeadlineMs'],rerank:[]};
+ const apiBudgetKeys={summary:['summaryRequestMode','inputBudgetUnits','outputBudgetUnits','chatRequestsPerMinute','summaryDeadlineMs','deadlineMs'],rerank:[]};
  for(const [kind,keys]of Object.entries(apiBudgetKeys)){const grid=documentRef.createElement('div');grid.className='memo-api-budgets';grid.dataset.apiBudgets=kind;$('[data-api-card="'+kind+'"] .memo-api-editor').append(grid);for(const key of keys){const field=$('[data-setting="'+key+'"]')?.closest('label');if(field)grid.append(field);}}
- for(const [key,label]of [['inputBudgetUnits','输入预算'],['outputBudgetUnits','回复上限'],['chatRequestsPerMinute','RPM'],['summaryDeadlineMs','总结超时（毫秒）'],['deadlineMs','连接超时（毫秒）'],['dynamicPersonaInputUnits','输入预算'],['dynamicPersonaOutputTokens','回复上限'],['dynamicPersonaDeadlineMs','超时（毫秒）']]){const span=$('[data-setting="'+key+'"]')?.closest('label')?.querySelector('span');if(span)span.textContent=label;}
+ for(const [key,label]of [['inputBudgetUnits','输入预算'],['outputBudgetUnits','回复上限'],['chatRequestsPerMinute','RPM'],['summaryDeadlineMs','总结超时（毫秒）'],['deadlineMs','连接超时（毫秒）']]){const span=$('[data-setting="'+key+'"]')?.closest('label')?.querySelector('span');if(span)span.textContent=label;}
  apiSection.querySelector(':scope>[data-action="save-settings"]')?.remove();
  for(const grid of $$('[data-api-budgets]')){const actions=grid.parentElement.querySelector(':scope>.memo-actions');if(actions)actions.before(grid);}
- for(const [selector,title]of [['[data-setting="autoSummaryEvery"]','每批楼数'],['[data-setting="autoKeepRecent"]','保留楼数'],['[data-auto-start]','起算楼层'],['[data-setting="dynamicPersonaEvery"]','每批楼数'],['[data-setting="dynamicPersonaKeepRecent"]','保留楼数'],['[data-persona-start]','起算楼层']]){const label=$(selector)?.closest('label')?.querySelector('span');if(label)label.textContent=title;}
- for(const node of $$('[data-action="auto-save"],[data-persona-save]'))node.textContent='保存';
+ for(const [selector,title]of [['[data-setting="autoSummaryEvery"]','每批楼数'],['[data-setting="autoKeepRecent"]','保留楼数'],['[data-auto-start]','起算楼层']]){const label=$(selector)?.closest('label')?.querySelector('span');if(label)label.textContent=title;}
+ for(const node of $$('[data-action="auto-save"]'))node.textContent='保存';
  const memoryDictionary=$('[data-memory-dictionary]'),dictionarySection=$('[data-view="dictionary"]');
  if(dictionarySection&&$('[data-memory-dictionary-body]'))$('[data-memory-dictionary-body]').append(dictionarySection);
  // Keep each working form and its writers singular. Task actions live on the
  // overview; persistent update configuration belongs to the settings directory.
- const unifiedPages={memory:{page:1,size:50},persona:{page:1,size:50}},nearUpdateNodes=new Map();
+ const unifiedPages={memory:{page:1,size:50}},nearUpdateNodes=new Map();
  const homeTaskCenter=$('[data-home-task-center]'),updateSettings=$('[data-update-settings]');
  memoryDictionary.hidden=true;
  const recallSettingsGroup=settingsRoot.querySelector('[data-settings-category="recall"]');recallSettingsGroup.querySelector('.memo-tool-list').remove();
@@ -225,10 +219,10 @@ export function initProductShell({documentRef=globalThis.document,host=globalThi
  for(const b of $$('[data-recall-save]'))b.addEventListener('click',()=>void run(()=>savePatch(collect($('[data-recall-parameters="'+b.dataset.recallSave+'"]'))),{name:'save-settings',button:b}));
  for(const module of $$('[data-recall-module]'))module.addEventListener('toggle',()=>{if(module.open){fill({apiOnly:true});painting.flush();}});
  $('[data-view="modules"]').append($('.memo-summary-utilities'));$('.memo-summary-utilities').hidden=true;
- for(const kind of ['memory','persona']){
-  const detail=$(kind==='memory'?'[data-summary-memory-batches]':'[data-summary-persona-batches]'),grid=documentRef.createElement('div');grid.className='memo-unified-batch-grid';grid.dataset.unifiedBatches=kind;detail.querySelector('summary').after(grid);
-  const rows=$(kind==='memory'?'[data-batches]':'[data-persona-batch-rows]');if(kind==='memory')rows.dataset.unifiedAll='true';grid.append(rows,$('[data-planned-batches="'+kind+'"]'));
-  grid.before($(kind==='memory'?'[data-batch-selection]':'[data-persona-batch-selection]'));
+ for(const kind of ['memory']){
+  const detail=$('[data-summary-memory-batches]'),grid=documentRef.createElement('div');grid.className='memo-unified-batch-grid';grid.dataset.unifiedBatches=kind;detail.querySelector('summary').after(grid);
+  const rows=$('[data-batches]');if(kind==='memory')rows.dataset.unifiedAll='true';grid.append(rows,$('[data-planned-batches="'+kind+'"]'));
+  grid.before($('[data-batch-selection]'));
   detail.querySelector('summary').after(detail.querySelector('[data-resume-sequential]'));
   const pager=documentRef.createElement('div');pager.className='memo-unified-pagination';pager.dataset.unifiedPager=kind;pager.innerHTML='<label>每页 <select aria-label="每页批次数"><option>10</option><option>20</option><option selected>50</option></select></label><button type="button" data-unified-prev aria-label="上一页">‹</button><span data-unified-page role="status"></span><button type="button" data-unified-next aria-label="下一页">›</button>';grid.after(pager);
   pager.querySelector('select').addEventListener('change',e=>{unifiedPages[kind]={page:1,size:Number(e.target.value)};paintSummaryModules(readViewState(app));});
@@ -245,20 +239,8 @@ export function initProductShell({documentRef=globalThis.document,host=globalThi
  for(const section of $$('[data-record-panel]'))section.hidden=false;
  const presetOptions=documentRef.createElement('details');presetOptions.className='memo-option-group';presetOptions.dataset.updateMemoryPresets='';presetOptions.innerHTML='<summary>主总结预设</summary>';
  const presetPanel=$('[data-record-panel="presets"]');presetPanel.before(presetOptions);presetOptions.append(presetPanel);
- const scopeField=$('[data-setting="summaryCurrentOnly"]').closest('label'),scopeActions=documentRef.createElement('div'),scopeSave=documentRef.createElement('button'),scopeTags=documentRef.createElement('button');scopeActions.className='memo-actions';scopeSave.type='button';scopeSave.dataset.summaryOnlySave='';scopeSave.textContent='保存正文范围设置';scopeTags.type='button';scopeTags.dataset.page='extraction';scopeTags.textContent='标签管理';scopeActions.append(scopeSave,scopeTags);presetPanel.prepend(scopeField,scopeActions);scopeSave.addEventListener('click',()=>void run(()=>savePatch({summaryCurrentOnly:$('[data-setting="summaryCurrentOnly"]').checked}),{name:'save-settings',button:scopeSave}));
- const personaRoot=$('[data-view="dynamic-persona"]'),personaManual=$('[data-persona-manual]');
- $('[data-update-persona-settings]').append(personaRoot);
- $('[data-home-persona-manual]').append(personaManual);personaManual.hidden=false;
- $('[data-workflow-manual-slot="persona"]').append($('[data-home-persona-manual]'));
- const personaAdvanced=documentRef.createElement('details');personaAdvanced.className='memo-option-group';personaAdvanced.dataset.homePersonaAdvanced='';personaAdvanced.innerHTML='<summary>本次更新选项</summary>';
- for(const selector of ['[data-persona-manual-handoff]']){const field=$(selector)?.closest('label');if(field)personaAdvanced.append(field);}
- $('[data-persona-manual-start-run]').closest('.memo-actions').before(personaAdvanced);
- // Dynamic visibility of manual pause/discard is owned by product-dynamic-persona.js based on queue status.
- $('[data-focus]').rows=2;personaAdvanced.hidden=true;for(const selector of ['[data-home-memory-manual]>summary','[data-home-persona-manual]>summary','[data-home-memory-manual] h4','[data-home-persona-manual] h4','[data-setting="autoSummaryEnabled"]']){const n=$(selector);if(n)n.hidden=true;}for(const selector of ['[data-action="auto-start"]','[data-action="auto-pause"]'])$(selector)?.setAttribute('hidden','');
+ $('[data-focus]').rows=2;for(const selector of ['[data-home-memory-manual]>summary','[data-home-memory-manual] h4','[data-setting="autoSummaryEnabled"]']){const n=$(selector);if(n)n.hidden=true;}for(const selector of ['[data-action="auto-start"]','[data-action="auto-pause"]'])$(selector)?.setAttribute('hidden','');
 
- for(const selector of ['[data-persona-manual-start-run]','[data-persona-manual-continue]'])$(selector).classList.add('primary');
- const personaTabs=$('[data-persona-tab]')?.closest('.memo-actions');if(personaTabs)personaTabs.hidden=true;
- const personaControls=$('[data-persona-controls]');if(personaControls?.querySelector('summary'))personaControls.querySelector('summary').textContent='自动更新周期与起点';
  $('[data-update-feature-body]').append($('[data-feature="memory"]').closest('.memo-feature-switches'));
  $('[data-action="auto-process"]')?.remove();
  // Retain legacy state containers without duplicating their user-facing controls.
@@ -266,26 +248,13 @@ export function initProductShell({documentRef=globalThis.document,host=globalThi
  const presetOwner=settingsRoot.querySelector('[data-settings-category="updates"]'),presetBody=presetOwner.querySelector(':scope>.memo-person-category-body');presetBody.querySelector('.memo-tool-list').remove();presetOwner.querySelector('summary small').remove();
  const presetNav=documentRef.createElement('div');presetNav.className='memo-preset-tabs';presetNav.dataset.settingsPresets='';
  presetBody.prepend(presetNav);
- const personaPreset=$('[data-persona-settings]');personaPreset.open=true;personaPreset.querySelector(':scope>summary').hidden=true;$('[data-setting="dynamicPersonaMvuMode"]').closest('label').hidden=true;
- $('[data-persona-budget-save]').textContent='保存预设';$('[data-persona-default]').textContent='恢复默认';
- for(const [kind,title,node]of [['summary','主总结预设',presetPanel],['persona','动态人设预设',personaPreset]]){const b=documentRef.createElement('button'),slot=documentRef.createElement('section');b.type='button';b.dataset.settingsPreset=kind;b.textContent=title;b.setAttribute('aria-expanded','false');slot.dataset.settingsPresetPanel=kind;slot.hidden=true;slot.append(node);presetNav.append(b);presetBody.append(slot);b.addEventListener('click',()=>showSettingsPreset(kind));}
+ for(const [kind,title,node]of [['summary','主总结预设',presetPanel]]){const b=documentRef.createElement('button'),slot=documentRef.createElement('section');b.type='button';b.dataset.settingsPreset=kind;b.textContent=title;b.setAttribute('aria-expanded','false');slot.dataset.settingsPresetPanel=kind;slot.hidden=true;slot.append(node);presetNav.append(b);presetBody.append(slot);b.addEventListener('click',()=>showSettingsPreset(kind));}
  memoryCompose.querySelector('.memo-card').append(memoryCompose.querySelector('[data-action="save-settings"]'));
  presetPanel.append(memoryCompose);
  function showSettingsPreset(kind,force=false){const slot=$('[data-settings-preset-panel="'+kind+'"]'),opening=force||slot.hidden;for(const n of $$('[data-settings-preset-panel]'))n.hidden=true;for(const b of $$('[data-settings-preset]'))b.setAttribute('aria-expanded','false');presetOwner.open=true;settingsUpdate.open=true;slot.hidden=!opening;$('[data-settings-preset="'+kind+'"]').setAttribute('aria-expanded',String(opening));fill({apiOnly:true});painting.flush();}
  for(const action of ['export-config','export-backup'])$('[data-log-actions]').append($('[data-action="'+action+'"]'));
  const projectExport=documentRef.createElement('button');projectExport.type='button';projectExport.dataset.action='export-project-diagnostics';projectExport.textContent='导出完整排障包';projectExport.title='包含当前聊天正文、记忆、人物、批次、规则与日志；不含 API Key';$('[data-log-actions]').append(projectExport);
  $('[data-log-export]').textContent='导出日志';$('[data-log-clear]').textContent='清空日志';
- // Show the actual request-time persona payload read-only, with no new recall.
- const personaInjectionButton=documentRef.createElement('button');personaInjectionButton.type='button';personaInjectionButton.className='memo-persona-injection-button';personaInjectionButton.dataset.personaInjectionOpen='';personaInjectionButton.textContent='本轮动态人设注入';
- $('[data-current-recall]').after(personaInjectionButton);
- const personaInjectionDialog=documentRef.createElement('div');personaInjectionDialog.className='memo-persona-injection-overlay';personaInjectionDialog.hidden=true;personaInjectionDialog.dataset.personaInjectionDialog='';personaInjectionDialog.setAttribute('role','dialog');personaInjectionDialog.setAttribute('aria-modal','true');personaInjectionDialog.setAttribute('aria-label','本轮动态人设注入');
- personaInjectionDialog.innerHTML='<section class="memo-persona-injection-sheet"><header><h3>本轮动态人设注入</h3><button type="button" data-persona-injection-close aria-label="关闭本轮动态人设注入">关闭</button></header><div class="memo-persona-injection-content"></div></section>';
- personaInjectionDialog.querySelector('.memo-persona-injection-content').append($('[data-persona-injected-info]'),$('[data-persona-injected-text]'));panel.append(personaInjectionDialog);
- const closePersonaInjection=()=>{personaInjectionDialog.hidden=true;panel.querySelector('.memo-shell').inert=false;personaInjectionButton.focus();};
- personaInjectionButton.addEventListener('click',()=>{dynamicPersonaView?.paint(readViewState(app));personaInjectionDialog.hidden=false;panel.querySelector('.memo-shell').inert=true;personaInjectionDialog.querySelector('button').focus();});
- $('[data-persona-injection-close]').addEventListener('click',closePersonaInjection);
- personaInjectionDialog.addEventListener('click',e=>{if(e.target===personaInjectionDialog)closePersonaInjection();});
- personaInjectionDialog.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closePersonaInjection();}else if(e.key==='Tab'){e.preventDefault();personaInjectionDialog.querySelector('button').focus();}});
  let memorySubtab='timeline';
  function setMemorySubtab(tab){
    memorySubtab=['timeline','directory','threads'].includes(tab)?tab:'timeline';
@@ -298,8 +267,8 @@ export function initProductShell({documentRef=globalThis.document,host=globalThi
  function feedback(text,level='info',toast=false){noticeText=text;noticeLevel=level;floating?.setNotice(text,level);if(toast)host.toastr?.[['success','error','warning','info'].includes(level)?level:'info']?.(text,UI_PRODUCT_LABEL,{escapeHtml:true});}
  function resetModels(kind){const pending=modelRequests.get(kind);pending?.abort();modelRequests.delete(kind);if(pending)feedback('模型列表请求已取消，请按当前配置重新拉取。');const list=$(`[data-model-list="${kind}"]`);if(list){list.innerHTML='<option value="">先拉取模型列表，也可以在下方直接输入</option>';list.disabled=true;}const b=$(`[data-action="models-${kind}"]`);if(b){b.disabled=false;b.textContent='拉取模型列表';}if($(`[data-model-status="${kind}"]`))$(`[data-model-status="${kind}"]`).textContent='';floating?.setBusy(Boolean(app?.state.busy)||modelRequests.size>0);}
  function resetAllModels(){for(const kind of Object.keys(API_INFO))resetModels(kind);}
- function syncConnections(s=readViewState(app)){paintApiConnectionSummaries(panel,s);for(const kind of ['summary','dynamicPersona','rerank']){const n=$('[data-api-tab-model="'+kind+'"]');if(n)n.textContent=$('[data-api-summary="'+kind+'"]')?.textContent??'未配置';}}
- let cardStamp='',memoryCurrentPage=1,memoryFilter='',memoryScope='',qualityView=null,dynamicPersonaView=null,personaNotice='',peopleView=null,extractionView=null;
+ function syncConnections(s=readViewState(app)){paintApiConnectionSummaries(panel,s);for(const kind of ['summary','rerank']){const n=$('[data-api-tab-model="'+kind+'"]');if(n)n.textContent=$('[data-api-summary="'+kind+'"]')?.textContent??'未配置';}}
+ let cardStamp='',memoryCurrentPage=1,memoryFilter='',memoryScope='',qualityView=null,peopleView=null,extractionView=null;
  /** 保存范围 / 最近修改：数据全部来自已保存的记忆，不算预测。
   * 「上次成功时间」只显示真实记录到的时刻，读不到就不显示那一行。 */
  let memoryPresentationCache=null;
@@ -325,8 +294,6 @@ export function initProductShell({documentRef=globalThis.document,host=globalThi
      list.innerHTML=rows.length?rows.map(c=>`<div class="memo-recent-row" data-recent-id="${esc(c.id)}"><span>${esc(recordTitle(c))}</span><em>${sourceFloors(c).length?`${Math.max(...sourceFloors(c))} 楼`:''}</em><span aria-hidden="true">›</span></div>`).join(''):'<p class="memo-help">还没有记录。</p>';
    }
  }
-/** 总结页顶部：两个主模块各一张扇形进度卡。数字全部由已保存的设置与批次算出：
- * 记忆用自动总结的起点/每批楼数/保留楼数，人设用动态人设自己那一套设置。 */
 /** 按楼层把四种状态画成扇形：已总结（实色）、缺口（红）、按设置不记录（斜纹灰）、未到（浅灰）。 */
 function summaryPieGradient({covered=0,missing=0,skipped=0,pending=0}={}){
   const total=Math.max(1,covered+missing+skipped+pending);
@@ -350,30 +317,6 @@ function summaryModuleText({covered,missing,skipped,pending,next,batches=[],star
     legend:`实色=已总结 ${covered} 楼 · 红=缺口 ${missing} 楼 · 斜纹=按设置不记录 ${skipped} 楼 · 浅=保留最近/未到 ${pending} 楼`,
   };
 }
- let personaBatchPage=0,personaBatchScope='',personaBatchItems=[],personaBatchRenderStamp='',personaSelecting=false;const personaSelected=new Set();
- function refreshPersonaSelection(s=readViewState(app)){
-   const d=s?.dynamicPersona??{},busy=Boolean(d.busy),unfinished=['running','paused','failed'].includes(d.manualPlan?.status);
-   const validKeys=new Set(personaBatchItems.map(b=>b.selectionKey));
-   for(const k of [...personaSelected])if(!validKeys.has(k))personaSelected.delete(k);
-   const selectedRows=personaBatchItems.filter(b=>personaSelected.has(b.selectionKey));
-   const rowsBox=$('[data-persona-batch-rows]');if(rowsBox)rowsBox.dataset.selecting=String(personaSelecting);
-   const toggle=$('[data-persona-select-toggle]');
-   if(toggle){toggle.textContent=personaSelecting?'退出多选':'多选批次';toggle.setAttribute('aria-pressed',String(personaSelecting));toggle.setAttribute('aria-expanded',String(personaSelecting));toggle.disabled=!personaBatchItems.length;}
-   const clearQueueBtn=$('[data-persona-clear-queue]');
-   if(clearQueueBtn){clearQueueBtn.hidden=!unfinished;clearQueueBtn.disabled=busy;}
-   if($('[data-persona-selection-header]'))$('[data-persona-selection-header]').hidden=!personaSelecting;
-   if($('[data-persona-selection-toolbar]'))$('[data-persona-selection-toolbar]').hidden=!personaSelecting||!selectedRows.length;
-   if($('[data-persona-selected-count]'))$('[data-persona-selected-count]').textContent=`已选 ${selectedRows.length} 批`;
-   if($('[data-persona-clear-selection]'))$('[data-persona-clear-selection]').disabled=!selectedRows.length;
-   const retryBtn=$('[data-persona-bulk="retry"]');
-   if(retryBtn){const hasRetryable=selectedRows.some(b=>['failed','pending','queued','interrupted'].includes(b.status)||b.candidate);retryBtn.hidden=!hasRetryable;retryBtn.disabled=busy||!selectedRows.length;}
-   const regenBtn=$('[data-persona-bulk="regenerate"]');
-   if(regenBtn)regenBtn.disabled=busy||!selectedRows.length;
-   const delBtn=$('[data-persona-bulk="delete"]');
-   if(delBtn){delBtn.textContent=`删除所选 ${selectedRows.length} 批`;delBtn.disabled=busy||!selectedRows.length;}
-   for(const label of $$('[data-persona-check]'))label.hidden=!personaSelecting;
-   for(const input of $$('[data-select-persona-batch]'))input.checked=personaSelected.has(input.dataset.selectPersonaBatch);
- }
 
  function paintSummaryModules(s){
    const box=$('[data-summary-modules]');if(!box)return;
@@ -382,11 +325,10 @@ function summaryModuleText({covered,missing,skipped,pending,next,batches=[],star
    const observedChatFloors=Number.isSafeInteger(s.autoLastIndex)?s.autoLastIndex:null;
    const rows=[
      {kind:'memory',title:'记忆总结',batches:summaryBatches,batchSize:settings.autoSummaryEvery,keepRecent:settings.autoKeepRecent,startFloor:s.autoStartFloor??1,originFloor:s.autoOriginFloor,detail:`事件 ${countOf(s,'events')} · 知情 ${countOf(s,'awarenessChanges')} · 演绎 ${countOf(s,'performanceHints')} · 楼层摘要 ${countOf(s,'summaryView')} · 疑点 ${countOf(s,'conflicts')}`},
-     {kind:'persona',title:'动态人设总结',batches:s.dynamicPersona?.batches??[],batchSize:settings.dynamicPersonaEvery,keepRecent:settings.dynamicPersonaKeepRecent,startFloor:s.dynamicPersona?.startFloor??1,detail:`人物 ${personCount(s)} 位 · 关系 ${countOf(s,'relationshipChanges')} · 约定 ${countOf(s,'commitmentChanges')} · 人设变化 ${countOf(s,'personaChanges')}`},
    ];
   for(const row of rows){
     const node=box.querySelector?.(`[data-summary-module="${row.kind}"]`);if(!node)continue;
-    const chatFloors=row.kind==='persona'&&Number.isSafeInteger(s.dynamicPersona?.lastIndex)?s.dynamicPersona.lastIndex:observedChatFloors;
+    const chatFloors=observedChatFloors;
     const plan=autoSummaryPlan(row.batches,{advanceFromLatest:row.kind==='memory',startFloor:row.startFloor,originFloor:row.originFloor,batchSize:row.batchSize,keepRecent:row.keepRecent,lastIndex:chatFloors});
     const {covered,missing,skipped,pending}=summaryProgress(row.batches,{advanceFromLatest:row.kind==='memory',startFloor:row.startFloor,originFloor:row.originFloor,batchSize:row.batchSize,keepRecent:row.keepRecent,lastIndex:chatFloors});
      // The memory card is a manual action: offer the first eligible missing
@@ -397,84 +339,13 @@ function summaryModuleText({covered,missing,skipped,pending,next,batches=[],star
      const text=summaryModuleText({advanceFromLatest:row.kind==='memory',covered,missing,skipped,pending,next,batches:row.batches,startFloor:row.startFloor,originFloor:row.originFloor,chatFloors});
      const pie=node.querySelector?.('[data-summary-pie]'),progress=node.querySelector('[data-summary-progress]');
      const percent=Math.round(covered/Math.max(1,covered+missing+skipped+pending)*100);if(progress)progress.value=percent;
-     node.querySelector('[data-summary-auto-state]').textContent=row.kind==='memory'?`自动总结${settings.autoSummaryEnabled?'已开启':'未开启'}`:`自动人设${settings.dynamicPersonaEnabled?(s.dynamicPersona?.paused?'已暂停':'已开启'):'未开启'}`;
+     node.querySelector('[data-summary-auto-state]').textContent=`自动总结${settings.autoSummaryEnabled?'已开启':'未开启'}`;
      if(pie)pie.style.background=summaryPieGradient({covered,missing,skipped,pending});
      if(node.querySelector?.('[data-summary-percent]'))node.querySelector('[data-summary-percent]').textContent=`${Math.round(covered/Math.max(1,covered+missing+skipped+pending)*100)}%`;
      if(node.querySelector?.('[data-summary-title]'))node.querySelector('[data-summary-title]').textContent=row.title;
      if(node.querySelector?.('[data-summary-state]'))node.querySelector('[data-summary-state]').textContent=text.state;
      if(node.querySelector?.('[data-summary-covered]'))node.querySelector('[data-summary-covered]').textContent=text.covered;
      if(node.querySelector?.('[data-summary-next]'))node.querySelector('[data-summary-next]').textContent=text.next;
-    if(row.kind==='persona'){
-      const d=s.dynamicPersona??{},scope=JSON.stringify(s.core?.scope);if(scope!==personaBatchScope){personaBatchScope=scope;personaBatchPage=0;personaBatchRenderStamp='';personaSelecting=false;personaSelected.clear();}
-      const manual=d.manualPlan,unfinished=['running','paused','failed'].includes(manual?.status),rawQueue=unfinished?(manual.items??[]):[];
-      const isFloorPlan=manual?.kind==='floor_batches'||rawQueue.every(b=>b.kind==='floor_batch'||!b.name);
-      const done=rawQueue.filter(b=>['saved','skipped'].includes(b.status)).length;
-      const profiles=(d.profiles??[]).filter(p=>!p.deleted),evolved=profiles.filter(p=>p.evolvedAt||p.manual).length;
-      const receipts=(d.batches??[]).filter(b=>b&&b.status!=='deleted').slice().sort((a,b)=>(a.startIndex??0)-(b.startIndex??0)||(a.endIndex??0)-(b.endIndex??0));
-      const savedRangeKeys=new Set(receipts.filter(b=>b.kind==='floor_batch').map(b=>b.startIndex+'-'+b.endIndex));
-      const pendingQueue=rawQueue.filter(b=>!(b.kind==='floor_batch'&&b.status==='saved'&&savedRangeKeys.has(b.startIndex+'-'+b.endIndex)));
-      const latest=receipts.at(-1),percent=unfinished?Math.round(done/Math.max(1,rawQueue.length)*100):null;
-      if(progress){progress.value=percent??0;progress.setAttribute('aria-label',unfinished?'人设分批更新进度':'动态人设档案');}
-      if(pie)pie.style.background=summaryPieGradient(unfinished?{covered:done,pending:rawQueue.length-done}:{covered:evolved,pending:Math.max(0,profiles.length-evolved)});
-      node.querySelector('[data-summary-percent]').textContent=percent===null?'—':percent+'%';
-      node.querySelector('[data-summary-covered]').textContent='角色 YAML '+profiles.length+' 份（剧情演进 '+evolved+' 份）'+(latest?' · 最近：'+(latest.kind==='floor_batch'?latest.startIndex+'–'+latest.endIndex+' 楼':(latest.character??'角色')+' '+latest.startIndex+'–'+latest.endIndex+' 楼'):'');
-      node.querySelector('[data-summary-next]').textContent=unfinished?(isFloorPlan?'顺序批次 '+done+'/'+rawQueue.length+' 批':'旧深雕队列 '+done+'/'+rawQueue.length+' 项')+(manual.status==='paused'?' · 已暂停':manual.status==='failed'?' · 有未完成批次，可重试或删除':''):'每 '+(settings.dynamicPersonaEvery??40)+' 楼一批顺序推进（前批演进自动传给后批）';
-      const items=[
-        ...receipts.map(b=>({...b,candidate:false,selectionKey:personaBatchKey(b,false)})),
-        ...pendingQueue.map(b=>({...b,candidate:true,selectionKey:personaBatchKey(b,true)})),
-      ].sort((a,b)=>(a.startIndex??0)-(b.startIndex??0)||(a.endIndex??0)-(b.endIndex??0));
-      personaBatchItems=items;
-      const failCount=items.filter(b=>['failed','interrupted'].includes(b.status)).length;
-      node.querySelector('[data-persona-batch-count]').textContent=items.length+' 批'+(d.busy?' · 处理中':failCount?' · '+failCount+' 批未完成':unfinished?' · 队列待继续':'');
-      const detail=node.querySelector('[data-summary-persona-batches]');
-      if(detail.open){
-        const nextStamp=JSON.stringify([items.map(b=>[b.selectionKey,b.status,b.startIndex,b.endIndex,b.error,b.updatedAt,b.characterResults?.length,b.updatedCount,b.unchangedCount]),Boolean(d.busy)]);
-        if(nextStamp!==personaBatchRenderStamp){
-          personaBatchRenderStamp=nextStamp;
-          const opened=new Set([...node.querySelectorAll('[data-persona-compact][open]')].map(n=>n.dataset.personaCompact));
-          const stateText=b=>{
-            if(b.status==='failed')return '失败，可重试';
-            if(b.status==='running')return '处理中';
-            if(b.status==='pending'||b.status==='queued')return '待按序处理';
-            if(b.status==='skipped')return '无新增出场，已跳过（0 API）';
-            if(b.kind==='floor_batch'||(!b.character&&!b.name)){
-              const u=b.updatedCount??(b.characterResults??[]).filter(r=>r.status==='saved').length;
-              const uc=b.unchangedCount??(b.characterResults??[]).filter(r=>r.status==='unchanged').length;
-              if(!u&&!uc)return b.note||'本批无活跃常驻角色（0 API）';
-              return '已保存 · 更新 '+u+' 人'+(uc?' / 无变化 '+uc+' 人':'');
-            }
-            return b.unchanged?'无实质变化，档案未改动':'已更新 YAML';
-          };
-          const dotState=b=>b.status==='failed'?'failed':b.status==='saved'?'saved':'candidate';
-          const busyDisable=d.busy?' disabled':'';
-          const rowsEl=node.querySelector('[data-persona-batch-rows]');
-          rowsEl.innerHTML=items.map((b,idx)=>{
-            const num=String(idx+1).padStart(2,'0');
-            const isLegacyChar=Boolean(b.kind!=='floor_batch'&&(b.character||b.name));
-            const rangeText=Number.isInteger(b.startIndex)?b.startIndex+'–'+b.endIndex+' 楼':'楼层未知';
-            const shortRange=isLegacyChar?String(b.character??b.name).slice(0,4)+'·'+b.startIndex+'–'+b.endIndex:rangeText;
-            const detailHeading=isLegacyChar?(b.character??b.name)+' · '+rangeText:'第 '+num+' 批 · '+rangeText;
-            const charResults=Array.isArray(b.characterResults)?b.characterResults:[];
-            const charListHtml=charResults.length
-              ? '<div class="memo-p2-batch-chars">'+charResults.map(r=>'<span>· '+esc(r.name)+'：'+(r.status==='saved'?'已更新 YAML':r.status==='unchanged'?'无实质变化':r.status==='skipped'?'未出场跳过':r.status==='failed'?'失败（'+esc(r.error||'可重试')+'）':esc(r.status))+(r.targetCount?' · 对象态度 '+r.targetCount+' 条':'')+'</span>').join('')+'</div>'
-              : '';
-            const canRetry=b.candidate||['failed','pending','queued','interrupted'].includes(b.status);
-            return '<details class="memo-card memo-batch-row" data-compact-start="'+(b.startIndex??0)+'" data-persona-compact="'+esc(b.selectionKey)+'" '+(opened.has(b.selectionKey)?'open':'')+'><summary aria-label="第 '+num+' 批 · '+esc(shortRange)+' · '+esc(stateText(b))+'"><label class="memo-batch-check" data-persona-check '+(personaSelecting?'':'hidden')+'><input type="checkbox" data-select-persona-batch="'+esc(b.selectionKey)+'" aria-label="选择第 '+num+' 批，'+esc(shortRange)+'" '+(personaSelected.has(b.selectionKey)?'checked':'')+'></label><span class="memo-batch-title" data-compact-number>'+num+'</span><span class="memo-batch-status" data-state="'+dotState(b)+'">'+esc(stateText(b))+'</span><small class="memo-batch-range">'+esc(shortRange)+'</small></summary><div class="memo-compact-detail"><b class="memo-compact-range">'+esc(detailHeading)+'</b><p class="memo-help">'+esc(stateText(b))+(b.candidate?' · 待执行队列':'')+'</p>'+(b.error&&b.status==='failed'?'<p class="memo-batch-error">'+esc(b.error)+'</p>':'')+charListHtml+'<div class="memo-actions memo-batch-direct-actions">'+(canRetry?'<button type="button" data-persona-row-action="retry" data-persona-row-key="'+esc(b.selectionKey)+'"'+busyDisable+'>重试本批</button>':'')+'<button type="button" data-persona-row-action="regenerate" data-persona-row-key="'+esc(b.selectionKey)+'"'+busyDisable+'>重新生成</button><button type="button" data-persona-row-action="delete" data-persona-row-key="'+esc(b.selectionKey)+'"'+busyDisable+'>删除本批</button></div></div></details>';
-          }).join('')||'<p class="memo-help">还没有动态人设批次。点击「同步」或「手动更新」即可按楼层分批演进。</p>';
-          for(const label of rowsEl.querySelectorAll('[data-persona-check]'))label.addEventListener('click',e=>e.stopPropagation());
-          for(const input of rowsEl.querySelectorAll('[data-select-persona-batch]')){
-            input.addEventListener('click',e=>e.stopPropagation());
-            input.addEventListener('change',()=>{input.checked?personaSelected.add(input.dataset.selectPersonaBatch):personaSelected.delete(input.dataset.selectPersonaBatch);refreshPersonaSelection(readViewState(app));});
-          }
-        }
-      }else{personaBatchRenderStamp='';}
-      refreshPersonaSelection(s);
-      node.querySelector('[data-persona-batch-hint]').hidden=!items.length;
-      node.querySelector('[data-persona-plan-actions]').hidden=!unfinished;
-      node.querySelector('[data-persona-batch-pagination]').hidden=true;
-      node.querySelector('[data-persona-discard-plan]').disabled=!unfinished||Boolean(d.busy);
-      node.querySelector('[data-persona-resume-batches]').hidden=!unfinished||Boolean(d.busy);node.querySelector('[data-persona-pause-batches]').hidden=!unfinished||!d.busy;node.querySelector('[data-persona-resume-batches]').disabled=Boolean(d.busy)||!unfinished;
-    }
      // 减负：summary card 只显示已总结范围和缺口；详细数字和图例太啰嗦。
      if(node.querySelector?.('[data-summary-detail]'))node.querySelector('[data-summary-detail]').hidden=true;
      if(node.querySelector?.('[data-summary-legend]'))node.querySelector('[data-summary-legend]').hidden=true;
@@ -494,34 +365,11 @@ function summaryModuleText({covered,missing,skipped,pending,next,batches=[],star
      if(row.kind==='memory'&&s.summaryHold){node.querySelector('[data-summary-state]').textContent='自动接续已暂停';node.querySelector('[data-summary-next]').textContent=s.summaryHold.reason==='batch_deleted'?'已删除所选批次；需要时手动总结或明确启用自动接续。':'已按所选终点撤下后续记录；点击“总结下一批”处理一批，或在自动总结中启用接续。';}
      const pause=node.querySelector?.('[data-summary-pause]');
      if(pause){pause.hidden=row.kind!=='memory'||!settings.autoSummaryEnabled;if(row.kind==='memory')pause.textContent='暂停自动';}
-     if(row.kind==='persona'){
-       const d=s.dynamicPersona??{},manual=d.manualPlan,unfinished=['running','paused','failed'].includes(manual?.status);
-       const current=unfinished?manual.items?.find(b=>!['saved','skipped'].includes(b.status)):(d.batches??[]).find(b=>b.status==='failed'&&b.startIndex===plan.nextStart);
-       const range=current?` ${current.startIndex}–${current.endIndex} 楼`:'';
-       const retrying=current?.retryAt>Date.now()&&(!unfinished||manual.status==='running')&&!(!unfinished&&d.paused);
-       const stopping=d.busy&&d.status==='paused',running=d.busy&&!stopping;
-       const blocked=s.enabled===false?'插件已暂停':s.foregroundBusy?'等待当前聊天回复／注入结束':null;
-       const label=stopping?'正在停止':running?'正在处理':retrying?'等待自动重试':unfinished?(manual.status==='paused'?'已暂停':manual.status==='failed'?'未完成':'已排队'):current||d.status==='failed'?'未完成':d.status==='saved'?'已保存':d.paused?'自动已暂停':settings.dynamicPersonaEnabled?'自动等待':'自动未开启';
-       const status=node.querySelector('[data-persona-task-status]');
-       const progress=unfinished?`队列已处理 ${manual.items.filter(b=>['saved','skipped'].includes(b.status)).length}/${manual.items.length} ${manual.kind==='floor_batches'?'批':'项'}；前批演进自动传递给后批。`:'';
-       const failureCode=current?.errorCode??d.failureDetails?.code;
-       const reason=failureText({code:failureCode,details:{...d.failureDetails,modelRole:'dynamicPersona'},message:current?.message??d.message});
-       const detail=retrying?`${reason} 将在 ${new Date(current.retryAt).toLocaleTimeString()} 自动重试（${Math.min(current.attempts??1,3)}/3）。`:current?.status==='failed'||d.status==='failed'?`${reason} 处理后可继续未完成批次。`:running||d.status==='saved'?d.message:'';
-       const queued=unfinished&&manual.status==='running'||settings.dynamicPersonaEnabled&&!d.paused;
-       status.textContent=`${running?'':`${label}${range}。`}${blocked?`${blocked}${queued?'；恢复后自动接续':''}。`:''}${s.requestQueueNotice?.startsWith('动态人设：')&&running?`${s.requestQueueNotice}。`:''}${detail??''}${progress}`;
-       node.querySelector('[data-summary-state]').textContent=label;
-       nextButton.disabled=Boolean(d.busy);nextButton.title=unfinished?'按楼层顺序继续未完成的人设批次':'按每批楼数打包增量演进动态人设（单批仅更新活跃常驻非玩家角色）';
-        nextButton.textContent=stopping?'等待当前请求退出…':running?'正在分批深雕…':unfinished?(retrying?'重试未完成批次':'继续未完成批次'):'同步下一批';
-       pause.hidden=!d.busy&&!(unfinished&&manual.status==='running')&&!retrying;
-       pause.disabled=stopping;pause.textContent='暂停任务';
-       const resume=node.querySelector('[data-persona-resume-auto]');
-       if(resume){resume.hidden=!settings.dynamicPersonaEnabled||!d.paused||unfinished;resume.disabled=Boolean(d.busy);}
-     }
      node.dataset.ready=chatFloors===null?'waiting':'ready';
      const tabStatus=$(`[data-phone-workflow-status="${row.kind}"]`);if(tabStatus)tabStatus.textContent=`${node.querySelector('[data-summary-percent]').textContent} · ${node.querySelector('[data-summary-state]').textContent}`;
      void fallback;
    }
-     for(const kind of ['memory','persona']){
+     for(const kind of ['memory']){
        paintPlannedBatchPreview($('[data-planned-batches="'+kind+'"]'),s,kind);
        const grid=$('[data-unified-batches="'+kind+'"]'),rows=[...grid.querySelectorAll('[data-compact-start]')].sort((a,b)=>Number(a.dataset.compactStart)-Number(b.dataset.compactStart));
        const pager=$('[data-unified-pager="'+kind+'"]'),paging=unifiedPages[kind],pages=Math.max(1,Math.ceil(rows.length/paging.size));paging.page=Math.max(1,Math.min(pages,paging.page));
@@ -559,18 +407,13 @@ function summaryModuleText({covered,missing,skipped,pending,next,batches=[],star
    // 更新中心只汇总进度：未读取到数据时明确说“未读取”，不假装一切正常。
    const updateProgress=$('[data-update-progress]');
    if(updateProgress){
-     const auto=s.automatic,plan=auto?.plan,persona=s.dynamicPersona;
+     const auto=s.automatic,plan=auto?.plan;
      let summaryLine='总结：尚未读取进度';
      if(auto&&plan){
        summaryLine=`总结：进度至 ${plan.coveredThrough} 楼 ｜ 下次 ${plan.nextStart}–${plan.nextEnd} 楼`;
        if(plan.pendingBatches)summaryLine+=` ｜ 待处理 ${plan.pendingBatches} 批`;
      }
-     let personaLine='人设：尚未启用';
-     if(persona&&Number.isFinite(persona.plan?.coveredThrough)){
-       personaLine=`人设：依据至 ${persona.plan.coveredThrough} 楼 ｜ 下次 ${persona.plan.nextStart} 楼`;
-       if(persona.paused)personaLine+='（已暂停）';
-     }else if(persona)personaLine='人设：进度未读取';
-     const next=summaryLine+'\n'+personaLine;
+     const next=summaryLine;
      if(updateProgress.textContent!==next)updateProgress.textContent=next;
    }
    if(s.feedback&&s.feedback.id!==lastFeedbackId){lastFeedbackId=s.feedback.id;feedback(s.feedback.text,s.feedback.level,['success','error'].includes(s.feedback.level));}
@@ -589,11 +432,6 @@ function summaryModuleText({covered,missing,skipped,pending,next,batches=[],star
     taskMonitorView?.paint(s.taskMonitor);
     journalView?.paint(s,currentPage);
     const homeTasks=currentPage==='home'&&homeTaskCenter.open,updateConfiguration=currentPage==='modules'&&updateSettings.open||currentPage==='home'&&[...nearUpdateNodes.values()].some(entry=>!entry.slot.hidden);
-    if(homeTasks||updateConfiguration||currentPage==='persona-profiles'||!personaInjectionDialog.hidden){
-      dynamicPersonaView?.paint(s);
-      const d=s.dynamicPersona,key=JSON.stringify([s.core?.scope,d?.status,d?.message]);
-      if(personaNotice!==key){personaNotice=key;if(d?.message&&['running','saved','failed','paused'].includes(d.status))feedback(d.message,({running:'running',saved:'success',failed:'error',paused:'info'})[d.status]);}
-    }
     if(currentPage==='home')paintPhoneHome(panel,s);
     const memory=currentPage==='memory';
     if(memory||currentPage==='people')quick?.paint(s);
@@ -604,13 +442,9 @@ function summaryModuleText({covered,missing,skipped,pending,next,batches=[],star
     if(homeTasks){
      paintSummaryModules(s);
      memoryRetrospectiveView?.paint(s);
-     const manual=s.dynamicPersona?.manualPlan,unfinished=['running','paused','failed'].includes(manual?.status);
-     $('[data-persona-manual-start-run]').hidden=unfinished;
-     $('[data-persona-manual-continue]').hidden=!unfinished;
-     $('[data-persona-manual-prev]').closest('.memo-actions').hidden=(manual?.items?.length??0)<=10;
     }
     if(updateConfiguration){
-     for(const kind of ['memory','persona']){const control=$(`[data-feature="${kind}"]`),enabled=kind==='memory'?Boolean(s.settings.autoSummaryEnabled||s.settings.injectionEnabled):Boolean(s.settings.dynamicPersonaEnabled);control.setAttribute('aria-pressed',String(enabled));const status=kind==='memory'?`自动总结${s.settings.autoSummaryEnabled?'开':'关'} · 注入${s.settings.injectionEnabled?'开':'关'}`:!s.settings.dynamicPersonaEnabled?'未启用':s.dynamicPersona?.paused?'更新已暂停 · 档案启用':'自动更新 · 档案启用';control.title=status;$(`[data-feature-status="${kind}"]`).textContent=status;}
+     const control=$('[data-feature="memory"]');control.setAttribute('aria-pressed',String(Boolean(s.settings.autoSummaryEnabled||s.settings.injectionEnabled)));control.title=`自动总结${s.settings.autoSummaryEnabled?'开':'关'} · 注入${s.settings.injectionEnabled?'开':'关'}`;$('[data-feature-status="memory"]').textContent=control.title;
     }
     // 日志在独立 page：切到 log page 时加载，加载完重画。
     if(currentPage==='log'){
@@ -630,7 +464,7 @@ function summaryModuleText({covered,missing,skipped,pending,next,batches=[],star
    if($('[data-setting="autoSummaryEnabled"]'))$('[data-setting="autoSummaryEnabled"]').checked=s.settings.autoSummaryEnabled;
     if(currentPage==='api'||(currentPage==='modules'&&apiOwner.open)){
       paintApiConnectionSummaries(panel,s);
-      for(const kind of ['summary','dynamicPersona','rerank']){const n=$('[data-api-tab-model="'+kind+'"]');if(n)n.textContent=$('[data-api-summary="'+kind+'"]')?.textContent??'未配置';}
+      for(const kind of ['summary','rerank']){const n=$('[data-api-tab-model="'+kind+'"]');if(n)n.textContent=$('[data-api-summary="'+kind+'"]')?.textContent??'未配置';}
       for(const f of $$('[data-key]')){const kind=f.getAttribute('data-key');f.placeholder=s.credentialPresent?.[kind]?'已保存 / 已填入；输入新 Key 可替换':'无需认证的服务可以留空';const status=$(`[data-key-status="${kind}"]`);if(status)status.textContent=s.credentialErrors?.[kind]??(s.credentialDirty?.[kind]?'新输入的 Key 尚未保存。':s.credentialSaved?.[kind]?(s.credentialPresent?.[kind]?'Key 已保存，重启后自动使用。':'已保存的 Key 属于其他地址；请重新输入本地址的 Key。'):(s.credentialPresent?.[kind]?'Key 尚未保存，点击本模型的保存按钮。':'尚未保存 Key；无需认证的服务可以留空。'));}
     }
     if(currentPage==='assistant'){
@@ -665,7 +499,6 @@ function summaryModuleText({covered,missing,skipped,pending,next,batches=[],star
   app??=createProductApplication({host,controller,...controllerOptions,onInvalidate:syncTasks});
   taskMonitorView=mountTaskMonitor({panel,app,run});
   memoryRetrospectiveView=mountMemoryRetrospective({panel,app,run});
-  dynamicPersonaView=mountDynamicPersona({panel,app,run,host:uiHost});
  function fill({apiOnly=false}={}){const s=readViewState(app);for(const f of $$('[data-setting]')){const key=f.getAttribute('data-setting');if(dirtyApi.has(key)){const same=f.type==='checkbox'?f.checked===Boolean(s.settings[key]):f.value===String(s.settings[key]??'');if(same)dirtyApi.delete(key);else continue;}if(f.type==='checkbox')f.checked=Boolean(s.settings[key]);else f.value=s.settings[key]??'';}if(!apiOnly){if($('[data-input]'))$('[data-input]').value=s.draft??'';if($('[data-count]'))$('[data-count]').value=s.settings.messageCount;if($('[data-batch-size]'))$('[data-batch-size]').value=s.settings.summaryBatchSize;const select=$('[data-conversation]');if(select){select.innerHTML=s.conversations.map(c=>`<option value="${esc(c.id)}">${esc(c.title)}</option>`).join('')||'<option value="main">配置对话</option>';select.value=s.conversationId;}}syncConnections(s);syncSummaryRange();syncRecallSwitches(s.settings);}
  function collect(root=panel){const patch={};for(const f of root.querySelectorAll('[data-setting]')){const k=f.getAttribute('data-setting'),d=PRODUCT_SETTING_REGISTRY[k];if(['number','integer'].includes(d.type)&&f.value.trim()==='')throw new Error(`${d.label}不能为空`);patch[k]=d.type==='boolean'?f.checked:['number','integer'].includes(d.type)?Number(f.value):f.value;}return patch;}
  function apiPatch(kind){return Object.fromEntries(Object.entries(collect($(`[data-api-card="${kind}"]`))).filter(([key])=>PRODUCT_API_SETTING_KEYS.includes(key)&&!apiBudgetKeys[kind]?.includes(key)));}
@@ -681,13 +514,13 @@ function summaryModuleText({covered,missing,skipped,pending,next,batches=[],star
    finally{if(modelRequests.get(kind)===request){modelRequests.delete(kind);fetchButton.disabled=false;fetchButton.textContent='拉取模型列表';floating?.setBusy(Boolean(readViewState(app).busy)||modelRequests.size>0);}}
  }
  async function run(fn,{name='',action=name,button:control}={}){
-const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'}连接测试`:name.startsWith('save-')?'保存设置':({'dynamic-persona':'动态人设操作','journal-write':'更新角色记录','star-toggle':'更新重点楼层标记','directory-save':'更新速查','thread-status':'更新伏笔状态','load-api-preset':'切换连接预设','save-api-preset':'保存连接预设',deletePerson:'删除人物',deleteRecord:'删除记录',open:'启用自动任务',assistant:'配置助手',beginner:'规则配置',summarize:'总结','sequential-summary':'总结',analyze:'分析资料',import:'导入文件',remember:'保存记事'})[name];
+const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'}连接测试`:name.startsWith('save-')?'保存设置':({'journal-write':'更新角色记录','star-toggle':'更新重点楼层标记','directory-save':'更新速查','thread-status':'更新伏笔状态','load-api-preset':'切换连接预设','save-api-preset':'保存连接预设',deletePerson:'删除人物',deleteRecord:'删除记录',open:'启用自动任务',assistant:'配置助手',beginner:'规则配置',summarize:'总结','sequential-summary':'总结',analyze:'分析资料',import:'导入文件',remember:'保存记事'})[name];
    const isSummary=['summarize','sequential-summary'].includes(name),isModels=name.startsWith('models-'),before=lastFeedbackId;
    if(control?.matches?.('[data-action="sequential-summary"]'))control=null;
    const oldLabel=control?.textContent;
    if(control){control.setAttribute?.('aria-busy','true');control.disabled=true;}
    if(label){feedback(`${label}中…`,'running');if(control)control.textContent=`${label}中…`;}
-   try{const result=await fn();painting.request();if(name.startsWith('test-')&&result?.message)feedback(`${API_INFO[name.slice(5)]?.title??'模型'}：${result.message}`,result.level??'info',true);else if(result?.message&&result?.level&&!isSummary)feedback(result.message,result.level,true);else if(name==='dynamic-persona')feedback(result?.message??'操作已处理；状态与进度见本页动态人设卡。','info');else if(name==='extraction')feedback('正文提取操作完成；预览和保存状态见当前页面。','success');else if(label&&!isSummary&&!isModels)feedback(`${label}完成`,'success',true);}
+   try{const result=await fn();painting.request();if(name.startsWith('test-')&&result?.message)feedback(`${API_INFO[name.slice(5)]?.title??'模型'}：${result.message}`,result.level??'info',true);else if(result?.message&&result?.level&&!isSummary)feedback(result.message,result.level,true);else if(name==='extraction')feedback('正文提取操作完成；预览和保存状态见当前页面。','success');else if(label&&!isSummary&&!isModels)feedback(`${label}完成`,'success',true);}
    catch(e){void app.reportError?.(e,{stage:'ui',...(Object.hasOwn(DIAGNOSTIC_ACTIONS,action)?{action}:{})});const text=`${label??'操作'}未完成：${failureText(e)}`;if($('[data-status]'))$('[data-status]').textContent=text;if(!isSummary||before===lastFeedbackId)feedback(text,['CANCELED','CHAT_CHANGED','SOURCE_INVALIDATED'].includes(e?.code)?'info':'error',!['CANCELED','CHAT_CHANGED','SOURCE_INVALIDATED'].includes(e?.code));}
    finally{if(control){control.removeAttribute?.('aria-busy');control.disabled=false;if(label&&oldLabel!==undefined)control.textContent=oldLabel;}syncTasks();}
  }
@@ -752,10 +585,7 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
  const saveAutomatic=async()=>{const floor=Number($('[data-auto-start]').value),scope=readViewState(app).core?.scope,patch=collect(nearUpdateNodes.get('memory')?.node??$('[data-record-panel="automatic"]'));await savePatch(patch);await app.setAutoStartFloor(floor,scope);autoStartDirty=false;};
  actions['auto-save']=saveAutomatic;actions['auto-inspect']=()=>app.inspectAutomaticProgress();actions['auto-process']=()=>app.processAutomatic();
  // 扇形卡片上的按钮：记忆走主总结（只补缺口，按已保存的自动设置）；
- // 人设入口统一从已保存设置计算，未完成任务原地续做，不读取隐藏表单。
  panel.addEventListener?.('click',event=>{
-   const button=event.target?.closest?.('[data-summary-module="persona"] [data-summary-pause]');
-   if(button)void run(()=>app.pauseDynamicPersona(),{name:'dynamic-persona',button});
    const memoryButton=event.target?.closest?.('[data-summary-module="memory"] [data-summary-pause]');if(memoryButton)void run(async()=>{await app.setAutomatic(false);fill();},{name:'save-automatic',button:memoryButton});
  });
  panel.addEventListener?.('click',event=>{
@@ -763,9 +593,6 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
    if(!button)return;
    const kind=button.closest?.('[data-summary-module]')?.dataset.summaryModule;
    const start=Number(button.dataset?.summaryStart??NaN),end=Number(button.dataset?.summaryEnd??NaN);
-   if(kind==='persona'){
-     return void run(()=>app.queueDynamicPersona(),{name:'dynamic-persona',button});
-   }
    // 记忆卡的「总结下一批 起始–结束楼」必须真正调用 summarize：之前只发一条
    // toast 就 return，按钮按了什么都不发生。补走 run() 反馈链路，确保按钮
    // 被禁用、状态行刷新、运行日志记到一条 start/complete/failed。
@@ -773,70 +600,7 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
    void run(()=>app.catchUpAutomatic());
  });
  actions['auto-start']=async()=>{await saveAutomatic();await app.setAutomatic(true);fill();};actions['auto-pause']=async()=>{await app.setAutomatic(false);fill();};
- // 总结页第二行：动态人设「启用/暂停」按钮直接通过 application 操作；周期设到人设页调整。
- $('[data-persona-enable-inline]')?.addEventListener('click',()=>run(()=>app.setDynamicPersona(true),{name:'dynamic-persona',button:$('[data-persona-enable-inline]')}));
- $('[data-persona-pause-inline]')?.addEventListener('click',()=>run(()=>app.pauseDynamicPersona(),{name:'dynamic-persona',button:$('[data-persona-pause-inline]')}));
- $('[data-persona-resume-batches]')?.addEventListener('click',()=>run(()=>app.queueDynamicPersona(),{name:'dynamic-persona',button:$('[data-persona-resume-batches]')}));
- $('[data-persona-pause-batches]')?.addEventListener('click',()=>run(()=>app.pauseDynamicPersona(),{name:'dynamic-persona',button:$('[data-persona-pause-batches]')}));
- $('[data-persona-discard-plan]')?.addEventListener('click',e=>void run(async()=>{const scope=JSON.stringify(readViewState(app).core?.scope),plan=readViewState(app).dynamicPersona?.manualPlan;if(!plan||!['running','paused','failed'].includes(plan.status))throw new Error('没有待清空的深雕队列');if(!await uiHost.confirm?.('清空 1对1 深雕队列？已完成角色的 YAML 档案保留。'))return;if(readViewState(app).dynamicPersona?.busy)await app.pauseDynamicPersonaManual();for(let i=0;i<100&&readViewState(app).dynamicPersona?.busy;i++)await new Promise(resolve=>setTimeout(resolve,100));checkPersonaBatchScope(scope);if(readViewState(app).dynamicPersona?.manualPlan?.id!==plan.id)throw new Error('人设计划已变化，请重新查看');if(readViewState(app).dynamicPersona?.busy)throw new Error('当前请求尚未退出，已暂停；稍后可直接放弃计划');await app.discardDynamicPersonaManual({planId:plan.id});},{name:'dynamic-persona',button:e.currentTarget}));
- $('[data-persona-resume-auto]')?.addEventListener('click',e=>run(()=>app.setFeature('persona',true),{name:'dynamic-persona',button:e.currentTarget}));
- $('[data-summary-persona-batches]')?.addEventListener('toggle',()=>paintSummaryModules(readViewState(app)));
- for(const detail of $$('[data-summary-memory-batches],[data-summary-persona-batches]'))detail.addEventListener('toggle',()=>{if(detail.open)painting.flush();});
- const checkPersonaBatchScope=scope=>{if(JSON.stringify(readViewState(app).core?.scope)!==scope)throw new Error('聊天已切换，请重新选择批次');};
- $('[data-persona-select-toggle]')?.addEventListener('click',()=>{
-   personaSelecting=!personaSelecting;
-   if(personaSelecting)for(const row of $$('[data-persona-compact][open]'))row.open=false;
-   else personaSelected.clear();
-   refreshPersonaSelection(readViewState(app));
- });
- $('[data-persona-select-page]')?.addEventListener('click',()=>{
-   for(const row of $$('[data-persona-compact]'))if(!row.hidden)personaSelected.add(row.dataset.personaCompact);
-   refreshPersonaSelection(readViewState(app));
- });
- $('[data-persona-clear-selection]')?.addEventListener('click',()=>{personaSelected.clear();refreshPersonaSelection(readViewState(app));});
- $('[data-persona-clear-queue]')?.addEventListener('click',e=>void run(async()=>{
-   const scope=JSON.stringify(readViewState(app).core?.scope),plan=readViewState(app).dynamicPersona?.manualPlan;
-   if(!plan||!['running','paused','failed'].includes(plan.status))throw new Error('当前没有待执行队列');
-   if(!await uiHost.confirm?.('清空当前待执行的人设队列？已完成的角色 YAML 档案不受影响。'))return;
-   if(readViewState(app).dynamicPersona?.busy)await app.pauseDynamicPersonaManual();
-   for(let i=0;i<100&&readViewState(app).dynamicPersona?.busy;i++)await new Promise(resolve=>setTimeout(resolve,100));
-   checkPersonaBatchScope(scope);
-   await app.discardDynamicPersonaManual();
-   personaSelected.clear();personaBatchRenderStamp='';paintSummaryModules(readViewState(app));
- },{name:'dynamic-persona',button:e.currentTarget}));
- for(const btn of $$('[data-persona-bulk]'))btn.addEventListener('click',()=>void run(async()=>{
-   const keys=[...personaSelected],action=btn.dataset.personaBulk;
-   if(!keys.length)throw new Error('请先选择批次');
-   const scope=JSON.stringify(readViewState(app).core?.scope);
-   const msg=action==='delete'
-     ? '删除所选 '+keys.length+' 个人设批次？删除尾部已保存批次将自动回滚档案至该批前状态，手动编辑档案保留，聊天原文不变。'
-     : action==='regenerate'
-       ? '按楼层顺序重新生成所选 '+keys.length+' 个人设批次？前批演进结果会自动传给后批。'
-       : '重试所选 '+keys.length+' 个人设批次？同一批内已完成的角色会自动跳过。';
-   if(!await uiHost.confirm?.(msg))return;
-   checkPersonaBatchScope(scope);
-   const res=await app.manageDynamicPersonaBatches(keys,action);
-   personaSelected.clear();if(action==='delete'&&!personaBatchItems.length)personaSelecting=false;
-   personaBatchRenderStamp='';paintSummaryModules(readViewState(app));
-   return res;
- },{name:'dynamic-persona',button:btn}));
- $('[data-persona-batch-rows]')?.addEventListener('click',e=>{
-   const actionBtn=e.target?.closest?.('[data-persona-row-action]');
-   if(!actionBtn)return;
-   const action=actionBtn.dataset.personaRowAction,key=actionBtn.dataset.personaRowKey;
-   if(!action||!key)return;
-   void run(async()=>{
-     const scope=JSON.stringify(readViewState(app).core?.scope);
-     if(action==='delete'&&!await uiHost.confirm?.('删除此人设批次？删除尾部批次会自动回滚至该批前状态，手动编辑档案保留，聊天原文不变。'))return;
-     if(action==='regenerate'&&!await uiHost.confirm?.('重新生成此人设批次？将按楼层顺序重新打包更新本批活跃角色。'))return;
-     checkPersonaBatchScope(scope);
-     const res=await app.manageDynamicPersonaBatches([key],action);
-     personaSelected.delete(key);personaBatchRenderStamp='';paintSummaryModules(readViewState(app));
-     return res;
-   },{name:'dynamic-persona',button:actionBtn});
- });
- 
- for(const [key,delta] of [['prev',-1],['next',1]])$(`[data-persona-batch-${key}]`)?.addEventListener('click',()=>{personaBatchPage=Math.max(0,personaBatchPage+delta);paintSummaryModules(readViewState(app));});
+ for(const detail of $$('[data-summary-memory-batches]'))detail.addEventListener('toggle',()=>{if(detail.open)painting.flush();});
  actions['recommended-memory']=async()=>{if(!await uiHost.confirm?.('将总结与召回参数设为推荐值（5楼一批、回复8192）。不改 API、Key、记录偏好和自动运行开关。确认应用？'))return;await app.saveSettings(RECOMMENDED_MEMORY_SETTINGS);for(const k of Object.keys(RECOMMENDED_MEMORY_SETTINGS))dirtyApi.delete(k);fill();};
  async function savePatch(patch,save=()=>app.saveSettings(patch)){await save();for(const [key,value]of Object.entries(patch)){const f=$(`[data-setting="${key}"]`);if(f&&(f.type==='checkbox'?f.checked===value:f.value===String(value)))dirtyApi.delete(key);}}
  actions['save-settings']=async()=>{if(currentPage==='api'){for(const kind of Object.keys(API_INFO))await saveApiCard(kind);await savePatch(collect($('[data-view="api"]')));}else await savePatch(collect(currentPage==='modules'?$('[data-record-panel="compose"]'):$(`[data-view="${currentPage}"]`)));};
@@ -852,14 +616,14 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
  for(const [name,fn]of Object.entries(actions))for(const b of $$(`[data-action="${name}"]`))b.addEventListener?.('click',()=>run(name==='save-settings'&&b.closest('[data-recall-settings-slot]')?async()=>{await savePatch(collect(b.closest('[data-view]')));fill({apiOnly:true});}:name==='save-settings'&&b.closest('[data-recall-module]')?()=>savePatch(collect(b.closest('[data-recall-module]').querySelector('[data-view]'))):fn,{name,button:b}));
  for(const selector of ['[data-range-mode]','[data-count]','[data-start]','[data-end]','[data-batch-size]'])$(selector)?.addEventListener(selector==='[data-range-mode]'?'change':'input',syncSummaryRange);
  function reveal(node){for(let parent=node;parent&&parent!==panel;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;painting.flush();}
- function openUpdateSettings(selector='[data-update-settings]'){setPage('modules');showSettingsPreset(selector.includes('persona')?'persona':'summary',true);return 'modules';}
+ function openUpdateSettings(selector='[data-update-settings]'){setPage('modules');showSettingsPreset('summary',true);return 'modules';}
  function openHomeTasks(kind=phoneWorkflow,{manual=false,batches=false,force=false}={}){
    const mode=batches?'batches':manual?'manual':'task',control=$('[data-home-'+(batches?'batches':manual?'manual':'manual')+'="'+kind+'"]'),scroll=panel.closest('.memo-workbench-content'),top=scroll?.scrollTop;
    if(!force&&!homeTaskCenter.hidden&&homeTaskCenter.dataset.owner===kind&&homeTaskCenter.dataset.mode===mode){homeTaskCenter.hidden=true;homeTaskCenter.open=false;control?.setAttribute('aria-expanded','false');return 'home';}
    restoreNearUpdates();if(currentPage!=='home')setPage('home');showPhoneWorkflow(kind);homeTaskCenter.hidden=false;homeTaskCenter.dataset.owner=kind;homeTaskCenter.dataset.mode=mode;homeTaskCenter.classList.toggle('memo-direct-batches',batches);homeTaskCenter.classList.toggle('memo-near-manual',manual);$('[data-home-workflow="'+kind+'"]').append(homeTaskCenter);homeTaskCenter.open=true;
-   for(const form of $$('[data-home-memory-manual],[data-home-persona-manual]'))form.hidden=true;
-   for(const node of homeTaskCenter.querySelectorAll('[data-summary-memory-batches],[data-summary-persona-batches]'))node.open=false;
-   if(batches){const target=$(kind==='persona'?'[data-summary-persona-batches]':'[data-summary-memory-batches]');target.open=true;}else if(manual){const form=$(kind==='persona'?'[data-home-persona-manual]':'[data-home-memory-manual]');homeTaskCenter.append(form);form.hidden=false;form.open=true;}
+   for(const form of $$('[data-home-memory-manual]'))form.hidden=true;
+   for(const node of homeTaskCenter.querySelectorAll('[data-summary-memory-batches]'))node.open=false;
+   if(batches){const target=$('[data-summary-memory-batches]');target.open=true;}else if(manual){const form=$('[data-home-memory-manual]');homeTaskCenter.append(form);form.hidden=false;form.open=true;}
    control?.setAttribute('aria-expanded','true');painting.flush();if(scroll&&top!==undefined)scroll.scrollTop=top;return 'home';
  }
  $('[data-home-drawer-close]').addEventListener('click',()=>{homeTaskCenter.open=false;homeTaskCenter.hidden=true;});
@@ -869,32 +633,23 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
    openHomeTasks(kind,{batches:true,force:true});
    let node=null;
    if(target&&kind==='memory')node=management.revealBatch(target.id);
-   if(target&&kind==='persona'){
-     const row=personaBatchItems.find(row=>Boolean(row.candidate)===Boolean(target.candidate)&&row.startIndex===target.startIndex&&row.endIndex===target.endIndex);
-     node=row?[...$$('[data-persona-compact]')].find(node=>node.dataset.personaCompact===row.selectionKey):null;
-   }
    if(node){
      const rows=[...$('[data-unified-batches="'+kind+'"]').querySelectorAll('[data-compact-start]')].sort((a,b)=>Number(a.dataset.compactStart)-Number(b.dataset.compactStart));
      unifiedPages[kind].page=Math.floor(rows.indexOf(node)/unifiedPages[kind].size)+1;
      node.open=true;paintSummaryModules(readViewState(app));
-     // Persona rows are recreated by their painter; find the current node.
-     if(kind==='persona')node=[...$$('[data-persona-compact]')].find(row=>row.dataset.personaCompact===node.dataset.personaCompact)??node;
      const summary=node.querySelector('summary');summary?.focus({preventScroll:true});
      (node.querySelector('[data-batch-body],.memo-compact-detail')??node).scrollIntoView?.({block:'nearest'});
-   }else $(kind==='persona'?'[data-summary-persona-batches]':'[data-summary-memory-batches]').scrollIntoView?.({block:'nearest'});
+   }else $('[data-summary-memory-batches]').scrollIntoView?.({block:'nearest'});
  });
  for(const control of $$('[data-home-manual]'))control.addEventListener('click',()=>openHomeTasks(control.dataset.homeManual,{manual:true}));
- for(const control of $$('[data-home-sync]'))control.addEventListener('click',()=>{const persona=control.dataset.homeSync==='persona';void run(()=>persona?app.queueDynamicPersona({catchUp:true}):app.catchUpAutomatic(),{name:persona?'dynamic-persona':'sequential-summary',button:control});});
- for(const control of $$('[data-home-enable]'))control.addEventListener('click',()=>{const kind=control.dataset.homeEnable,key=kind==='memory'?'autoSummaryEnabled':'dynamicPersonaEnabled',value=!readViewState(app).settings[key];void run(async()=>{await (kind==='memory'?app.setAutomatic(value):app.setDynamicPersona(value));fill({apiOnly:true});},{name:kind==='memory'?'auto-start':'dynamic-persona',button:control});});
+ for(const control of $$('[data-home-sync]'))control.addEventListener('click',()=>void run(()=>app.catchUpAutomatic(),{name:'sequential-summary',button:control}));
+ for(const control of $$('[data-home-enable]'))control.addEventListener('click',()=>void run(async()=>{await app.setAutomatic(!readViewState(app).settings.autoSummaryEnabled);fill({apiOnly:true});},{name:'auto-start',button:control}));
  for(const control of $$('[data-resume-sequential]'))control.addEventListener('click',()=>{
    if(control.disabled)return;
    const kind=control.dataset.resumeSequential;
    for(const peer of $$('[data-resume-sequential="'+kind+'"]'))peer.disabled=true;
    void run(()=>{
      if(kind==='memory')return app.retryIncompleteBatches();
-     const persona=readViewState(app).dynamicPersona;
-     if(persona?.manualPlan)return app.continueDynamicPersonaManual();
-     return app.manageDynamicPersonaBatches(pendingPersonaKeys(persona),'retry');
    });
  });
  for(const control of $$('[data-home-stop]'))control.addEventListener('click',()=>void run(stopTasks,{name:'stop',button:control}));
@@ -902,11 +657,11 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
  for(const control of $$('[data-home-automatic]'))control.addEventListener('click',()=>{
    const kind=control.dataset.homeAutomatic,body=panel.closest('.memo-workbench-content')??$('.memo-body'),top=body?.scrollTop;let entry=nearUpdateNodes.get(kind);
    homeTaskCenter.hidden=true;homeTaskCenter.open=false;
-   if(!entry){const node=$(kind==='persona'?'[data-persona-controls]':'[data-record-panel="automatic"] > details'),slot=documentRef.createElement('div');slot.dataset.homeNearSettings=kind;slot.hidden=true;control.closest('.memo-home-channel-actions').after(slot);entry={node,slot,parent:node.parentElement,next:node.nextSibling};nearUpdateNodes.set(kind,entry);}
+   if(!entry){const node=$('[data-record-panel="automatic"] > details'),slot=documentRef.createElement('div');slot.dataset.homeNearSettings=kind;slot.hidden=true;control.closest('.memo-home-channel-actions').after(slot);entry={node,slot,parent:node.parentElement,next:node.nextSibling};nearUpdateNodes.set(kind,entry);}
    if(entry.slot.hidden){fill({apiOnly:true});entry.slot.append(entry.node);entry.slot.hidden=false;entry.node.open=true;painting.flush();}else{entry.parent.insertBefore(entry.node,entry.next?.parentElement===entry.parent?entry.next:null);entry.node.open=false;entry.slot.hidden=true;}
    if(body&&top!==undefined)body.scrollTop=top;
  });
- function showRecordTab(name){if(name==='logs'){setPage('log');return;}if(name==='compose'){openHomeTasks('memory',{manual:true});return;}if(name==='dynamic-persona'){setPage(name);return;}const selector=name==='presets'?'[data-update-memory-presets]':'[data-record-panel="automatic"] > details';openUpdateSettings(selector);}
+ function showRecordTab(name){if(name==='logs'){setPage('log');return;}if(name==='compose'){openHomeTasks('memory',{manual:true});return;}const selector=name==='presets'?'[data-update-memory-presets]':'[data-record-panel="automatic"] > details';openUpdateSettings(selector);}
  for(const b of $$('[data-record-tab]'))b.addEventListener('click',()=>showRecordTab(b.dataset.recordTab));
  const openLogs=()=>{setPage('log');};
  const logJump=documentRef.createElement('button');logJump.type='button';logJump.textContent='查看运行日志';logJump.dataset.openLogs='';logJump.addEventListener('click',openLogs);$('[data-status]')?.after(logJump);
@@ -929,7 +684,6 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
    if(page==='api'){if(currentPage!=='modules')setPage('modules');apiOwner.open=true;apiSection.hidden=false;fill({apiOnly:true});return 'modules';}
    if(['recording','summary','batches','tasks'].includes(page))return openHomeTasks(phoneWorkflow);
    if(page==='manual')return openHomeTasks('memory',{manual:true});
-   if(page==='dynamic-persona')return openUpdateSettings('[data-persona-controls]');
    if(page==='automatic'||page==='presets'){showRecordTab(page);return 'modules';}
    if(['dictionary','retrieval','injection'].includes(page)){const target=page;setPage('recall',{fromHistory});recallManager.open=true;if(target==='dictionary')$('[data-recall-module="'+target+'"]').open=true;fill({apiOnly:true});painting.flush();return 'recall';}
    if(!$(`[data-view="${page}"]`))return currentPage;
@@ -941,7 +695,7 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
      const slot=$('[data-quick-slot="'+page+'"]'),composer=$('[data-quick-memory]');
      if(slot&&composer&&composer.parentNode!==slot)slot.append(composer);
    }
-   const phoneTitles={home:UI_PRODUCT_LABEL,memory:'记忆',people:'人物',modules:'设置',world:'世界书',log:'日志',...PAGE_LABELS};
+   const phoneTitles={home:UI_PRODUCT_LABEL,memory:'记忆',people:'人物',modules:'设置',world:'世界与知识库',log:'日志',...PAGE_LABELS};
    floating?.setPhonePage?.({title:phoneTitles[page]??UI_PRODUCT_LABEL,home:page==='home',canBack:phoneHistory.length>0});
    recordTabs.hidden=true;
    summaryOverview.hidden=page!=='home';
@@ -953,7 +707,6 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
    $('[data-view="tasks"]').hidden=page!=='home';
    apiSection.hidden=page!=='modules';
    $('[data-view="recording"]').hidden=page!=='modules';
-   $('[data-view="dynamic-persona"]').hidden=page!=='modules';
    for(const key of ['dictionary','retrieval','injection'])$('[data-view="'+key+'"]').hidden=page!=='recall';
    if($('[data-view="extraction"]'))$('[data-view="extraction"]').hidden=page!=='modules';
    for(const b of pageButtons){const selected=b.getAttribute('data-page')===page||b.closest('.memo-nav')&&b.getAttribute('data-page')===group;b.classList?.toggle('active',Boolean(selected));if(b.closest('.memo-nav'))b.setAttribute('aria-current',selected?'page':'false');}
@@ -964,18 +717,18 @@ const label=name.startsWith('test-')?`${API_INFO[name.slice(5)]?.title??'模型'
    runtimeLogPage='';
    panel.closest?.('.memo-workbench-content')?.scrollTo?.(0,0);painting.flush();return page; }
  function phoneBack(){const previous=phoneHistory.pop();setPage(previous??'home',{fromHistory:true});}
- function showPhoneWorkflow(kind){phoneWorkflow=kind==='persona'?'persona':'memory';for(const module of $$('[data-summary-module]'))module.hidden=module.dataset.summaryModule!==phoneWorkflow;for(const tab of $$('[data-phone-workflow]')){const active=tab.dataset.phoneWorkflow===phoneWorkflow;tab.classList.toggle('active',active);tab.setAttribute('aria-selected',String(active));tab.tabIndex=active?0:-1;}}
- for(const tab of $$('[data-phone-workflow]')){tab.addEventListener('click',()=>showPhoneWorkflow(tab.dataset.phoneWorkflow));tab.addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();const kind=event.key==='Home'?'memory':event.key==='End'?'persona':phoneWorkflow==='memory'?'persona':'memory';showPhoneWorkflow(kind);$(`[data-phone-workflow="${kind}"]`).focus();}});}
+ function showPhoneWorkflow(kind){phoneWorkflow='memory';for(const module of $$('[data-summary-module]'))module.hidden=module.dataset.summaryModule!==phoneWorkflow;for(const tab of $$('[data-phone-workflow]')){const active=tab.dataset.phoneWorkflow===phoneWorkflow;tab.classList.toggle('active',active);tab.setAttribute('aria-selected',String(active));tab.tabIndex=active?0:-1;}}
+ for(const tab of $$('[data-phone-workflow]')){tab.addEventListener('click',()=>showPhoneWorkflow(tab.dataset.phoneWorkflow));tab.addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();const kind='memory';showPhoneWorkflow(kind);$(`[data-phone-workflow="${kind}"]`).focus();}});}
  for(const control of $$('[data-phone-open-workflow]'))control.addEventListener('click',()=>openHomeTasks(control.dataset.phoneOpenWorkflow));
  $('[data-page-back]').addEventListener('click',phoneBack);
  $('[data-record-tools]').addEventListener('toggle',()=>{if($('[data-record-tools]').open)painting.flush();});
  const paintHomeTasks=()=>{if(currentPage==='home'&&homeTaskCenter.open)painting.flush();};
  const paintUpdateSettings=()=>{if(currentPage==='modules'&&updateSettings.open){fill({apiOnly:true});painting.flush();}};
  homeTaskCenter.addEventListener('toggle',paintHomeTasks);
- const workflowMenus=$$('[data-workflow-more],[data-home-memory-manual],[data-home-persona-manual]');
+ const workflowMenus=$$('[data-workflow-more],[data-home-memory-manual]');
  for(const menu of workflowMenus)menu.addEventListener('toggle',paintHomeTasks);
  updateSettings.addEventListener('toggle',paintUpdateSettings);
- for(const b of $$('[data-summary-settings]'))b.addEventListener('click',()=>openUpdateSettings(b.dataset.summarySettings==='persona'?'[data-persona-controls]':'[data-record-tools]'));
+ for(const b of $$('[data-summary-settings]'))b.addEventListener('click',()=>openUpdateSettings('[data-record-tools]'));
  for(const b of pageButtons)b.addEventListener?.('click',()=>setPage(b.getAttribute('data-page')));
  for(const b of $$('[data-jump]'))b.addEventListener?.('click',()=>setPage(b.getAttribute('data-jump')));
  // 更新中心里的跳转：把用户送到真正带勾选框与周期的面板。
@@ -1016,7 +769,7 @@ $('[data-memory-page]')?.addEventListener('change',()=>{memoryCurrentPage=Math.m
  memoryDictionary?.addEventListener('toggle',paintMemoryDictionary);
  personEditor=mountPersonEditor({panel,app,run});
  journalView=mountCharacterJournal({panel,app,run,host:uiHost});
- peopleView=mountPeopleView({panel,app:scopedApp('people'),run,host:uiHost,setPage:page=>{setPage(page);if(page==='dynamic-persona')$('[data-persona-controls]').open=true;},onSelect:({name,profileId,kind})=>{if(kind==='facts'){if($('[data-timeline-search]'))$('[data-timeline-search]').value=name;setPage('memory');setMemorySubtab('timeline');return;}if(kind==='dynamic-persona'){setPage(profileId?'persona-profiles':'dynamic-persona');dynamicPersonaView.focus?.(profileId??name);return;}setPage(kind);journalView.selectPerson?.(kind,name);}});
+ peopleView=mountPeopleView({panel,app:scopedApp('people'),run,host:uiHost});
  const memoryArchive=mountMemoryArchive({panel,app,run,download});
  extractionView=mountExtractionView({panel,app,run,host:uiHost,download});
  const tagSettings=$('[data-tag-settings]');
@@ -1027,5 +780,5 @@ $('[data-memory-page]')?.addEventListener('change',()=>{memoryCurrentPage=Math.m
  floating=mountFloatingProduct({panel,documentRef,host,version:PRODUCT_VERSION,displayName:UI_PRODUCT_LABEL,presentation:'theatre',onSettings:()=>setPage('modules'),onSearch:()=>{setPage('memory');$('[data-timeline-search]')?.focus();},onHome:()=>setPage('home'),onBack:phoneBack,onTaskDetails:()=>setPage('tasks'),onOpen:()=>{fill();painting.flush();void app.followCurrentChat?.({returnState:false}).catch(e=>feedback(`聊天记忆读取未完成：${failureText(e)}`,'warning'));},onClose:()=>{frames.cancel();syncTasks();},onStop:()=>run(stopTasks),onLogs:()=>{openLogs();}});floating.setNotice(noticeText,noticeLevel);setPage('home');
  Promise.resolve(app.loadApiSettings?.()).then(()=>{if(!destroyed){if(visible()){fill({apiOnly:true});painting.request();}return app.startChatTracking?.();}}).catch(e=>{if(!destroyed)feedback(`读取全局配置失败：${failureText(e)}`,'error');});
  return {panel,application:app,controller:controller??app.core,setPage,floating,openMemoryRecord,
-   async destroy(){if(destroyed)return;destroyed=true;for(const view of [quick,timelineView,directoryView,longThreadsView,dynamicPersonaView])view?.dispose?.();floorStars?.dispose?.();memoryArchive.dispose();peopleView?.dispose?.();confirmation.dispose();tagSettings?.removeEventListener('toggle',paintOpenedTags);memoryDictionary?.removeEventListener('toggle',paintMemoryDictionary);homeTaskCenter.removeEventListener('toggle',paintHomeTasks);for(const menu of workflowMenus)menu.removeEventListener('toggle',paintHomeTasks);updateSettings.removeEventListener('toggle',paintUpdateSettings);painting.dispose();clearTimeout(timer);resetAllModels();floating.destroy();await app.dispose?.();}};
+   async destroy(){if(destroyed)return;destroyed=true;for(const view of [quick,timelineView,directoryView,longThreadsView])view?.dispose?.();floorStars?.dispose?.();memoryArchive.dispose();peopleView?.dispose?.();confirmation.dispose();tagSettings?.removeEventListener('toggle',paintOpenedTags);memoryDictionary?.removeEventListener('toggle',paintMemoryDictionary);homeTaskCenter.removeEventListener('toggle',paintHomeTasks);for(const menu of workflowMenus)menu.removeEventListener('toggle',paintHomeTasks);updateSettings.removeEventListener('toggle',paintUpdateSettings);painting.dispose();clearTimeout(timer);resetAllModels();floating.destroy();await app.dispose?.();}};
 }

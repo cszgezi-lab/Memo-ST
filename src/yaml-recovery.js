@@ -24,7 +24,7 @@ function cleanLines(text) {
       let value = raw.trimEnd();
       if (/^[|>][+-]?$/.test(value)) literalDepth = prefix.length;
       if (/^["']/.test(value) && !value.endsWith(value[0]) && /[。！？.!?]$/u.test(value)) value += value[0];
-      if (!/^(?:经过|原话|标题|内容|心迹)$/u.test(name) && /^\[[^[\]{}'"]+$/u.test(value) && !/[,，、-]$/u.test(value)) value += ']';
+      if (!/^(?:经过|原话|标题|内容|心迹|经历脉络|追加经历|说话习惯)$/u.test(name) && /^\[[^[\]{}'"]+$/u.test(value) && !/[,，、-]$/u.test(value)) value += ']';
       return prefix + name + ':' + (value ? ' ' + value : '');
     });
   const compact = [];

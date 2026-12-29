@@ -28,7 +28,7 @@ const positive=value=>Number.isFinite(Number(value))&&Number(value)>0?Number(val
 export function backgroundRetryDelay(error, failures){
   if(!Number.isInteger(failures)||failures<1||failures>3||error?.details?.recoveryExhausted||terminalProviderError(error))return 0;
   const code=String(error?.code??'');
-  if(!transientFault(error)&&!['PERSONA_RESPONSE_INVALID','PERSONA_STAGE_CHANGED','SUMMARY_RESPONSE_ERROR','VALIDATION_ERROR','MODEL_OUTPUT_TRUNCATED'].includes(code))return 0;
+  if(!transientFault(error)&&!['SUMMARY_RESPONSE_ERROR','VALIDATION_ERROR','MODEL_OUTPUT_TRUNCATED'].includes(code))return 0;
   return retryWait(error,failures);
 }
 function retryWait(error,failures){

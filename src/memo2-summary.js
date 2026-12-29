@@ -1,9 +1,11 @@
+import { facets, materialize, scanPeople, pairKey, traitForms } from './v4-graph.js';
+import { isCardStarred, resolveStarredFloors } from './product-starred-floors.js';
 import { localEvidence } from './v4-ingest.js';
 import { activeModules } from './product-custom-modules.js';
 import { renderSummaryStateSnapshot, parseInlineList } from './memo2-yaml.js';
 import { PERSONA_ROLES } from './persona-casting.js';
 import { analyzeCharacterAutoRoles } from './character-role-analyzer.js';
-import { DIY_UPDATE_MODE_LABELS, isTerminalThreadState, foldThreads, renderThreadParts, consolidateEvolvingEvents, projectCharacterFacts, facetKey, threadStateLabel } from './memo2-schema.js';
+import { DIY_UPDATE_MODE_LABELS, resolveThreadState, isTerminalThreadState, foldThreads, renderThreadParts, consolidateEvolvingEvents, projectCharacterFacts, facetKey, threadStateLabel } from './memo2-schema.js';
 import { annotateProvenance, relationshipWindow, retainEvidence } from './memo2-context.js';
 import { clipNarrative } from './memo2-render.js';
 import { sourceFloors, narrativeText, recordTitle } from './product-narrative.js';
@@ -68,7 +70,17 @@ export const MEMO2_SUMMARY_SYSTEM_PROMPT = `用中文 YAML 记故事。只写有
 新事写在新增事件里。前情里的伏笔有新进展时在长期伏笔里填目标伏笔 T1、T2 等（也可沿用 thread_id），写状态和最新动向；这批里已经做到、揭开谜底或办妥的就标为已完结，明确作罢的标为已取消。顺带看看前情里的旧约定有没有下文。本批刚提起又在本批当场办完的事直接记进事件，不用单挂长期伏笔；新伏笔不用编编号。
 叙事要求只用来读懂原文。玩家要求换视角、跳时间或安排后文，不算角色做过或听过的事。设想、比较和猜测要保留前提，别把假设写成已经发生的事。
 事件写标题、salience（1 到 5）、状态、时间、地点、参与人、涉及人物、经过、演变过程、知情人、信息差、检索线索和依据楼层。旧事有了下文就写进事件更新，目标事件填前面的编号。只写变化。场外的大事也要记。人在场未必知情，确实公开了才写 [公开]。如果一个人的真实打算和他对外的说法不同，分成两条事件记，心里那一条只写本人知情。影响后来选择的旧事也要留下，注明是谁的回忆。有人离场或通话结束后，后面的事另记一条，重新写知情人。信息差写清谁还不知道什么、谁误会了什么，用分号隔开。真相揭开后记下谁何时得知。关键原话只填原文里的 Q 编号，没有编号才摘不超过二十字的独特片段。不要把不同人的话拼成一句。把答应和拒绝的条件、越界会怎样、约定的时限和例外写进经过，改了口就写明前后变化。今天、今晚、刚才换成事发当天、当晚、当时稍早。时间地点只填这段实际发生的，计划去的地方和约好的日子写在经过里。检索线索写具体物品、用意和口头叫法，也想想别人会怎么反过来问，留意带否定的原意，别把没发生的事写进经过。
-人物更新写姓名、定位、属性、经历脉络、人设变化、心迹和依据楼层。沿用原来的定位和属性名。发色、眼睛、衣着、职业和外号写进属性，记清从何时起有了变化。常驻地点和长期变化分别标 kind: stationary 或 durable。人物这批有了新事、关系变化，或是了结了旧约时，就在原本的经历脉络上顺着时间改写，龙套和本批没动静的人不用写。经历脉络留住初遇和关键转折，记下收过的信物小事与已经了结的旧伏笔，把重复的日常压短，只记本人亲历或知情的事。主角和主要角色参考上限约三四百字，配角约一百五到两百五十字，客串约八十到一百五十字。这只是软上限，只见过一面或事情不多就按实写一两句，别硬凑字数。真有分量重的长线往事放不下时，也可以顺着事实多写一些。关系演变写双方、阶段、经过、知情人和依据楼层。
+人物更新沿用原来的姓名和定位。外表或身份变了，在属性里沿用原字段名并记下变化时间。常驻地点标 kind: stationary，长期变化标 kind: durable。人设变化和心迹有新进展再写。
+只写本人亲历或知情的往事。前情里还没有经历脉络的人，这批出场就把给出的过往要点串起来，连同这次的进展写成经历脉络。经历脉络用 YAML 列表，按时间先后写。每条开头用方括号标明阶段或故事时间。只见过一面的客串只写一条，按实写一两句。龙套略过。
+已有经历脉络时，只在有转折时写追加经历（chronicleAppend），每次一两条，旧的不用重抄。例如：
+人物更新:
+  - 姓名: 甲
+    追加经历:
+      - "[重逢] 乙把旧书还给了甲，借书的约定已了结。"
+    依据楼层: [1]
+主角和主要角色的经历脉络可写到 300-400 字。新出场的配角可参考 150-250 字。客串若有几次交集，通常 80-150 字就够了。软上限只供参考，事少就少写，重要细节可以超出。只有前情提示可合并时，才把重复的日常合在一起，写合并经历: true 并给出完整的经历脉络。初遇的来由和信物细节别删。关系怎么转变也要留下，已结伏笔的关键词要保留。
+说话习惯（voice）有变化才写，最多两三句。写出现在说话的口气，点明从什么时候变了。私下和当众的表现若有区别，写清对谁才这样。没变化的人和龙套略过。
+关系演变写双方、阶段、经过、知情人和依据楼层。
 长期伏笔写标题、状态、相关人、原始约定、最新动向、知情人和依据楼层，状态只从新增和推进里选，已了结写已完结，作罢写已取消。随口答应的事与信物约定，或是忌口和附加条件，看到了就记一笔。保留已有的 proof_refs，后来做到了或取消了也要说清。新别称只记能确认的名字，别凭外貌认人。DIY 沿用区块、对象、字段、更新方式、值、知情人、依据楼层。`;
 
 export function formatMemo2BatchSourceMessages(visibleSources = [], starredFloors = [], evidence = localEvidence(visibleSources)) {
@@ -115,10 +127,6 @@ export function formatMemo2BatchSourceMessages(visibleSources = [], starredFloor
   };
 }
 
-/**
- * Build an indexed lookup of consolidated existing events (`E1..E24`) for both
- * the summary state snapshot YAML and target-event resolution on parse.
- */
 const summaryExcerpts = new WeakMap();
 
 function summaryExcerpt(ev) {
@@ -135,81 +143,159 @@ function summaryExcerpt(ev) {
   return value;
 }
 
-function snapshotSignals(records, sourceMessages, dictionary, cast) {
-  const names = new Set(cast);
-  const text = sourceMessages.map(m => [m?.speaker, m?.text].join('\n')).join('\n').normalize('NFKC').toLowerCase();
-  const starts = new Map(), hits = new Set(), seen = new Set(), actors = new Set(), groups = [];
-  function register(value) {
-    if (Array.isArray(value)) {
-      for (const name of value) register(name);
-    } else if (typeof value === 'string' && value && !seen.has(value)) {
-      seen.add(value);
-      const term = value.trim().normalize('NFKC').toLowerCase();
-      if (!term) return;
-      if (term.length < 2 || text.length < 1024) {
-        if (text.includes(term)) hits.add(value);
-        return;
+function snapshotSignals(records, sourceMessages, dictionary, cast = []) {
+  const people=new Map(), aliases=new Set(), forms=new Map();
+  const list=x=>Array.isArray(x)?x:x?[x]:[];
+  const put=(name,values=[],entry={})=>{
+    if (typeof name!=='string'||!name.trim()) return;
+    const key=foldName(name), prior=people.get(key);
+    const extra=parseInlineList(values);
+    people.set(key,{...entry,...prior,name:prior?.name??name,kind:'人物',aliases:[...new Set([...(prior?.aliases??[]),...extra])]});
+    for (const alias of extra) aliases.add(foldName(alias));
+  };
+  for (const e of dictionary?.entries??[]) {
+    if (!e || e.disabled) continue;
+    if (!e.kind || e.kind==='人物') put(e.name,e.aliases,e);
+    else {
+      const terms=[e.name,...list(e.aliases),...list(e.indexWords)].map(foldName).filter(Boolean);
+      for (const k of terms) forms.set(k,terms);
+    }
+  }
+  for (const row of records.summaryView??[]) for (const [name,values] of Object.entries(row.newAliases??{})) put(name,values);
+  const beats=(records.events??[]).flatMap(e=>e.beats?.length?e.beats:[e]);
+  const arcs=records.commitmentChanges??[], rels=records.relationshipChanges??[];
+  const facts=records.entityFactChanges??[], relationSet=new Set(rels);
+  for (const row of [...beats,...arcs,...rels,...facts]) {
+    for (const name of [...list(row.participants),...list(row.subjects),row.entity,row.subject,...list(row.pair),
+      ...(relationSet.has(row)?[row.from,row.to??row.object]:[])]) {
+      if (typeof name==='string' && !aliases.has(foldName(name)) && !people.has(foldName(name))) put(name);
+    }
+  }
+  const normalize=(c,i)=>({...c,id:c.id??'row-'+i,source:c,
+    searchCues:[...list(c.searchCues),...list(c.cues),...list(c.aliases),...list(c.tags),c.trackedObject,
+      ...list(c.immutable_anchor?.terms),...list(c.immutable_anchor?.triggers),...list(c.immutable_anchor?.naming_constraints),c.mutable_progress?.next_trigger].filter(Boolean)});
+  const graph=materialize([],[],beats.map(normalize),arcs.map(normalize),{entries:[...people.values()]},x=>x);
+  const resolve=graph.resolvePerson;
+  const players=new Set(sourceMessages.filter(m=>m?.role==='user'||m?.isUser||m?.is_user)
+    .map(m=>resolve(m.speaker??m.name??'')).filter(Boolean));
+  const isPlayer=p=>players.has(p)||/^(?:玩家|用户|我|主角|旁白|user|player|narrator)$/iu.test(p);
+  const names=new Set([...cast,...(records.matchedNames??[])].map(resolve));
+  const mentionCounts=new Map();
+  const chunks=sourceMessages.flatMap(m=>{
+    const speaker=foldName(m?.speaker??m?.name??'');
+    const text=String(m?.text??m?.mes??'');
+    const windows=[];
+    for (let pos=0;pos<Math.max(1,text.length);pos+=480) {
+      const raw=text.slice(Math.max(0,pos-80),pos+480);
+      const body=foldName(raw);
+      const actors=new Set(scanPeople(graph,body).map(([entry])=>entry.p));
+      if (speaker && people.has(resolve(speaker))) actors.add(resolve(speaker));
+      for(const actor of actors){
+        names.add(actor);
+        mentionCounts.set(actor,(mentionCounts.get(actor)??0)+1);
       }
-      const first = term.charCodeAt(0) * 65536 + term.charCodeAt(1);
-      if (!starts.has(first)) starts.set(first, []);
-      starts.get(first).push({term,value});
+      windows.push({body,actors,actions:new Set(facets(raw))});
     }
+    return windows;
+  });
+  const body=chunks.map(c=>c.body).join('\n');
+  const currentTraits=new Map();
+  for(const f of facts) {
+    if(!/外貌|发色|瞳色|外号|绰号|职业|身份|appearance|alias/iu.test(factKey(f)))continue;
+    const id=resolve(f.entity??f.subject??'');
+    const slot=JSON.stringify([id,facetKey(factKey(f)),factKey(f)]);
+    const floor=sourceFloors(f).at(-1)??-1;
+    if(floor>=(currentTraits.get(slot)?.floor??-1))currentTraits.set(slot,{id,floor,f});
   }
-  function group(primary, aliases, person = true) {
-    const options = [primary, ...parseInlineList(aliases)];
-    register(options);
-    groups.push({ options, person });
+  const traits=new Map();
+  for (const {id,f} of currentTraits.values()) {
+    if(!id||f.revoked||!projectCharacterFacts([f],{asOf:(sourceMessages[0]?.index??Infinity)-1}).some(x=>!x.historical))continue;
+    for(const form of traitForms(factValue(f)))traits.set(form,traits.has(form)&&traits.get(form)!==id?null:id);
   }
-  function cues(r) {
-    return [r.threadTitle, r.title, r.searchCues, r.cues, r.tags, r.aliases, r.immutable_anchor?.terms,
-      r.immutable_anchor?.triggers, r.immutable_anchor?.naming_constraints, r.mutable_progress?.next_trigger];
+  for(const [term,id] of traits)if(id&&body.includes(term))names.add(id);
+  const actorHits=row=>new Set([...list(row.participants),...list(row.subjects),...list(row.pair)].map(resolve)
+    .filter(p=>names.has(p)&&!isPlayer(p))).size;
+  const matched=new Set(), linked=new Set(), pairs=new Set();
+  for(const chunk of chunks)for(const p of chunk.actors)for(const q of chunk.actors)if(p<q)pairs.add(pairKey(p,q));
+  const hasPair=ps=>ps.some((p,i)=>ps.slice(i+1).some(q=>pairs.has(pairKey(p,q))));
+  const nodes=[...graph.searchableNodes,...graph.arcs];
+  const maxDf=Math.max(2,Math.floor(Math.sqrt(graph.searchableNodes.length || nodes.length)));
+  const objectDf=new Map();
+  for(const n of nodes)for(const term of new Set(n.objects.map(foldName).filter(k=>k.length>=2)))objectDf.set(term,(objectDf.get(term)??0)+1);
+  const cache=new Map();
+  function hit(term, { dfLimit = Infinity } = {}) {
+    const key=foldName(term);
+    if(key.length<2||graph.aliases.has(key))return false;
+    if(nodes.length>=6 && (objectDf.get(key)??0)>dfLimit)return false;
+    if(!cache.has(key))cache.set(key,(forms.get(key)??[key]).some(k=>k.length>=2&&body.includes(k)));
+    return cache.get(key);
   }
-  for (const entry of dictionary?.entries ?? []) {
-    if (entry && !entry.disabled) group(entry.name, entry.aliases, entry.kind === '人物' || !entry.kind);
+  const lexical=new Map(), batchTerms=new Set();
+  for(const word of body.match(/[a-z]{5,}|\p{Script=Han}{4,}/giu)??[]) {
+    if (/^[a-z]/i.test(word)) batchTerms.add(word);
+    else for(let i=0;i+4<=word.length;i++) batchTerms.add(word.slice(i,i+4));
   }
-  for (const row of records.summaryView ?? []) {
-    for (const [name, aliases] of Object.entries(row?.newAliases ?? {})) group(name, aliases);
-  }
-  for (const category of ['events','commitmentChanges','relationshipChanges']) {
-    for (const row of records[category] ?? []) {
-      if (!row) continue;
-      if (category === 'relationshipChanges') {
-        actors.add(row.from ?? row.subject);
-        actors.add(row.to ?? row.object);
-      } else {
-        for (const r of row.beats?.length ? [row, ...row.beats] : [row]) {
-          for (const p of r.participants ?? []) actors.add(p);
-          for (const p of r.subjects ?? []) actors.add(p);
-          register(cues(r));
-        }
+  for (const node of nodes) {
+    const words=new Set();
+    let prose=node.body;
+    for(const [{key}] of scanPeople(graph,prose))prose=prose.replaceAll(key,' ');
+    for(const word of prose.match(/[a-z]{5,}|\p{Script=Han}{3,}/giu)??[]) {
+      if (/^[a-z]/i.test(word)) words.add(word);
+      else for(let i=0;i+4<=word.length;i++) {
+        const term=word.slice(i,i+4);
+        if(batchTerms.has(term) && !/[我你他她它的了是有这那和在对把被着给]/u.test(term)) words.add(term);
       }
     }
-  }
-  for (const name of actors) register(name);
-  for (let i = 0; starts.size && i + 1 < text.length; i++) {
-    const first = text.charCodeAt(i) * 65536 + text.charCodeAt(i + 1);
-    const bucket = starts.get(first);
-    if (!bucket) continue;
-    for (let j = bucket.length - 1; j >= 0; j--) {
-      if (!text.startsWith(bucket[j].term, i)) continue;
-      hits.add(bucket[j].value);
-      bucket.splice(j, 1);
+    for (const word of words) {
+      if(!lexical.has(word))lexical.set(word,[]);
+      lexical.get(word).push(node);
     }
-    if (!bucket.length) starts.delete(first);
   }
-  for (const name of records.matchedNames ?? []) hits.add(name);
-  const any = v => Array.isArray(v) ? v.some(any) : hits.has(v);
-  for (const name of actors) if (hits.has(name)) names.add(foldName(name));
-  for (const { options, person } of groups) if (any(options)) for (const alias of options) if (alias) {
-    hits.add(alias);
-    if (person) names.add(foldName(alias));
+  const rare=new Set(), partial=new Map();
+  for(const [word,rows] of lexical){
+    if(rows.length>maxDf || graph.aliases.has(word) || !batchTerms.has(word))continue;
+    for(const n of rows){
+      const offset=n.body.indexOf(word);
+      if(rows.length<=2 || Math.abs(offset-partial.get(n))>=4)rare.add(n);
+      else if(!partial.has(n))partial.set(n,offset);
+    }
   }
-  const actorHits = r => [...(r.participants ?? []), ...(r.subjects ?? [])].reduce((n, p) => n + Number(names.has(foldName(p))), 0);
-  return { names, actorHits, cue: r => any(cues(r)) };
+  const scores=new Map(), pairFrequency=new Map(), actionFrequency=new Map();
+  for(const {people:ps} of nodes)for(const p of ps)for(const q of ps)if(p<q){
+    const key=pairKey(p,q);
+    pairFrequency.set(key,(pairFrequency.get(key)??0)+1);
+  }
+  for(const {people:ps,actions} of nodes)for(const p of ps)for(const a of actions){
+    const key=JSON.stringify([p,a]);
+    actionFrequency.set(key,(actionFrequency.get(key)??0)+1);
+  }
+  for (const n of nodes) {
+    const c=n.c.source;
+    const actor=actorHits(c)>0;
+    const object=n.objects.some(term=>hit(term,{dfLimit:maxDf}));
+    const location=list(c.location).some(hit);
+    const semantic=actor && n.actions.length && n.people.some(p=>!isPlayer(p) && n.actions.some(a=>
+      (actionFrequency.get(JSON.stringify([p,a]))<=maxDf || partial.has(n)) &&
+      chunks.some(chunk=>chunk.actors.has(p) && chunk.actions.has(a))));
+    const pair=n.people.some((p,i)=>n.people.slice(i+1).some(q=>{
+      const key=pairKey(p,q);
+      return pairs.has(key) && (pairFrequency.get(key)<=maxDf || partial.has(n) && !isPlayer(p) && !isPlayer(q));
+    }));
+    const score=Number(hit(c.threadTitle||c.title||''))*8+Number(object)*(actor?7:4)+Number(location)*(actor?5:3)
+      +Number(pair)*4+Number(semantic)*3+Number(rare.has(n))*3;
+    if(!score)continue;
+    scores.set(c.id??c,score);
+    matched.add(c);
+    for(const id of list(c.thread_ids))linked.add(id);
+  }
+  const cue=r=>matched.has(r)||linked.has(r.thread_id)||r.history?.some(h=>linked.has(h.ref))||false;
+  return {names,resolve,actorHits,mentions:p=>mentionCounts.get(resolve(p))??0,cue,lexicon:{entries:[...people.values(),...(dictionary?.entries??[]).filter(e=>e.kind && e.kind!=='人物')]},score:r=>scores.get(r.id??r)??0,
+    relation:(pair,rows)=>hasPair(pair.map(resolve)) || rows.some(({record:r})=>hit(r.stage??'') || list(r.searchCues).some(hit))
+      || pair.some(p=>names.has(resolve(p)) && !isPlayer(resolve(p)))};
 }
 
 function snapshotVisible(r, before, keepRevocations = false) {
-  return r && (!r.revoked || keepRevocations) && !r.hidden && !r.is_hidden && !['retracted','superseded'].includes(r.lifecycleState)
+  return r && !r.disabled && (!r.revoked || keepRevocations) && !r.hidden && !r.is_hidden && !['retracted','superseded'].includes(r.lifecycleState)
     && (!Number.isFinite(before) || !(r.observed_tick >= before || r.tick >= before || r.floorRange?.[1] >= before ||
       r.floorSpans?.some(span => span?.[1] >= before) || r.sourceRefs?.some(ref => ref?.index >= before) ||
       sourceFloors(r).some(f => f >= before)));
@@ -244,21 +330,27 @@ function snapshotEvents(records, before, lexicon) {
 }
 
 export function buildExistingEventIndex(records = {}, sourceMessages = [], dictionary = null, { limit = Infinity, maxFloorExclusive = Infinity, preparedEvents, cast, signals } = {}) {
-  const { actorHits, cue } = signals ?? snapshotSignals(records, sourceMessages, dictionary, cast);
+  const { actorHits, cue, score:strength } = signals ?? snapshotSignals(records, sourceMessages, dictionary, cast);
   const consolidated = preparedEvents ?? snapshotEvents(records, maxFloorExclusive, dictionary);
   const scored = [];
   for (const ev of consolidated) {
     const maxF = Math.max(-1, ...(ev.sourceFloors ?? []));
     if (maxF >= maxFloorExclusive) continue;
-    const overlap = actorHits(ev) + Number(cue(ev) || ev.beats?.some(cue));
-    const active = ev.eventStatus !== '已完结' && ev.eventStatus !== '已取消' && !isTerminalThreadState(ev.state) && !isTerminalThreadState(ev.eventStatus);
-    const score = Number(active) * 6 + overlap * 3 + (ev.salience ?? 0) + Number(!!ev.provenance?.linked);
-    scored.push({ ev, maxF, score, required: active && overlap > 0 });
+    const active = !isTerminalThreadState(resolveThreadState(ev.eventStatus)) && !isTerminalThreadState(resolveThreadState(ev.state));
+    const overlap = Math.max(0,...(ev.beats??[ev]).map(b=>strength?.(b)??Number(cue(b))));
+    const required = overlap>0 || active && actorHits(ev)>0;
+    if (!required && !active) continue;
+    const score=overlap*4+Number(active)*2+(ev.salience??0);
+    scored.push({ev,maxF,score,required});
   }
-  scored.sort((a, b) => b.required - a.required || b.score - a.score || b.maxF - a.maxF);
+  scored.sort((a,b)=>Number(b.required)-Number(a.required)||(a.required?b.score-a.score:0)||b.maxF-a.maxF);
+  const maxRequired = Number.isFinite(limit) ? limit : 24;
+  let anchors=0, reqCount=0;
   const items = [];
   for (const { ev, required, maxF } of scored) {
-    if (!required && items.length >= limit) break;
+    if (required) {
+      if (reqCount++ >= maxRequired) continue;
+    } else if (items.length >= limit || anchors++ >= 8) break;
     let summary;
     items.push({
       code: 'E' + (items.length + 1),
@@ -277,20 +369,45 @@ export function buildExistingEventIndex(records = {}, sourceMessages = [], dicti
   return snapshotIndex(items);
 }
 
+function milestoneSeed(events,limit,isStarred) {
+  if(events.length<=limit)return events;
+  const first=events[0], latest=events.at(-1);
+  const floor=e=>(e.sourceFloors ?? []).at(-1) ?? -1;
+  const chosen=new Set([first,latest]);
+  const ranked=events.slice(1,-1).map(ev=>{
+    const story=[ev.title,ev.description].join(' ');
+    const turn=ev.turningPoint || ev.milestone || ev.provenance?.linked || ev.revisionCount>1 ||
+      /初遇|初识|重逢|决裂|和解|定情|结盟|反目|告白|诀别|转折|成婚|重归|reunion|reconcil|breakup/iu.test(story) ||
+      facets(story).some(a=>['breach','reveal','rescue','keepsake','betrayal'].includes(a));
+    return {ev,star:Boolean(isStarred(ev)),turn:Boolean(turn),salience:Number(ev.salience??0)};
+  });
+  const best=ranked.slice().sort((a,b)=>b.salience-a.salience||b.turn-a.turn)[0];
+  if(best)chosen.add(best.ev);
+  const turns=ranked.filter(x=>x.turn).sort((a,b)=>b.salience-a.salience);
+  if(turns.length && chosen.size<limit)chosen.add(turns[0].ev);
+  while(chosen.size<limit) {
+    let winner,score=-Infinity;
+    for(const item of ranked) {
+      if(chosen.has(item.ev))continue;
+      const gap=Math.min(...[...chosen].map(p=>Math.abs(floor(p)-floor(item.ev))))/Math.max(1,floor(latest)-floor(first));
+      const priority=Number(item.star)*100+Number(item.turn)*4+item.salience+gap*40;
+      if(priority>score){score=priority;winner=item.ev;}
+    }
+    if(!winner)break;
+    chosen.add(winner);
+  }
+  return events.filter(ev=>chosen.has(ev));
+}
+
 const snapshotCache = new WeakMap();
 
-/**
- * Build a compact Current State Snapshot YAML (~1,200-2,500 chars) fed to the
- * routine summary model so it can close threads, evolve relationships, and
- * accurately update DIY fields even at 2,000-3,000 floors.
- */
-export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], customModules = [], dictionary = null, { starredFloors = [], existingEventIndex = null, castingOverrides = {}, returnPlan = false, snapshotBudgetUnits = Math.max(14000, Math.min(28000, 10000 + sourceMessages.length * 280)) } = {}) {
+export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], customModules = [], dictionary = null, { starredFloors = [], existingEventIndex = null, castingOverrides = {}, returnPlan = false, snapshotBudgetUnits = Math.max(18000, Math.min(40000, 12000 + sourceMessages.length * 520)) } = {}) {
   const batchFloors = sourceMessages.map(m => m?.index).filter(Number.isInteger);
   const minBatchFloor = batchFloors.length ? Math.min(...batchFloors) : Infinity;
   const cacheable = !returnPlan && !existingEventIndex && sourceMessages.length && Array.isArray(starredFloors);
   const signature = [];
   if (cacheable) {
-    signature.push(JSON.stringify([sourceMessages.map(m=>[m?.index,m?.speaker,m?.text]),customModules,dictionary,starredFloors,castingOverrides,snapshotBudgetUnits]));
+    signature.push(JSON.stringify([sourceMessages.map(m=>[m?.index,m?.speaker??m?.name,m?.role,m?.isUser,m?.is_user,m?.text??m?.mes]),customModules,dictionary,starredFloors,castingOverrides,snapshotBudgetUnits]));
     for (const rows of [records.events,records.summaryView,records.commitmentChanges,records.entityFactChanges,records.relationshipChanges,records.personaChanges,records.performanceHints]) {
       if (!Array.isArray(rows)) {
         signature.push(JSON.stringify(rows));
@@ -370,7 +487,7 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
     });
   }
   const relationships = [...relGroups.values()]
-    .filter(g => !mentionedPeople.size || g.pair.some(p => mentionedPeople.has(foldName(p))))
+    .filter(g => signals.relation(g.pair,g.rows))
     .map(g => {
       const ordered = g.rows.sort((x, y) => x.floor - y.floor);
       const compact = relationshipWindow(ordered.map(r=>r.record),4,proofs);
@@ -382,7 +499,7 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
       return { pair: g.pair, chain, lastFloor: ordered.at(-1)?.floor ?? -1 };
     })
     .sort((a, b) => b.lastFloor - a.lastFloor)
-    .slice(0, 12)
+    .slice(0, Math.min(18, Math.max(12, Math.round(sourceMessages.length * 0.4))))
     .map(({ pair, chain }) => ({ pair, chain }));
 
   // 4. Active summary-mode DIY definitions & their latest/evolved states
@@ -433,19 +550,19 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
   // 5. Existing character core attributes for mentioned actors (prioritized by 5-tier role weight!)
   const preparedEvents = snapshotEvents(records, Infinity, dictionary);
   annotateProvenance(preparedEvents, folded.filter(t => !isTerminalThreadState(t.state)));
-  const roleAnalysis = analyzeCharacterAutoRoles(records, { dictionary, castingOverrides, preparedEvents });
+  const roleAnalysis = analyzeCharacterAutoRoles(records, { dictionary:signals.lexicon, castingOverrides, preparedEvents });
   const rawCharFacts = Array.isArray(records.entityFactChanges) ? records.entityFactChanges : [];
   const charFactBuckets = new Map();
   for (const f of rawCharFacts) {
     if (!f || f.customModuleId || ['retracted', 'superseded'].includes(f.lifecycleState)) continue;
     const subj = String(f.entity ?? f.subject ?? '').trim();
     if (!subj || subj === '全局') continue;
-    const key = foldName(subj);
-    if (!key || (mentionedPeople.size && !mentionedPeople.has(key))) continue;
+    const key = signals.resolve(subj);
+    if (!key || !mentionedPeople.has(key)) continue;
     if (!charFactBuckets.has(key)) {
       const rInfo = roleAnalysis.get(key);
       charFactBuckets.set(key, {
-        subject: subj,
+        subject: rInfo?.name ?? subj,
         rows: [],
         lastFloor: -1,
         weight: rInfo?.weight ?? 2,
@@ -455,20 +572,22 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
       });
     }
     const bucket = charFactBuckets.get(key);
-    bucket.rows.push(f);
+    bucket.rows.push({...f,entity:bucket.subject});
     bucket.lastFloor = Math.max(bucket.lastFloor, ...sourceFloors(f));
   }
+  const maxCast = Math.min(12, Math.max(8, Math.round(sourceMessages.length / 4)));
+  const castRank = b => b.weight * 4 + Math.min(12, signals.mentions?.(b.subject) ?? 0);
   const existingCharacterFacts = [...charFactBuckets.values()]
     .filter(b => b.weight >= 2)
-    .sort((a, b) => b.weight - a.weight || b.lastFloor - a.lastFloor)
-    .slice(0, 8)
+    .sort((a, b) => castRank(b) - castRank(a) || b.lastFloor - a.lastFloor)
+    .slice(0, maxCast)
     .map(b => ({
       subject: b.subject,
       roleLabel: b.roleLabel,
       facts: projectCharacterFacts(
-        b.rows.filter(f => facetKey(factKey(f)) !== 'K_CHRONICLE'),
-        { limit: b.weight >= 4 ? 6 : 4, asOf: minBatchFloor - 1, retainedIds: proofs }
-      ),
+        b.rows.filter(f => !['K_CHRONICLE','K_VOICE'].includes(facetKey(factKey(f)))),
+        { limit: Infinity, asOf: minBatchFloor - 1, retainedIds: proofs }
+      ).filter(f=>!f.historical).slice(0,b.weight>=4?6:4),
     }))
     .filter(b => b.facts.length > 0);
 
@@ -477,13 +596,16 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
   const personKnowsRecord = (rec, personKey) => {
     const known = Array.isArray(rec?.knownBy) ? rec.knownBy.filter(x => typeof x === 'string' && x.trim()) : [];
     if (!known.length || known.some(x => genericKnownRe.test(x.trim()))) return true;
-    return known.some(x => foldName(x) === personKey);
+    return known.some(x => signals.resolve(x) === personKey);
   };
   const softCapHint = weight => {
     if (weight >= 4) return '参考上限约300-400字（软上限，事少简写，重要长线可超出）';
     if (weight === 3) return '参考上限约150-250字（软上限，事少简写，有大事可超出）';
     return '参考上限约80-150字（软上限，只按实写一两句即可）';
   };
+  const {floorSet}=resolveStarredFloors(starredFloors);
+  const starredIds=new Set(starredFloors.map(x=>x?.sourceId).filter(Boolean));
+  const isStarred=ev=>ev.pinned || isCardStarred(ev,floorSet) || ev.beats?.some(b=>b.sourceRefs?.some(ref=>starredIds.has(ref.sourceId)));
   const closedThreadsForSnapshot = folded.filter(t => isTerminalThreadState(t.state));
   const chronicleCandidates = new Map();
   for (const [key, b] of charFactBuckets.entries()) {
@@ -491,59 +613,63 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
   }
   for (const [key, rInfo] of roleAnalysis.entries()) {
     if (!key || rInfo.weight < 2 || chronicleCandidates.has(key)) continue;
-    if (mentionedPeople.size && !mentionedPeople.has(key)) continue;
+    if (!mentionedPeople.has(key)) continue;
     const roleLabel = rInfo.role && PERSONA_ROLES[rInfo.role] && rInfo.role !== 'unknown'
       ? `${PERSONA_ROLES[rInfo.role]}${rInfo.manualLocked ? '（用户锁定）' : ''}`
       : '';
     chronicleCandidates.set(key, { subject: rInfo.name || key, weight: rInfo.weight, roleLabel, lastFloor: rInfo.lastFloor ?? -1, rows: [] });
   }
   const existingChronicles = [...chronicleCandidates.values()]
-    .sort((a, b) => b.weight - a.weight || b.lastFloor - a.lastFloor)
-    .slice(0, 8)
+    .sort((a, b) => castRank(b) - castRank(a) || b.lastFloor - a.lastFloor)
+    .slice(0, maxCast)
     .map(cand => {
-      const key = foldName(cand.subject);
-      const chronicleRows = projectCharacterFacts(
-        cand.rows.filter(f => facetKey(factKey(f)) === 'K_CHRONICLE'),
-        { limit: 1, asOf: minBatchFloor - 1 }
-      );
-      const latestChron = chronicleRows[0] ?? null;
+      const key = signals.resolve(cand.subject);
+      const rolling=projectCharacterFacts(cand.rows.filter(f=>['K_CHRONICLE','K_VOICE'].includes(facetKey(factKey(f)))),
+        {limit:Infinity,asOf:minBatchFloor-1});
+      const latestChron=rolling.find(f=>f.key==='K_CHRONICLE');
+      const voice=rolling.find(f=>f.key==='K_VOICE')?.value;
+      const count=latestChron?.chronicleNodes?.length??0;
+      const compact=cand.weight>=4 ? count>15 && estimateUnits(latestChron.value)>550 : count>(cand.weight===3?10:6);
       const sinceFloor = latestChron ? latestChron.floor : -1;
-      const pendingUpdates = [];
+      const pending = [];
       const myEvents = preparedEvents
         .filter(ev => {
           const evFloor = Math.max(-1, ...(ev.sourceFloors ?? []));
           if (evFloor < 0 || evFloor >= minBatchFloor || evFloor <= sinceFloor) return false;
-          if (!(ev.participants ?? []).some(p => foldName(p) === key)) return false;
+          if (!(ev.participants ?? []).some(p => signals.resolve(p) === key)) return false;
           return personKnowsRecord(ev, key);
         })
         .sort((a, b) => Math.max(-1, ...(a.sourceFloors ?? [])) - Math.max(-1, ...(b.sourceFloors ?? [])));
       const eventPicks = latestChron
         ? myEvents.slice(-3)
-        : (myEvents.length <= 4 ? myEvents : [myEvents[0], ...myEvents.slice(1, -1).sort((a, b) => (b.salience ?? 0) - (a.salience ?? 0)).slice(0, 2), myEvents.at(-1)]);
+        : milestoneSeed(myEvents,cand.weight>=4?12:cand.weight===3?6:3,isStarred);
       for (const ev of eventPicks) {
         const title = String(ev.title || recordTitle(ev)).trim();
         const brief = clipNarrative(String(ev.recallSummary || ev.description || ''), 56);
-        if (title || brief) pendingUpdates.push(brief && !brief.startsWith(title) ? `${title}：${brief}` : (brief || title));
+        const time=narrativeText(ev.temporal?.occurredAt ?? ev.temporal);
+        if (title || brief) pending.push({floor:(ev.sourceFloors ?? []).at(-1) ?? -1,text:((isStarred(ev)?'★':'')+(time?'['+time+'] ':'')+(brief && !brief.startsWith(title) ? `${title}：${brief}` : (brief || title))).replace(/\s+/gu,' ').trim()});
       }
       const myClosed = closedThreadsForSnapshot
         .filter(t => {
           const tf = Math.max(-1, ...sourceFloors(t));
           if (tf < 0 || tf >= minBatchFloor || tf <= sinceFloor) return false;
-          if (!(t.participants ?? []).some(p => foldName(p) === key)) return false;
+          if (!(t.participants ?? []).some(p => signals.resolve(p) === key)) return false;
           return personKnowsRecord(t, key);
         })
         .sort((a, b) => Math.max(-1, ...sourceFloors(a)) - Math.max(-1, ...sourceFloors(b)))
-        .slice(-3);
+        .slice(!latestChron && cand.weight>=4 ? -6 : -3);
       for (const t of myClosed) {
         const title = String(t.threadTitle || t.title || '').trim();
         const outcome = clipNarrative(String(t.mutable_progress?.delta || t.content || ''), 50);
         const stateText = threadStateLabel(t.state);
-        pendingUpdates.push(`［${stateText}伏笔］${title}${outcome && outcome !== title ? `（${outcome}）` : ''}`);
+        pending.push({floor:sourceFloors(t).at(-1) ?? -1,text:`［${stateText}伏笔］${title}${outcome && outcome !== title ? `（${outcome}）` : ''}`.replace(/\s+/gu,' ').trim()});
       }
-      if (!latestChron && !pendingUpdates.length) return null;
+      const pendingUpdates=pending.sort((a,b)=>a.floor-b.floor).map(x=>x.text);
+      if (!voice && !latestChron && !pendingUpdates.length) return null;
       return {
         subject: cand.subject,
-        roleHint: [cand.roleLabel, softCapHint(cand.weight)].filter(Boolean).join('｜'),
+        voice,
+        roleHint: [cand.roleLabel, softCapHint(cand.weight),compact?'可合并重复的日常':''].filter(Boolean).join('｜'),
         chronicle: latestChron?.value ?? '',
         pendingUpdates,
       };
@@ -551,27 +677,28 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
     .filter(Boolean);
 
   // 6. Compact historical event quick-reference (≤ 12 relevant prior events with internal floor tags)
+  const eventIdx = existingEventIndex ?? buildExistingEventIndex(records, sourceMessages, dictionary, { maxFloorExclusive: minBatchFloor, preparedEvents, signals });
+  const relevantIds=new Set(eventIdx.items.filter(e=>e.required!==false).map(e=>e.id));
   const dirCards = [
     ...(Array.isArray(records.events) ? records.events.map(e => ({ ...e, category: 'events' })) : []),
     ...(Array.isArray(records.summaryView) ? records.summaryView.map(s => ({ ...s, category: 'summaryView' })) : []),
   ];
   const directoryRows = dirCards.length ? buildEventDirectory(dirCards, { starredFloors, deltaEvents: preparedEvents }) : [];
-  const historicalDirectory = selectDirectoryForSummarySnapshot(directoryRows, mentionedPeople, {
+  const historicalDirectory = selectDirectoryForSummarySnapshot(directoryRows.filter(r=>relevantIds.has(r.id)), new Set(), {
     maxFloorExclusive: minBatchFloor,
     limit: 12,
   });
 
-  const eventIdx = existingEventIndex ?? buildExistingEventIndex(records, sourceMessages, dictionary, { maxFloorExclusive: minBatchFloor, preparedEvents, signals });
   const events = eventIdx.items;
   const requiredEvents = events.filter(e => e.required !== false);
-  const otherEvents = events.filter(e => e.required === false);
+  const activeAnchors = events.filter(e => e.required === false);
   const requiredThreads = activeThreads.filter(t => t.required).length;
-  const coreExtras = { existingCharacterFacts, existingChronicles, relationships, diyDefinitions };
+  const coreExtras = { existingChronicles, relationships, existingCharacterFacts, diyDefinitions };
   const coreExtraCount = Object.values(coreExtras).reduce((n, a) => n + a.length, 0);
   const tailExtras = { diyStates: diyStates.slice(0, 24), recentMacros: events.length ? [] : macros.slice().reverse(), historicalDirectory };
   const tailExtraCount = Object.values(tailExtras).reduce((n, a) => n + a.length, 0);
   const details = requiredEvents.length;
-  const max = coreExtraCount + details + tailExtraCount + otherEvents.length;
+  const max = coreExtraCount + details + tailExtraCount + activeAnchors.length;
 
   function at(level) {
     const threadCount = activeThreads.length;
@@ -589,13 +716,13 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
     }
     state.recentMacros.reverse();
     state.activeThreads = activeThreads.map(t => {
-      if (!t.required) return { ...t, compact: true, trigger: t.record.immutable_anchor?.origin_text || t.record.content || t.title };
-      return t.full ??= { ...t, ...renderThreadParts(t.record, Infinity) };
+      if (!t.required) return { ...t, compact: true, trigger: t.record.mutable_progress?.next_trigger || t.record.immutable_anchor?.origin_text || t.record.content || t.title };
+      return t.full ??= { ...t, ...renderThreadParts(t.record, 260) };
     });
     state.existingEvents = requiredEvents.map((e, i) => i < richEvents ? e : {
       code: e.code, id: e.id, eventKey: e.eventKey, title: e.title, status: e.status, compact: true,
       participants: e.participants, subjects: e.subjects, knownBy: e.knownBy, maxF: e.maxF,
-    }).concat(otherEvents.slice(0, left));
+    }).concat(activeAnchors.slice(0, left));
     if (!existingEventIndex) {
       state.existingEvents.sort((a, b) => a.maxF - b.maxF);
       state.existingEvents = state.existingEvents.map((ev, i) => ({ ...ev, code: 'E' + (i + 1) }));
@@ -604,7 +731,7 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
       text: renderSummaryStateSnapshot(state),
       existingEventIndex: snapshotIndex(state.existingEvents),
       existingThreadIndex: snapshotThreadIndex(state.activeThreads),
-      trace: { level, max, requiredEvents: requiredEvents.length, requiredThreads, events: state.existingEvents.length,
+      trace: { snapshotBudgetUnits, level, max, requiredEvents: requiredEvents.length, requiredThreads, events: state.existingEvents.length,
         threads: threadCount, richThreads: requiredThreads, richEvents, totalEvents: events.length, totalThreads: activeThreads.length },
     };
   }

@@ -83,7 +83,7 @@ function externalState({full=false}={}) {
     const result=JSON.stringify(values);return full||result.length<=4000?result:'所选外部状态过长，请缩小字段路径';
   }
 
-async function preview(query, { personaUnits=0,online = false, context='',characterContext=context,sceneContext='',playerSpeaker='',clock=null,snapshot=null,dossierPeople=[],dossierProfiles=[],excludeCardIds=null,includeDirectory=true,signal,publish=true,throughFloor=null,systemBlocks=[],triggeredCast=[],triggeredPairs=[],triggeredTopics=[] } = {}) {
+async function preview(query, { online = false, context='',characterContext=context,sceneContext='',playerSpeaker='',clock=null,snapshot=null,dossierPeople=[],excludeCardIds=null,includeDirectory=true,signal,publish=true,throughFloor=null,systemBlocks=[],triggeredCast=[],triggeredPairs=[],triggeredTopics=[] } = {}) {
     appScope.assertCurrent(); if(appScope.state.stale) throw new Error('正文已修改，先重新整理');
     if(appScope.currentMemoryMutation())throw appScope.pendingMemoryMutation();
     if (appScope.recallBusy&&!snapshot) throw new Error('记忆正在更新，请稍后检索');
@@ -108,7 +108,7 @@ async function preview(query, { personaUnits=0,online = false, context='',charac
     }catch{/* Optional identity unavailable: preserve ordinary recall and uncertainty. */}
     const playerName=settings.skillEvidenceEnabled===true?hostPlayerName:'';
     const resolvedPlayerSpeaker=playerSpeaker||hostPlayerName;
-    const castingOverrides=appScope.state.dynamicPersona?.castingOverrides??{};
+    const castingOverrides=appScope.state.roster?.castingOverrides??{};
     let liveChat=null;
     try{const chat=mvuContext(appScope.host)?.chat;if(Array.isArray(chat)&&chat.length)liveChat=chat;}catch{/* Live chat optional for raw detail sniper. */}
     if (liveChat && Number.isInteger(throughFloor) && throughFloor >= 0) liveChat = liveChat.slice(0, throughFloor + 1);
@@ -121,7 +121,7 @@ async function preview(query, { personaUnits=0,online = false, context='',charac
       }) ?? null : null;
     const ext=externalState({full:true});
     const externalText=ext!=='未配置'&&ext!=='{}'?'[外部权威状态·只读]\n'+ext:'';
-    const result = await recallMemory(cards, lookup, {...settings,externalText,personaUnits,storyDate:clock.date??'',sceneClock:clock}, { ...(online ? await retrievalAdapters(cards) : {}),signal:op.signal, indexCache: appScope.recallCache, scopeKey: stableStringify(recallScope()), revision, dictionary:cards!==source.cards||source.dirty||source.unknown?null:snapshot?.dictionary??appScope.activeDictionary(),focusQuery:query,ordinaryQuery:context?[query,context].join('\n'):query,characterQuery:[query,characterContext].filter(Boolean).join('\n'),sceneContext,triggeredCast,triggeredPairs,triggeredTopics,dossierPeople,dossierProfiles,playerSpeaker:resolvedPlayerSpeaker,castingOverrides,customModules:appScope.state.modules,starredFloors:snapshot?.starredFloors??appScope.state.starredFloors??[],directoryOverrides:snapshot?.directoryOverrides??appScope.state.directoryOverrides??{},excludeCardIds,includeDirectory,liveChat,deliveredState,...(settings.skillEvidenceEnabled===true?{playerName}:{} ) });
+    const result = await recallMemory(cards, lookup, {...settings,externalText,storyDate:clock.date??'',sceneClock:clock}, { ...(online ? await retrievalAdapters(cards) : {}),signal:op.signal, indexCache: appScope.recallCache, scopeKey: stableStringify(recallScope()), revision, dictionary:cards!==source.cards||source.dirty||source.unknown?null:snapshot?.dictionary??appScope.activeDictionary(),focusQuery:query,ordinaryQuery:context?[query,context].join('\n'):query,characterQuery:[query,characterContext].filter(Boolean).join('\n'),sceneContext,triggeredCast,triggeredPairs,triggeredTopics,dossierPeople,playerSpeaker:resolvedPlayerSpeaker,castingOverrides,directiveOverrides:appScope.state.roster?.directiveOverrides??{},customModules:appScope.state.modules,starredFloors:snapshot?.starredFloors??appScope.state.starredFloors??[],directoryOverrides:snapshot?.directoryOverrides??appScope.state.directoryOverrides??{},excludeCardIds,includeDirectory,liveChat,deliveredState,...(settings.skillEvidenceEnabled===true?{playerName}:{} ) });
     result.sceneClock=clock;
     result.trace.sourceSync={throughFloor,withheld:source.cards.length-cards.length,revision:source.revision,dirty:source.dirty,unknown:source.unknown,verified:source.verified};
     result.trace.timings.backgroundWaitMs=backgroundWaitMs;
@@ -131,14 +131,14 @@ async function preview(query, { personaUnits=0,online = false, context='',charac
     } finally { signal?.removeEventListener('abort',abort);appScope.recallReaders--;op.finish(); }
   }
 
-async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInjection,preparation=injectionTiming(appScope.host.document),recallQuery:sourceQuery,sceneMessages:sourceSceneMessages,rewriting=false}={}) {
+async function inject(payload,{dossierPeople=[],preparation=injectionTiming(appScope.host.document),recallQuery:sourceQuery,sceneMessages:sourceSceneMessages,rewriting=false}={}) {
     if (!payload || !Array.isArray(payload.messages) || appScope.injectedPayloads.has(payload)) return;
     const started=Date.now();
     const ready=await awaitRecallReady(appScope,()=>appScope.recallBusy&&!appScope.committedRecall);
     if(appScope.injectedPayloads.has(payload))return;
     const log=appScope.injectionLog,initialToken=appScope.epoch;
     let querySource='unknown',request=injectionRequestMetadata(payload,sourceSceneMessages,sourceQuery);
-    const audit=(status,options={})=>{const stages=preparation.finish();if(log&&appScope.core.settings.injectionLogEnabled)log.append({status,request,persona:personaInjection,preparation:stages,querySource,budgetUnits:appScope.core.settings.retrievalBudgetUnits,elapsedMs:Date.now()-started,...options});};
+    const audit=(status,options={})=>{const stages=preparation.finish();if(log&&appScope.core.settings.injectionLogEnabled)log.append({status,request,preparation:stages,querySource,budgetUnits:appScope.core.settings.retrievalBudgetUnits,elapsedMs:Date.now()-started,...options});};
     if(!appScope.enabled||!appScope.core.settings.injectionEnabled){appScope.injectedPayloads.add(payload);audit('disabled');return;}
     if(!ready||appScope.state.stale||!appScope.workspace?.isCurrent()){appScope.injectedPayloads.add(payload);audit(appScope.state.stale?'stale':'unavailable');return;}
     if(appScope.currentMemoryMutation()){appScope.injectedPayloads.add(payload);audit('changed');return;}
@@ -196,12 +196,12 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
     const source=sceneMessages.find(message=>message.index===request.triggerFloor);
     const mainTurn=request.kind==='main'&&['normal','regenerate','swipe','unknown'].includes(request.type);
     const clock=sceneClockForRequest(messages,sceneMessages,recallQuery,{fallbackDate:(snapshot?.settings??appScope.core.settings).storyDate});
-    const liveCastingOverrides=appScope.state.dynamicPersona?.castingOverrides??{};
+    const liveCastingOverrides=appScope.state.roster?.castingOverrides??{};
     const systemBlocks=messages.filter(m=>m.role==='system'&&typeof m.content==='string').map(m=>m.content);
     const blocks=mainTurn ? externalPromptBlocks(messages) : [];
     const promptRoot=mainTurn ? sha256(blocks).slice(0,24) : null;
     const turnKey=source&&mainTurn?sha256({token,revision,sourceVersion:sourceVersion(appScope.workspace),index:source.index,hash:source.hash,version:source.version,
-      query,context,characterContext,sceneContext,playerSpeaker,promptRoot,castingOverrides:liveCastingOverrides,clock,dossierPeople,dossierProfiles,persona:personaInjection?.text??''}):null;
+      query,context,characterContext,sceneContext,playerSpeaker,promptRoot,castingOverrides:liveCastingOverrides,directiveOverrides:appScope.state.roster?.directiveOverrides,clock,dossierPeople}):null;
     const previous=rewriting&&turnKey&&lastTurnRecall?.key===turnKey?lastTurnRecall.result:null;
     if(!rewriting&&mainTurn)lastTurnRecall=null;
     if(!sourceQuery)preparation.mark('sourceMs');
@@ -213,7 +213,7 @@ async function inject(payload,{dossierPeople=[],dossierProfiles=[],personaInject
       const sensing=mainTurn && !previous && appScope.boundScope ? sensePrompt(blocks,promptRoot,source,snapshot?.dictionary??appScope.activeDictionary(),sceneContext,dossierPeople,playerSpeaker) : null;
       const result = previous
         ? {...previous,trace:{...previous.trace,timings:{},rerank:{status:'skipped'},deadline:null}}
-        : await preview(query, { personaUnits:personaInjection?.text?estimateUnits(personaInjection.text)+1:0,online: !rewriting&&(appScope.core.settings.rerankEnabled),context,characterContext,sceneContext,playerSpeaker,snapshot,clock,dossierPeople,dossierProfiles,publish:false,throughFloor:source?.index,systemBlocks,...sensing?.signals });
+        : await preview(query, { online: !rewriting&&(appScope.core.settings.rerankEnabled),context,characterContext,sceneContext,playerSpeaker,snapshot,clock,dossierPeople,publish:false,throughFloor:source?.index,systemBlocks,...sensing?.signals });
       preparation.mark('recallMs');
       appScope.assertCurrent(token); if (revision !== appScope.recallSafetyRevision || !appScope.enabled || !appScope.core.settings.injectionEnabled){audit('changed');return;}
       const role = ['system','user'].includes(appScope.core.settings.injectionRole) ? appScope.core.settings.injectionRole : 'system';

@@ -1,1 +1,1 @@
-export {createSTProductFetch as createProductFetch} from './st-network.js';
+export { createProductFetch } from '../edition.js';

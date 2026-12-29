@@ -78,7 +78,7 @@ function cleanRelLatest(row) {
 }
 
 function buildRelationshipChains(cards, activePeopleSet, canonical, roleWeightOf = () => 3, retainedIds, warmCutoff) {
-  const relCards = (cards ?? []).filter(c => c.category === 'relationshipChanges' && !['retracted', 'superseded'].includes(c.lifecycleState));
+  const relCards = (cards ?? []).filter(c => c.category === 'relationshipChanges' && !c.disabled && !c.hidden && !c.is_hidden && !['retracted', 'superseded'].includes(c.lifecycleState));
   const groups = new Map();
   for (const r of relCards) {
     const aRaw = String(r.from ?? r.subject ?? '').trim();
@@ -341,7 +341,7 @@ export function packActiveStateLanes({
     .filter(s => s.length >= 3);
   const laterRelsByPerson = new Map();
   for (const c of activeCards) {
-    if (c.hidden || c.is_hidden || c.category !== 'relationshipChanges') continue;
+    if (c.disabled || c.hidden || c.is_hidden || ['retracted','superseded'].includes(c.lifecycleState) || c.category !== 'relationshipChanges') continue;
     const aKey = foldName(canonical(String(c.from ?? c.subject ?? '').trim()));
     const bKey = foldName(canonical(String(c.to ?? c.object ?? '').trim()));
     if (!aKey || !bKey) continue;
@@ -707,25 +707,11 @@ export function packActiveStateLanes({
   allCharFacts.sort((a, b) => Number(b.isPresent) - Number(a.isPresent) || Number(b.focused) - Number(a.focused) || b.roleWeight - a.roleWeight);
 
   const factRows = [], pastRows=[];
-  const chroniclesByPerson = new Map();
   for (const row of allCharFacts) {
     const latest = new Map();
     const regularFacts = [];
     for (const fact of row.facts) {
-      if (fact.key === 'K_CHRONICLE' && !fact.historical && !fact.remove) {
-        const pKey = foldName(row.subject);
-        const prevC = chroniclesByPerson.get(pKey);
-        if (!prevC || fact.floor >= prevC.floor) {
-          chroniclesByPerson.set(pKey, {
-            subject: row.subject,
-            value: String(fact.value ?? '').trim(),
-            floor: fact.floor,
-            source_ref: fact.source_ref,
-            roleWeight: row.roleWeight,
-          });
-        }
-        continue;
-      }
+      if (fact.key === 'K_VOICE' || fact.key === 'K_CHRONICLE') continue;
       regularFacts.push(fact);
       const previous = latest.get(fact.label);
       if (!previous || previous.floor < fact.floor) latest.set(fact.label,fact);
@@ -781,7 +767,7 @@ export function packActiveStateLanes({
     const info = roleAnalysis.get(foldName(canonical(keyOrName)));
     return info?.role && info.role !== 'unknown' ? (PERSONA_ROLES[info.role] ?? '') : '';
   };
-  return {roleWeightOf,roleLabelOf,chroniclesByPerson,targets,isContradictedLater,retainsGuard,expiredGuards,retainedIds,loops,delivered,casualDeferredDecisions,
+  return {roleWeightOf,roleLabelOf,targets,isContradictedLater,retainsGuard,expiredGuards,retainedIds,loops,delivered,casualDeferredDecisions,
     guards:guardRows,threads:allActiveThreads,relations:allRelChains,diy:allDiyItems,facts:settings.personaEnabled===false?[]:[...facts.values()]};
 }
 
