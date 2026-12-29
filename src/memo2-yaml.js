@@ -83,11 +83,13 @@ const SECTION_FIELD_ALIASES = Object.freeze({
   microSummaries: EVENT_FIELD_ALIASES,
   characterUpdates: new Map([
     ['salience','salience'], ['proof_refs','proof_refs'],
-    ...['item_id', 'kind', 'expires_at', 'op', 'holder', 'from', 'recipient', 'tracked', 'thread_ref', 'epoch', 'rev'].map(k => [k, k]),
+    ['owner', 'owner'], ['quantity', 'quantity'],
+    ...['item_id', 'skill_id', 'subkey', 'instance', 'instance_id', 'kind', 'expires_at', 'op', 'holder', 'from', 'recipient', 'tracked', 'thread_ref', 'epoch', 'rev'].map(k => [k, k]),
     ['姓名', 'name'], ['人物', 'name'], ['角色', 'name'], ['名称', 'name'], ['name', 'name'],
     ['定位', 'role'], ['角色定位', 'role'], ['剧情定位', 'role'], ['role', 'role'],
     ['属性', 'attributes'], ['人物属性', 'attributes'], ['核心属性', 'attributes'], ['状态', 'attributes'], ['近况', 'attributes'], ['外貌', 'attributes'], ['衣着', 'attributes'], ['物品', 'attributes'], ['持有物品', 'attributes'], ['能力', 'attributes'], ['身份', 'attributes'], ['attributes', 'attributes'],
     ['人设变化', 'personaShift'], ['态度变化', 'personaShift'], ['阶段变化', 'personaShift'], ['人设', 'personaShift'], ['personaShift', 'personaShift'],
+    ['经历脉络', 'chronicle'], ['经历概括', 'chronicle'], ['人物经历', 'chronicle'], ['生平脉络', 'chronicle'], ['过往经历', 'chronicle'], ['chronicle', 'chronicle'], ['biography', 'chronicle'],
     ['心迹', 'innerLife'], ['角色心迹', 'innerLife'], ['内心', 'innerLife'], ['内心想法', 'innerLife'], ['内心独白', 'innerLife'], ['innerLife', 'innerLife'],
     ['关键台词', 'keyDialogues'], ['关键原话', 'keyDialogues'], ['台词', 'keyDialogues'], ['原话', 'keyDialogues'], ['keyDialogues', 'keyDialogues'],
     ['楼层', 'floors'], ['依据', 'floors'], ['依据楼层', 'floors'], ['来源楼层', 'floors'], ['floors', 'floors'],
@@ -386,14 +388,51 @@ function isValidAttributeKey(key, val = '') {
   return true;
 }
 
-function parseInlineAttributeMap(raw) {
+function validAttributeValue(value) {
+  if (typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) return true;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (value.delta !== undefined && !Number.isFinite(value.delta)) return false;
+  if (value.item_id != null && !validThreadId(value.item_id)) return false;
+  const scalar = value.name ?? value.value ?? value.to;
+  if (scalar != null) return typeof scalar === 'string' || typeof scalar === 'boolean' || Number.isFinite(scalar);
+  return Number.isFinite(value.delta) || !!validThreadId(value.item_id);
+}
+
+function parseInlineAttributeMap(raw, rejected = []) {
   const out = {};
   if (!raw) return out;
-  if (typeof raw === 'object' && !Array.isArray(raw)) {
+  if (typeof raw === 'string' && /^(?:\{\s*"|\[\s*\{)/u.test(raw.trim())) {
+    try { raw = JSON.parse(raw); } catch {}
+  }
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (typeof entry === 'string') {
+        Object.assign(out, parseInlineAttributeMap(entry, rejected));
+        continue;
+      }
+      const key = entry?.field ?? entry?.key;
+      if (typeof key !== 'string' || !key.trim()) { rejected.push({ value: entry }); continue; }
+      const { field, key: alias, ...data } = entry;
+      const value = Object.keys(data).length === 1 && ('value' in data || 'to' in data) ? data.value ?? data.to : data;
+      if (value == null) { rejected.push({ field: key, value }); continue; }
+      const parsed = parseInlineAttributeMap({ [key]: value }, rejected);
+      for (const [k, v] of Object.entries(parsed)) {
+        out[k] = Object.hasOwn(out, k) && typeof v === 'object' ? [out[k], v].flat() : v;
+      }
+    }
+    return out;
+  }
+  if (typeof raw === 'object') {
     for (const [k, v] of Object.entries(raw)) {
       const ck = trimQuotes(k);
-      if (ck === 'K_ITEMS' && v && typeof v === 'object' && !Array.isArray(v) && validThreadId(v.item_id)) {
-        out[ck] = v;
+      if (v && typeof v === 'object') {
+        const values = Array.isArray(v) ? v : [v];
+        const accepted = values.filter(value => {
+          if (isValidAttributeKey(ck) && validAttributeValue(value)) return true;
+          rejected.push({ field: ck, value });
+          return false;
+        });
+        if (accepted.length) out[ck] = Array.isArray(v) ? accepted : accepted[0];
         continue;
       }
       const cv = trimQuotes(v);
@@ -420,6 +459,13 @@ function parseInlineAttributeMap(raw) {
     }
   }
   return out;
+}
+
+function readAttributes(raw, target) {
+  const rejected = [];
+  const attributes = parseInlineAttributeMap(raw, rejected);
+  if (rejected.length) (target.quarantinedAttributes ??= []).push(...rejected);
+  return attributes;
 }
 
 function normalizeJsonResult(obj) {
@@ -461,9 +507,7 @@ function normalizeObjectFields(obj, aliasMap) {
     const field = aliasMap?.get(k.trim());
     if (!field || v == null) continue;
     if (field === 'attributes') {
-      res.attributes = Array.isArray(v)
-        ? parseInlineAttributeMap(v.map(x => typeof x === 'object' ? `${x.field ?? x.key ?? ''}: ${x.value ?? x.to ?? ''}` : String(x ?? '')).join('；'))
-        : parseInlineAttributeMap(v);
+      res.attributes = readAttributes(v, res);
     } else if (field === 'keyDialogues') {
       res.keyDialogues = sanitizeKeyDialogues((Array.isArray(v) ? v : [v]).map(item => {
         if (!item || typeof item !== 'object') return item;
@@ -565,7 +609,7 @@ export function parseMemo2Yaml(rawText) {
     if (field === 'attributes') {
       target.attributes = {
         ...(target.attributes && typeof target.attributes === 'object' && !Array.isArray(target.attributes) ? target.attributes : {}),
-        ...parseInlineAttributeMap(rawVal),
+        ...readAttributes(rawVal, target),
       };
       return;
     }
@@ -850,6 +894,16 @@ export function parseMemo2Yaml(rawText) {
     }
   };
   cleanTree(result);
+  for (const row of result.characterUpdates) {
+    for (const [key, value] of Object.entries(row.attributes ?? {})) {
+      if (typeof value !== 'string' || !/^(?:\{\s*"|\[\s*\{)/u.test(value)) continue;
+      let structured;
+      try { structured = JSON.parse(value); } catch { continue; }
+      const parsed = readAttributes({ [key]: structured }, row);
+      if (Object.hasOwn(parsed, key)) row.attributes[key] = parsed[key];
+      else delete row.attributes[key];
+    }
+  }
 
   if (!matchedSections) {
     // One last attempt to find embedded JSON object inside prose
@@ -900,6 +954,7 @@ export function renderRecallYaml({
   warmMacros = [],
   relationships = [],
   pairHistories = [],
+  characterChronicles = [],
   diyItems = [],
   characterFacts = [],
   epistemicGuards = [],
@@ -982,7 +1037,7 @@ export function renderRecallYaml({
   }
 
   let guardBlock;
-  if (relationships.length || pairHistories.length || diyItems.length || characterFacts.length || epistemicGuards.length) {
+  if (relationships.length || pairHistories.length || characterChronicles.length || diyItems.length || characterFacts.length || epistemicGuards.length) {
     const lines = ['人物与关系:'];
     if (relationships.length) {
       lines.push('  关系演变:');
@@ -1014,6 +1069,21 @@ export function renderRecallYaml({
           lines.push('      过往脉络:');
           for (const m of cleanMilestones) lines.push(`        - ${m}`);
         }
+      }
+    }
+    if (characterChronicles.length) {
+      const hasParallel = characterChronicles.some(c => c.isParallel);
+      lines.push(hasParallel
+        ? '  人物经历脉络（各条只代表该人物本人亲历或知情的过往，未挑明前旁人不知情；标明平行线的人物眼下不在主场景）:'
+        : '  人物经历脉络（各条只代表该人物本人亲历或知情的过往，未挑明前旁人不知情）:');
+      for (const ch of characterChronicles) {
+        const name = stripProvenanceFloors(String(ch.subject ?? '')).trim();
+        const body = stripProvenanceFloors(String(ch.text ?? '')).trim();
+        if (!name || !body) continue;
+        const tags = [ch.roleLabel, ch.sceneTag].filter(Boolean).join('｜');
+        lines.push(`    - 人物: ${tags ? `${name}（${tags}）` : name}`);
+        const cLine = yamlField('脉络', body, 6);
+        if (cLine) lines.push(cLine);
       }
     }
     if (diyItems.length) {
@@ -1202,6 +1272,7 @@ export function renderSummaryStateSnapshot({
   activeThreads = [],
   relationships = [],
   existingCharacterFacts = [],
+  existingChronicles = [],
   diyStates = [],
   diyDefinitions = [],
 } = {}) {
@@ -1304,6 +1375,24 @@ export function renderSummaryStateSnapshot({
   }
   const past = historicalFacts(existingCharacterFacts);
   if (past) parts.push(past.trimStart());
+  if (existingChronicles.length) {
+    const lines = ['既有主要人物经历脉络（本批有新经历、关系变化或旧约了结时顺着时间改写，无变动不用重写）:'];
+    for (const ch of existingChronicles) {
+      lines.push(`  - 姓名: ${ch.subject}`);
+      if (ch.roleHint) lines.push(`    定位与篇幅参考: ${ch.roleHint}`);
+      if (ch.chronicle) {
+        const cLine = yamlField('现有经历脉络', ch.chronicle, 4, { stripFloors: false });
+        if (cLine) lines.push(cLine);
+      }
+      if (ch.pendingUpdates?.length) {
+        lines.push('    待并入的过往要点与已结伏笔:');
+        for (const item of ch.pendingUpdates) {
+          lines.push(`      - ${String(item ?? '').trim()}`);
+        }
+      }
+    }
+    parts.push(lines.join('\n'));
+  }
   if (diyStates.length) {
     const lines = ['既有DIY字段状态:'];
     for (const d of diyStates) {
@@ -1386,7 +1475,7 @@ function completeMemo2Text(input) {
         (!has('title','targetEvent') || !has('body'))) fail();
     if (['eventUpdates','microSummaries'].includes(section) &&
         has('status') && has('salience') && has('thread_ids') && !has('floors')) fail();
-    if (section === 'characterUpdates' && (!has('name') || !has('attributes','personaShift','innerLife','keyDialogues','role','op','item_id','holder','kind'))) fail();
+    if (section === 'characterUpdates' && (!has('name') || !has('attributes','personaShift','innerLife','keyDialogues','chronicle','role','op','item_id','holder','kind'))) fail();
     if (section === 'relationshipShifts' && (!has('pair') || !has('change','stage'))) fail();
     if (section === 'longThreads' && (!has('title','targetThread','thread_id','prev_ref') || (!has('immutable_anchor','mutable_progress','content') && !(has('status','op') && has('floors'))))) fail();
     if (section === 'diyUpdates' && !has('value')) fail();
@@ -1454,7 +1543,7 @@ function completeMemo2Text(input) {
     }
     if (dialogue && key === 'text') dialogue.text = true;
     const val = kv ? kv.val : line;
-    if (!kv && !dash && !(depth > lastDepth && ['body','summary','content','immutable_anchor','mutable_progress','text','infoGap','personaShift','innerLife','change','title','context','value','attributes','stage'].includes(lastField))) fail('unexpected_continuation');
+    if (!kv && !dash && !(depth > lastDepth && ['body','summary','content','immutable_anchor','mutable_progress','text','infoGap','personaShift','innerLife','chronicle','change','title','context','value','attributes','stage'].includes(lastField))) fail('unexpected_continuation');
     if (!val || /^#(?:\s|$)/.test(val) || BLOCK_HEADER.test(val)) {
       const isLiteralHeader = BLOCK_HEADER.test(val);
       const mustHaveValue = isLiteralHeader || ['body','title','text','summary','name','targetEvent','targetThread','pair','immutable_anchor','mutable_progress','content'].includes(key);

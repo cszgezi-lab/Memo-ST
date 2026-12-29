@@ -131,20 +131,21 @@ export function recoverSummary(answer, evidence = []) {
     if (!Array.isArray(rows)) continue;
     for (const record of rows) {
       if (!record || typeof record !== 'object') continue;
-      if (!record.floors && evidence.length === 1) record.floors = String(evidence[0].index);
-      for (const floor of parseFloorSpan(record.floors)) saved.add(floor);
+      if ((record.floors == null || record.floors === '') && evidence.length === 1) record.floors = String(evidence[0].index);
+      const floors = parseFloorSpan(record.floors);
+      if (floors.length >= 2) {
+        const lo = floors[0], hi = floors.at(-1);
+        for (const { index } of evidence) if (index >= lo && index <= hi) saved.add(index);
+      } else {
+        for (const floor of floors) saved.add(floor);
+      }
     }
   }
   const trulyPartial = salvaged && (truncated || dangling || finalDropped);
-  const maxSaved = saved.size ? Math.max(...saved) : -1;
   let partial = null;
   if (trulyPartial) {
-    const savedFloors = maxSaved >= 0
-      ? evidence.map(row => row.index).filter(index => index <= maxSaved)
-      : evidence.map(row => row.index).filter(index => saved.has(index));
-    const missingFloors = maxSaved >= 0
-      ? evidence.map(row => row.index).filter(index => index > maxSaved)
-      : evidence.map(row => row.index).filter(index => !saved.has(index));
+    const savedFloors = [], missingFloors = [];
+    for (const { index } of evidence) (saved.has(index) ? savedFloors : missingFloors).push(index);
     if (missingFloors.length) partial = { savedFloors, missingFloors };
   }
   return {

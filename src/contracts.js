@@ -4,7 +4,7 @@ import { validationDetails, valueType } from './validation-diagnostics.js';
 import { normalizeTerms, normalizeTags,enrichRetrievalMetadata } from './product-dictionary.js';
 import { bindCharacterDetails,bindDialogueSources } from './event-consolidation.js';
 import {sourceTimeline,reconcileSourceTimes} from './source-consistency.js';
-import { normalizeFactValidity,bindKnowledgeEvidence } from './memory-evidence.js';
+import { normalizeFactValidity,bindKnowledgeEvidence,factInstanceKey } from './memory-evidence.js';
 import {bindSummaryKnowledge,completeSummaryKnowledgeRefs} from './summary-knowledge-evidence.js';
 import { completeInnerLife, SUMMARY_FACTUAL_RULE } from './character-journal.js';
 import {
@@ -700,7 +700,9 @@ function validateEntityFacts(records, eventIds, knownRecordIds, invalidEventIds,
     const key = record.field ?? record.key;
     const value = record.to ?? record.value ?? record.newValue;
     if (!('to' in record) && !('value' in record) && !('newValue' in record)) errors.push(`${field} needs a new value (null is allowed)`);
-    const hardFact = existingFacts.find((fact) => (fact.entity ?? fact.entityId) === entity && (fact.field ?? fact.key) === key && fact.confirmed === true);
+    const instance = factInstanceKey(record);
+    const hardFact = existingFacts.find((fact) => (fact.entity ?? fact.entityId) === entity && (fact.field ?? fact.key) === key
+      && fact.confirmed === true && (factInstanceKey(fact) === '*' || factInstanceKey(fact) === instance));
     if (hardFact && stableStringify(hardFact.value ?? hardFact.to) !== stableStringify(value)) {
       const modelMarker = record.explicitCorrection === true || record.correctionOf || record.changeKind === 'correct' || record.changeKind === 'revise';
       const hostAuthorized = trustedCorrectionIds.has(id) || trustedCorrectionIds.has(record.correctionOf);

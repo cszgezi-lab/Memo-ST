@@ -277,6 +277,7 @@ export function selectColdDirectoryForRecall(directoryRows = [], {
   warmCutoff = 0,
   excludedCardIds = new Set(),
   demotedCardIds = new Set(),
+  priorityActors = null,
   budgetUnits = 1200,
   maxLines = 45,
 } = {}) {
@@ -298,11 +299,15 @@ export function selectColdDirectoryForRecall(directoryRows = [], {
 
   if (!eligible.length) return { lines: [], usedUnits: 0, rowCount: 0, foldedEraCount: 0 };
 
+  const actorBoost = r => {
+    if (!priorityActors?.size || !Array.isArray(r.participants) || !r.participants.length) return 0;
+    return r.participants.some(p => priorityActors.has(foldName(p))) ? 1.5 : 0;
+  };
   const priority = r => demotedCardIds.has(r.id) || r.orphan || r.pinned || r.starred ||
-    r.linked || r.salience >= 4;
+    r.linked || r.salience >= 4 || actorBoost(r) > 0;
   const hardPriority = r => demotedCardIds.has(r.id) || r.pinned;
   const rank = (a,b) => Number(demotedCardIds.has(b.id)) - Number(demotedCardIds.has(a.id)) ||
-    priorityScore(b) - priorityScore(a) || b.endFloor - a.endFloor || String(a.id).localeCompare(String(b.id));
+    (priorityScore(b) + actorBoost(b)) - (priorityScore(a) + actorBoost(a)) || b.endFloor - a.endFloor || String(a.id).localeCompare(String(b.id));
 
   const headerUnits = 16;
   let usedUnits = headerUnits;

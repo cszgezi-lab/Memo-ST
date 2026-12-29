@@ -78,14 +78,25 @@ function getCleanChatEntries(liveChat, {
 
   for (let i = 0; i < liveChat.length; i++) {
     const msg = liveChat[i];
+    const prev = rows[i];
     if (isSystemMsg(msg)) {
-      rows[i] = null;
+      if (prev) prev.visible = false;
       continue;
     }
     const raw = rawTextOfMsg(msg);
-    const fp = raw;
-    const prev = rows[i];
-    if (prev && prev.fp === fp) continue;
+    const isUser = Boolean(msg.is_user || msg.role === 'user');
+    const speaker = String(msg.name ?? msg.speaker ?? (isUser ? '玩家' : '剧情')).trim().slice(0, 24);
+    const sourceId = msg.sourceId ?? msg.id ?? msg.message_id;
+    const swipe = msg.swipe_id ?? msg.swipeId;
+    if (prev && prev.fp === raw) {
+      prev.visible = true;
+      prev.speaker = speaker;
+      prev.isUser = isUser;
+      prev.role = msg.role;
+      prev.sourceId = sourceId;
+      prev.swipe = swipe;
+      continue;
+    }
 
     const cleaned = extractCleanNarrativeText(
       { id: msg.id ?? `raw-${i}`, index: i, text: raw },
@@ -95,18 +106,10 @@ function getCleanChatEntries(liveChat, {
       .replace(/【平行线剧情】/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!clean || clean.length < 4) {
-      rows[i] = { fp, floor: i, speaker: '', isUser: Boolean(msg.is_user || msg.role === 'user'), clean: '', folded: '' };
-      continue;
-    }
-    const speaker = String(msg.name ?? msg.speaker ?? (msg.is_user || msg.role === 'user' ? '玩家' : '剧情')).trim().slice(0, 24);
     rows[i] = {
-      fp,
-      floor: i,
-      speaker,
-      isUser: Boolean(msg.is_user || msg.role === 'user'),
-      clean,
-      folded: foldName(clean),
+      fp: raw, floor: i, visible: true, speaker, isUser, role: msg.role, sourceId, swipe,
+      clean: clean.length >= 4 ? clean : '',
+      folded: clean.length >= 4 ? foldName(clean) : '',
     };
   }
   return rows;
@@ -221,7 +224,17 @@ function extractCandidateSniperTerms(cleanQuery, {
       if (row.folded.includes(cand.folded)) hits.push(row);
     }
     if (!hits.length || df > maxAllowedDf) continue;
-    scored.push({ ...cand, df, hits, score: cand.priority });
+    let penalty = 0;
+    if (df === 1) {
+      const text = hits[0].folded;
+      let at = 0, count = 0;
+      while (count < 8 && (at = text.indexOf(cand.folded, at)) >= 0) {
+        count++;
+        at += cand.folded.length;
+      }
+      penalty = Math.max(0, count - 3);
+    }
+    scored.push({ ...cand, df, hits, penalty, score: cand.priority - penalty });
   }
 
   // Deduplicate subsumed sub-terms (if "红绳手链" matched, drop shorter "红绳" / "手链")
@@ -231,7 +244,7 @@ function extractCandidateSniperTerms(cleanQuery, {
     if (kept.some(k => k.folded.includes(item.folded))) continue;
     kept.push(item);
   }
-  return kept.sort((a, b) => a.df - b.df || b.score - a.score || a.folded.localeCompare(b.folded)).slice(0, 3);
+  return kept.sort((a, b) => a.penalty - b.penalty || a.df - b.df || b.score - a.score || a.folded.localeCompare(b.folded)).slice(0, 3);
 }
 
 /**
@@ -271,7 +284,7 @@ export function snipeRawFloorDetails({
     const searchableRows = [];
     for (let i = 0; i < cutoffFloor; i++) {
       const row = allEntries[i];
-      if (!row || !row.clean || excludedFloors.has(row.floor)) continue;
+      if (!row?.visible || !row.clean || excludedFloors.has(row.floor)) continue;
       searchableRows.push(row);
     }
     return searchableRows;

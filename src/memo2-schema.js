@@ -14,7 +14,7 @@ import { factKey, factValue } from './product-person-profiles.js';
 import { nameMentionAt } from './name-fold.js';
 import { isScenePerson } from './product-dictionary.js';
 import { foldName } from './persona-identity.js';
-import { hasSpeechEvidence } from './memory-evidence.js';
+import { hasSpeechEvidence, factInstanceKey } from './memory-evidence.js';
 
 export const DIY_UPDATE_MODES = Object.freeze(['overwrite', 'evolve', 'append']);
 export const DIY_SCOPES = Object.freeze(['character', 'global']);
@@ -344,14 +344,28 @@ export function renderThreadParts(record, cap = 260) {
 function matchSourceRefs(floorSpec, sourceMessages) {
   const list = Array.isArray(sourceMessages) ? sourceMessages : [];
   if (!list.length) return [];
-  const requested = parseFloorSpan(floorSpec);
-  const byIndex = new Map(list.map(m => [m.index, m]));
-  let matched = requested.map(n => byIndex.get(n)).filter(Boolean);
-  if (!matched.length && requested.length) {
-    const lo = requested[0], hi = requested.at(-1);
-    matched = list.filter(m => m.index >= lo && m.index <= hi);
+  const absent = floorSpec == null || (typeof floorSpec === 'string' && !floorSpec.trim())
+    || (Array.isArray(floorSpec) && !floorSpec.length);
+  let matched = list;
+  if (!absent) {
+    const parts = Array.isArray(floorSpec) ? floorSpec : String(floorSpec).trim().replace(/^\[(.*)\]$/u, '$1').split(/[,，、;；]+/u);
+    const requested = new Set();
+    for (const part of parts) {
+      if (typeof part !== 'string' && typeof part !== 'number') continue;
+      const clean = String(part).trim().replace(/^第|楼$/gu, '').replace(/^#/u, '').trim();
+      const range = /^(\d+)\s*[-–—~至到]\s*(\d+)$/u.exec(clean);
+      if (range) {
+        const a = Number(range[1]), b = Number(range[2]);
+        if (Number.isSafeInteger(a) && Number.isSafeInteger(b)) {
+          const lo = Math.min(a, b), hi = Math.max(a, b);
+          for (const m of list) if (m.index >= lo && m.index <= hi) requested.add(m.index);
+        }
+        continue;
+      }
+      for (const n of parseFloorSpan(part)) requested.add(n);
+    }
+    matched = list.filter(m => requested.has(m.index));
   }
-  if (!matched.length) matched = list;
   return matched.map(m => ({
     sourceId: m.id,
     version: m.version,
@@ -777,7 +791,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
   const confirmedFactKeys = new Set(
     (Array.isArray(existingFacts) ? existingFacts : [])
       .filter(f => f && f.confirmed === true)
-      .map(f => `${foldName(f.entity ?? f.entityId ?? '')}\0${foldName(f.field ?? f.key ?? '')}`)
+      .map(f => `${foldName(f.entity ?? f.entityId ?? '')}\0${foldName(canonicalFieldLabel(f.field ?? f.key ?? ''))}\0${factInstanceKey(f)}`)
   );
 
   const pushEventRecord = (rawEv, idx, isUpdate = false) => {
@@ -786,6 +800,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
     const title = String(rawEv.title ?? '').trim() || targetMeta?.title || body.slice(0, 28);
     if (!body && !title) return;
     const baseRefs = matchSourceRefs(rawEv.floors, sourceMessages);
+    if (sourceMessages.length && !baseRefs.length) return;
     const participants = parseInlineList(rawEv.participants);
     const searchCues = parseInlineList(rawEv.searchCues);
     const knownBy = parseInlineList(rawEv.knownBy);
@@ -978,6 +993,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
     const stage = deltaText(rel.stage);
     if (pair.length < 2 || (!change && !stage)) continue;
     const rawRefs = matchSourceRefs(rel.floors, sourceMessages);
+    if (sourceMessages.length && !rawRefs.length) continue;
     const relCompact = compactAnchorRefs(rawRefs, sourceMessages, {
       mustMatchTerms: pair,
       starredFloorSet,
@@ -986,7 +1002,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
     const knownBy = parseInlineList(rel.knownBy);
     const time = String(rel.time ?? '').trim();
     relationshipChanges.push({
-      id: stableRecordId('m2-rel', [minFloor, maxFloor, idx, pair, stage, change.slice(0, 60)]),
+      id: stableRecordId('m2-rel', [minFloor, maxFloor, idx, pair, stage, change]),
       memo2Version: 2,
       evolutionChain: true,
       ...proofMetadata(rel),
@@ -1035,6 +1051,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
     const knownBy = parseInlineList(thread.knownBy);
     const effectiveKnownBy = knownBy.length ? knownBy : [...(targetMeta?.knownBy?.length ? targetMeta.knownBy : participants)];
     const rawRefs = matchSourceRefs(thread.floors, sourceMessages);
+    if (sourceMessages.length && !rawRefs.length) continue;
     const threadCompact = compactAnchorRefs(rawRefs, sourceMessages, {
       mustMatchTerms: participants,
       starredFloorSet,
@@ -1083,6 +1100,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
     if (!name || /^(?:无|空|未知|null|none)$/i.test(name)) continue;
     const inferredRole = normalizeCharacterRole(cu.role);
     const baseRefs = matchSourceRefs(cu.floors, sourceMessages);
+    if (sourceMessages.length && !baseRefs.length) continue;
     const charCompact = compactAnchorRefs(baseRefs, sourceMessages, {
       mustMatchTerms: [name],
       starredFloorSet,
@@ -1107,7 +1125,8 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
     const time = extractLatestPointTime(String(cu.time ?? '').trim() || charFloorTime || personEventTime || macroTime);
 
     const attrEntries = cu.attributes && typeof cu.attributes === 'object' && !Array.isArray(cu.attributes)
-      ? Object.entries(cu.attributes)
+      ? Object.entries(cu.attributes).flatMap(([key, value]) =>
+        Array.isArray(value) ? value.map(entry => [key, entry]) : [[key, value]])
       : [];
     for (const [rawField, rawVal] of attrEntries) {
       const field = canonicalFieldLabel(String(rawField ?? '').trim());
@@ -1115,26 +1134,64 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
       const source = object ?? (attrEntries.length === 1 ? cu : null);
       const meta = { ...factMetadata(source), ...(facetKey(field) === 'K_ITEMS' ? itemMetadata(source) : {}),
         ...proofMetadata(cu), ...proofMetadata(object) };
-      const val = String(object ? object.name ?? object.value ?? object.to ?? '' : rawVal ?? '').trim();
+      const scalar = object ? object.name ?? object.value ?? object.to : rawVal;
+      if (scalar != null && typeof scalar === 'object') continue;
+      const numericDelta = Number.isFinite(object?.delta);
+      if (numericDelta) meta.delta = object.delta;
+      if (object && (numericDelta || Number.isFinite(scalar))) {
+        if (typeof object.unit === 'string') meta.unit = object.unit;
+        if (typeof object.op === 'string' && !meta.op) meta.op = object.op;
+      }
+      const val = String(scalar ?? meta.delta ?? (meta.op ? '' : meta.item_id) ?? '').trim();
       if (source && ['NOOP', 'UNCHANGED'].includes(itemOp(source))) continue;
       if (!field || (noDelta(val) && !CUSTODY_END.has(meta.op) && meta.op !== 'SCENE_EXIT')) continue;
-      if (confirmedFactKeys.has(`${foldName(name)}\0${foldName(field)}`)) continue;
+      if (!meta.item_id && validThreadId(source?.item_id)) meta.item_id = source.item_id;
+      for (const key of ['skill_id', 'subkey', 'instance', 'instance_id']) {
+        if ((typeof source?.[key] === 'string' && source[key].trim()) || Number.isSafeInteger(source?.[key])) meta[key] = source[key];
+      }
+      const lock = `${foldName(name)}\0${foldName(field)}\0`;
+      if (confirmedFactKeys.has(lock + '*') || confirmedFactKeys.has(lock + factInstanceKey(meta))) continue;
+      const isChronicle = facetKey(field) === 'K_CHRONICLE';
       entityFactChanges.push({
-        id: stableRecordId('m2-char-fact', [minFloor, maxFloor, cIdx, name, field, val.slice(0, 60),
-          ...(meta.item_id ? [meta.item_id, meta.rev, meta.op, meta.epoch] : Object.keys(meta).length ? [meta] : [])]),
+        id: stableRecordId('m2-char-fact', [minFloor, maxFloor, cIdx, name, field, val,
+          ...(Object.keys(meta).length ? [meta] : [])]),
         memo2Version: 2,
         entity: name,
         field,
         ...(rawField !== field ? { raw_field: rawField } : {}),
         ...meta,
+        ...(isChronicle ? { kind: 'durable', durable: true } : {}),
         to: noDelta(val) ? null : val,
         ...(inferredRole ? { inferredRole } : {}),
         ...(time ? { temporal: { occurredAt: time } } : {}),
         ...(charCompact.floorSpans ? { floorSpans: charCompact.floorSpans } : {}),
         epistemicStatus: 'observed',
-        importance: 7,
+        importance: isChronicle ? 8 : 7,
         sourceRefs: charCompact.refs,
       });
+    }
+
+    const chronicleText = deltaText(cu.chronicle);
+    if (chronicleText && !entityFactChanges.some(f => f.entity === name && facetKey(f.field) === 'K_CHRONICLE' && f.sourceRefs === charCompact.refs)) {
+      const lock = `${foldName(name)}\0${foldName('经历脉络')}\0`;
+      if (!confirmedFactKeys.has(lock + '*') && !confirmedFactKeys.has(lock + factInstanceKey({}))) {
+        entityFactChanges.push({
+          id: stableRecordId('m2-char-chronicle', [minFloor, maxFloor, cIdx, name, chronicleText]),
+          memo2Version: 2,
+          entity: name,
+          field: '经历脉络',
+          kind: 'durable',
+          durable: true,
+          ...proofMetadata(cu),
+          to: chronicleText,
+          ...(inferredRole ? { inferredRole } : {}),
+          ...(time ? { temporal: { occurredAt: time } } : {}),
+          ...(charCompact.floorSpans ? { floorSpans: charCompact.floorSpans } : {}),
+          epistemicStatus: 'observed',
+          importance: 8,
+          sourceRefs: charCompact.refs,
+        });
+      }
     }
 
     const personaShift = String(cu.personaShift ?? '').trim();
@@ -1163,7 +1220,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
 
     if (cleanPersona) {
       personaChanges.push({
-        id: stableRecordId('m2-char-persona', [minFloor, maxFloor, cIdx, name, cleanPersona.slice(0, 60)]),
+        id: stableRecordId('m2-char-persona', [minFloor, maxFloor, cIdx, name, cleanPersona]),
         ...proofMetadata(cu),
         memo2Version: 2,
         subject: name,
@@ -1184,7 +1241,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
       });
     } else if (innerLifeObj || verifiedDialogues.length) {
       performanceHints.push({
-        id: stableRecordId('m2-char-hint', [minFloor, maxFloor, cIdx, name, (cleanInner || verifiedDialogues[0]?.text || '').slice(0, 60)]),
+        id: stableRecordId('m2-char-hint', [minFloor, maxFloor, cIdx, name, cleanInner || verifiedDialogues[0]?.text || '']),
         ...proofMetadata(cu),
         memo2Version: 2,
         subject: name,
@@ -1210,6 +1267,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
     if (coerced === null) continue;
     try { checkValue(coerced, field.type); } catch { continue; }
     const rawRefs = matchSourceRefs(diy.floors, sourceMessages);
+    if (sourceMessages.length && !rawRefs.length) continue;
     const updateMode = field.updateMode ?? mod.updateMode ?? 'overwrite';
     const diyScope = mod.scope ?? 'character';
     const diyRecallMode = mod.recallMode ?? (mod.inject ? 'always' : 'search');
@@ -1221,7 +1279,7 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
     });
     const knownBy = parseInlineList(diy.knownBy);
     entityFactChanges.push({
-      id: stableRecordId('m2-diy', [minFloor, maxFloor, idx, mod.id, field.id, entity, String(coerced).slice(0, 40)]),
+      id: stableRecordId('m2-diy', [minFloor, maxFloor, idx, mod.id, field.id, entity, typeof coerced === 'object' ? coerced : String(coerced)]),
       memo2Version: 2,
       entity,
       field: moduleField(mod.id, field.id),
@@ -1317,6 +1375,7 @@ const FACETS = [
   ['K_STATE', '身体状态', /^(?:身体状况|伤势|健康状态|身体状态)$/u],
   ['K_ID', '身份与归属', /^(?:kid|identity|role|disguise|身份|身份与归属|职业|社会身份|当前身份|所属势力|明面学籍身份)$/u],
   ['K_ITEMS', '重要持有物', /^(?:kitems|items|inventory|keepsakes?|possessions|重要持有物|物品|信物|纪念品|叙事信物|随身物品|持有物品|携带物品)$/u],
+  ['K_CHRONICLE', '经历脉络', /^(?:kchronicle|chronicle|biography|经历脉络|经历概括|人物经历|生平脉络|过往经历)$/u],
 ];
 
 const CUSTODY_START = new Set(['GIFT', 'TRANSFER', 'TRANSFER_IN', 'CUSTODY', 'ENTRUST']);
@@ -1335,9 +1394,12 @@ function factMetadata(row) {
 function itemMetadata(row) {
   if (!validThreadId(row?.item_id)) return {};
   const result = { item_id: row.item_id };
-  for (const k of ['holder', 'from', 'recipient', 'thread_ref', 'kind']) {
+  for (const k of ['holder', 'owner', 'from', 'recipient', 'thread_ref', 'kind']) {
     if (validThreadId(row[k])) result[k] = row[k];
   }
+  const quantity = row.quantity;
+  if ((typeof quantity === 'number' || typeof quantity === 'string' && /^\d+$/u.test(quantity.trim()))
+    && Number.isSafeInteger(Number(quantity)) && Number(quantity) >= 0) result.quantity = Number(quantity);
   for (const k of ['rev', 'epoch']) {
     if (Number.isSafeInteger(Number(row[k])) && Number(row[k]) >= 0) result[k] = Number(row[k]);
   }
@@ -1528,7 +1590,7 @@ export function projectCharacterFacts(factCards, { query = '', limit = 6, asOf, 
       historical: now >= expires && !(live && card.active_lock && now < hardExpiry),
     };
     winners.set(slot, candidate);
-    if (remove || conflict || hardExpiry <= now) milestones.delete(slot);
+    if (remove || conflict || hardExpiry <= now || key === 'K_CHRONICLE') milestones.delete(slot);
     else if (milestone || projection && key==='K_ITEMS' && !item && !live && source_ref && (RETAINED_CLAIM.test(value) || RELEASED_CLAIM.test(value))) {
       if (!milestones.has(slot)) milestones.set(slot, new Map());
       milestones.get(slot).set(source_ref, candidate);
@@ -1568,7 +1630,9 @@ export function projectCharacterFacts(factCards, { query = '', limit = 6, asOf, 
   return ranked.slice(0,limit)
     .map(({ bucket, owner, family, conflict, remove, hardExpiry, ...f }) => ({
       ...f,
-      value: f.value_exact ?? (f.key === 'K_ITEMS' ? clipItemList(f.value, 220, f.item_id ? [f] : []) : clipNarrative(f.value, 180) || f.value),
+      value: f.key === 'K_CHRONICLE'
+        ? (f.value_exact ?? f.value)
+        : (f.value_exact ?? (f.key === 'K_ITEMS' ? clipItemList(f.value, 220, f.item_id ? [f] : []) : clipNarrative(f.value, 180) || f.value)),
     }));
 }
 

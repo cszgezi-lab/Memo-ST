@@ -311,7 +311,17 @@ export function track(g,q,live,active,present,casual,player,now){
   return {explicit,soft,ambiguous,scores,player,present};
 }
 
-function detectSceneEcho(graph, latestTurn, blocked, presentOnStage, player, liveStart, hotCut) {
+export function canStageKnow(node, graph, present, player) {
+  const known = list(node.c.knownBy).filter(x => typeof x === 'string' && x.trim());
+  if (!known.length || known.some(x => /^(?:公开|全员|众人|在场众人|所有人|大家)$/u.test(x.trim()))) return true;
+  const actor = name => name.trim() === '玩家' && player ? player : graph.resolvePerson(name.trim());
+  const readers = new Set(known.map(actor));
+  for (const person of present) if (!readers.has(actor(person))) return false;
+  if (player && !/^(?:user|player|narrator|玩家|用户|我|主角|旁白)$/iu.test(player)) return readers.has(actor(player));
+  return present.size > 0 || readers.has(player || '玩家');
+}
+
+function detectSceneEcho(graph, latestTurn, blocked, presentOnStage, player, liveStart, hotCut, archivedThreads = []) {
   const echoed = new Map();
   if (!latestTurn || !presentOnStage?.size) return echoed;
   const playerPlaceholder = /^(?:玩家|用户|我|主角|旁白|user|player|narrator)$/iu;
@@ -363,6 +373,25 @@ function detectSceneEcho(graph, latestTurn, blocked, presentOnStage, player, liv
     return df >= 1 && df <= maxRareDf;
   });
 
+  const echoedClosedThreadIds = new Set();
+  const echoedClosedTitles = [];
+  if (Array.isArray(archivedThreads) && archivedThreads.length) {
+    for (const arc of archivedThreads) {
+      if (!arc) continue;
+      const arcParts = list(arc.participants).map(p => graph.resolvePerson(p));
+      if (!arcParts.some(p => p !== player && presentOnStage.has(p))) continue;
+      const arcTitle = norm(arc.threadTitle || arc.title || '');
+      const arcBlob = norm([arcTitle, arc.immutable_anchor?.origin_text, arc.mutable_progress?.delta, arc.content].filter(Boolean).join(' '));
+      const titleHit = arcTitle.length >= 3 && latestTurn.includes(arcTitle);
+      const wordHit = rareWords.some(w => arcBlob.includes(w));
+      if (!titleHit && !wordHit) continue;
+      if (!canStageKnow({ c: arc }, graph, presentOnStage, player)) continue;
+      if (arc.thread_id) echoedClosedThreadIds.add(arc.thread_id);
+      if (arc.id) echoedClosedThreadIds.add(arc.id);
+      if (arcTitle.length >= 3) echoedClosedTitles.push({ title: arcTitle, parts: arcParts });
+    }
+  }
+
   for (const bn of stageBeats) {
     let score = 0;
     const titleKey = norm(bn.c.title || '');
@@ -379,7 +408,14 @@ function detectSceneEcho(graph, latestTurn, blocked, presentOnStage, player, liv
       score += w.length >= 3 ? 3 : 2;
       if (rareHits >= 3) break;
     }
-    if (score >= 3) echoed.set(bn.id, score);
+    if (echoedClosedThreadIds.size && list(bn.c.thread_ids).some(id => echoedClosedThreadIds.has(id))) {
+      score += 4;
+    } else if (echoedClosedTitles.length && echoedClosedTitles.some(ct =>
+      bn.part.some(p => ct.parts.includes(p)) && (bn.body.includes(ct.title) || (titleKey.length >= 3 && ct.title.includes(titleKey)))
+    )) {
+      score += 3;
+    }
+    if (score >= 3 && canStageKnow(bn, graph, presentOnStage, player)) echoed.set(bn.id, score);
   }
   return echoed;
 }
@@ -424,7 +460,7 @@ export function plan(g,q,stage,active,expansion,starred) {
   const liveStart = Number.isFinite(expansion.liveVisibleStart) ? expansion.liveVisibleStart : Infinity;
   const hotCut = Number(expansion.hotCutoff) || 0;
   const latestTurn = norm(expansion.latestSceneTurn ?? '');
-  const sceneEcho = detectSceneEcho(g, latestTurn, blocked, stage.present ?? new Set(), stage.player, liveStart, hotCut);
+  const sceneEcho = detectSceneEcho(g, latestTurn, blocked, stage.present ?? new Set(), stage.player, liveStart, hotCut, expansion.archivedThreads ?? []);
   const channels=new Map(), wake=new Set(), linked=new Set(), timeline=[];
   function vote(k,ch,owner){
     for(const ref of g.post.get(k)??[]){
@@ -512,12 +548,7 @@ export function plan(g,q,stage,active,expansion,starred) {
   }
   if (reunion.size) {
     const onStagePartners = new Set([...presentOnStage, ...(stage.player ? [stage.player] : []), '玩家']);
-    const genericKnown = /^(?:公开|全员|众人|在场众人|所有人|大家)$/u;
-    const allowedForStage = arcNode => {
-      const rawKnown = list(arcNode.c.knownBy).filter(x => typeof x === 'string' && x.trim());
-      if (!rawKnown.length || rawKnown.some(x => genericKnown.test(x.trim()))) return true;
-      return rawKnown.some(x => onStagePartners.has(g.resolvePerson(x)));
-    };
+    const allowedForStage = arcNode => canStageKnow(arcNode, g, presentOnStage, stage.player);
     for (const [rp] of [...reunion.entries()].sort((a, b) => b[1].gap - a[1].gap).slice(0, 2)) {
       const picks = arcs
         .filter(n => !wake.has(n.id) && !support.has(n.id) && n.part.includes(rp) && allowedForStage(n))

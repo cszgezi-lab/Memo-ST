@@ -3,7 +3,7 @@ import { activeModules } from './product-custom-modules.js';
 import { renderSummaryStateSnapshot, parseInlineList } from './memo2-yaml.js';
 import { PERSONA_ROLES } from './persona-casting.js';
 import { analyzeCharacterAutoRoles } from './character-role-analyzer.js';
-import { DIY_UPDATE_MODE_LABELS, isTerminalThreadState, foldThreads, renderThreadParts, consolidateEvolvingEvents, projectCharacterFacts } from './memo2-schema.js';
+import { DIY_UPDATE_MODE_LABELS, isTerminalThreadState, foldThreads, renderThreadParts, consolidateEvolvingEvents, projectCharacterFacts, facetKey, threadStateLabel } from './memo2-schema.js';
 import { annotateProvenance, relationshipWindow, retainEvidence } from './memo2-context.js';
 import { clipNarrative } from './memo2-render.js';
 import { sourceFloors, narrativeText, recordTitle } from './product-narrative.js';
@@ -68,7 +68,7 @@ export const MEMO2_SUMMARY_SYSTEM_PROMPT = `用中文 YAML 记故事。只写有
 新事写在新增事件里。前情里的伏笔有新进展时在长期伏笔里填目标伏笔 T1、T2 等（也可沿用 thread_id），写状态和最新动向；这批里已经做到、揭开谜底或办妥的就标为已完结，明确作罢的标为已取消。顺带看看前情里的旧约定有没有下文。本批刚提起又在本批当场办完的事直接记进事件，不用单挂长期伏笔；新伏笔不用编编号。
 叙事要求只用来读懂原文。玩家要求换视角、跳时间或安排后文，不算角色做过或听过的事。设想、比较和猜测要保留前提，别把假设写成已经发生的事。
 事件写标题、salience（1 到 5）、状态、时间、地点、参与人、涉及人物、经过、演变过程、知情人、信息差、检索线索和依据楼层。旧事有了下文就写进事件更新，目标事件填前面的编号。只写变化。场外的大事也要记。人在场未必知情，确实公开了才写 [公开]。如果一个人的真实打算和他对外的说法不同，分成两条事件记，心里那一条只写本人知情。影响后来选择的旧事也要留下，注明是谁的回忆。有人离场或通话结束后，后面的事另记一条，重新写知情人。信息差写清谁还不知道什么、谁误会了什么，用分号隔开。真相揭开后记下谁何时得知。关键原话只填原文里的 Q 编号，没有编号才摘不超过二十字的独特片段。不要把不同人的话拼成一句。把答应和拒绝的条件、越界会怎样、约定的时限和例外写进经过，改了口就写明前后变化。今天、今晚、刚才换成事发当天、当晚、当时稍早。时间地点只填这段实际发生的，计划去的地方和约好的日子写在经过里。检索线索写具体物品、用意和口头叫法，也想想别人会怎么反过来问，留意带否定的原意，别把没发生的事写进经过。
-人物更新写姓名、定位、属性、人设变化、心迹和依据楼层。沿用原来的定位和属性名。发色、眼睛、衣着、职业和外号写进属性，记清从何时起有了变化。常驻地点和长期变化分别标 kind: stationary 或 durable。关系演变写双方、阶段、经过、知情人和依据楼层。
+人物更新写姓名、定位、属性、经历脉络、人设变化、心迹和依据楼层。沿用原来的定位和属性名。发色、眼睛、衣着、职业和外号写进属性，记清从何时起有了变化。常驻地点和长期变化分别标 kind: stationary 或 durable。人物这批有了新事、关系变化，或是了结了旧约时，就在原本的经历脉络上顺着时间改写，龙套和本批没动静的人不用写。经历脉络留住初遇和关键转折，记下收过的信物小事与已经了结的旧伏笔，把重复的日常压短，只记本人亲历或知情的事。主角和主要角色参考上限约三四百字，配角约一百五到两百五十字，客串约八十到一百五十字。这只是软上限，只见过一面或事情不多就按实写一两句，别硬凑字数。真有分量重的长线往事放不下时，也可以顺着事实多写一些。关系演变写双方、阶段、经过、知情人和依据楼层。
 长期伏笔写标题、状态、相关人、原始约定、最新动向、知情人和依据楼层，状态只从新增和推进里选，已了结写已完结，作罢写已取消。随口答应的事与信物约定，或是忌口和附加条件，看到了就记一笔。保留已有的 proof_refs，后来做到了或取消了也要说清。新别称只记能确认的名字，别凭外貌认人。DIY 沿用区块、对象、字段、更新方式、值、知情人、依据楼层。`;
 
 export function formatMemo2BatchSourceMessages(visibleSources = [], starredFloors = [], evidence = localEvidence(visibleSources)) {
@@ -465,9 +465,90 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
     .map(b => ({
       subject: b.subject,
       roleLabel: b.roleLabel,
-      facts: projectCharacterFacts(b.rows, { limit: b.weight >= 4 ? 6 : 4, asOf: minBatchFloor - 1, retainedIds: proofs }),
+      facts: projectCharacterFacts(
+        b.rows.filter(f => facetKey(factKey(f)) !== 'K_CHRONICLE'),
+        { limit: b.weight >= 4 ? 6 : 4, asOf: minBatchFloor - 1, retainedIds: proofs }
+      ),
     }))
     .filter(b => b.facts.length > 0);
+
+  // 5B. Rolling character chronicles + uncovered events & closed arcs for appearing non-mob cast
+  const genericKnownRe = /^(?:公开|全员|众人|在场众人|所有人|大家)$/u;
+  const personKnowsRecord = (rec, personKey) => {
+    const known = Array.isArray(rec?.knownBy) ? rec.knownBy.filter(x => typeof x === 'string' && x.trim()) : [];
+    if (!known.length || known.some(x => genericKnownRe.test(x.trim()))) return true;
+    return known.some(x => foldName(x) === personKey);
+  };
+  const softCapHint = weight => {
+    if (weight >= 4) return '参考上限约300-400字（软上限，事少简写，重要长线可超出）';
+    if (weight === 3) return '参考上限约150-250字（软上限，事少简写，有大事可超出）';
+    return '参考上限约80-150字（软上限，只按实写一两句即可）';
+  };
+  const closedThreadsForSnapshot = folded.filter(t => isTerminalThreadState(t.state));
+  const chronicleCandidates = new Map();
+  for (const [key, b] of charFactBuckets.entries()) {
+    if (b.weight >= 2) chronicleCandidates.set(key, { subject: b.subject, weight: b.weight, roleLabel: b.roleLabel, lastFloor: b.lastFloor, rows: b.rows });
+  }
+  for (const [key, rInfo] of roleAnalysis.entries()) {
+    if (!key || rInfo.weight < 2 || chronicleCandidates.has(key)) continue;
+    if (mentionedPeople.size && !mentionedPeople.has(key)) continue;
+    const roleLabel = rInfo.role && PERSONA_ROLES[rInfo.role] && rInfo.role !== 'unknown'
+      ? `${PERSONA_ROLES[rInfo.role]}${rInfo.manualLocked ? '（用户锁定）' : ''}`
+      : '';
+    chronicleCandidates.set(key, { subject: rInfo.name || key, weight: rInfo.weight, roleLabel, lastFloor: rInfo.lastFloor ?? -1, rows: [] });
+  }
+  const existingChronicles = [...chronicleCandidates.values()]
+    .sort((a, b) => b.weight - a.weight || b.lastFloor - a.lastFloor)
+    .slice(0, 8)
+    .map(cand => {
+      const key = foldName(cand.subject);
+      const chronicleRows = projectCharacterFacts(
+        cand.rows.filter(f => facetKey(factKey(f)) === 'K_CHRONICLE'),
+        { limit: 1, asOf: minBatchFloor - 1 }
+      );
+      const latestChron = chronicleRows[0] ?? null;
+      const sinceFloor = latestChron ? latestChron.floor : -1;
+      const pendingUpdates = [];
+      const myEvents = preparedEvents
+        .filter(ev => {
+          const evFloor = Math.max(-1, ...(ev.sourceFloors ?? []));
+          if (evFloor < 0 || evFloor >= minBatchFloor || evFloor <= sinceFloor) return false;
+          if (!(ev.participants ?? []).some(p => foldName(p) === key)) return false;
+          return personKnowsRecord(ev, key);
+        })
+        .sort((a, b) => Math.max(-1, ...(a.sourceFloors ?? [])) - Math.max(-1, ...(b.sourceFloors ?? [])));
+      const eventPicks = latestChron
+        ? myEvents.slice(-3)
+        : (myEvents.length <= 4 ? myEvents : [myEvents[0], ...myEvents.slice(1, -1).sort((a, b) => (b.salience ?? 0) - (a.salience ?? 0)).slice(0, 2), myEvents.at(-1)]);
+      for (const ev of eventPicks) {
+        const title = String(ev.title || recordTitle(ev)).trim();
+        const brief = clipNarrative(String(ev.recallSummary || ev.description || ''), 56);
+        if (title || brief) pendingUpdates.push(brief && !brief.startsWith(title) ? `${title}：${brief}` : (brief || title));
+      }
+      const myClosed = closedThreadsForSnapshot
+        .filter(t => {
+          const tf = Math.max(-1, ...sourceFloors(t));
+          if (tf < 0 || tf >= minBatchFloor || tf <= sinceFloor) return false;
+          if (!(t.participants ?? []).some(p => foldName(p) === key)) return false;
+          return personKnowsRecord(t, key);
+        })
+        .sort((a, b) => Math.max(-1, ...sourceFloors(a)) - Math.max(-1, ...sourceFloors(b)))
+        .slice(-3);
+      for (const t of myClosed) {
+        const title = String(t.threadTitle || t.title || '').trim();
+        const outcome = clipNarrative(String(t.mutable_progress?.delta || t.content || ''), 50);
+        const stateText = threadStateLabel(t.state);
+        pendingUpdates.push(`［${stateText}伏笔］${title}${outcome && outcome !== title ? `（${outcome}）` : ''}`);
+      }
+      if (!latestChron && !pendingUpdates.length) return null;
+      return {
+        subject: cand.subject,
+        roleHint: [cand.roleLabel, softCapHint(cand.weight)].filter(Boolean).join('｜'),
+        chronicle: latestChron?.value ?? '',
+        pendingUpdates,
+      };
+    })
+    .filter(Boolean);
 
   // 6. Compact historical event quick-reference (≤ 12 relevant prior events with internal floor tags)
   const dirCards = [
@@ -485,7 +566,7 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
   const requiredEvents = events.filter(e => e.required !== false);
   const otherEvents = events.filter(e => e.required === false);
   const requiredThreads = activeThreads.filter(t => t.required).length;
-  const coreExtras = { existingCharacterFacts, relationships, diyDefinitions };
+  const coreExtras = { existingCharacterFacts, existingChronicles, relationships, diyDefinitions };
   const coreExtraCount = Object.values(coreExtras).reduce((n, a) => n + a.length, 0);
   const tailExtras = { diyStates: diyStates.slice(0, 24), recentMacros: events.length ? [] : macros.slice().reverse(), historicalDirectory };
   const tailExtraCount = Object.values(tailExtras).reduce((n, a) => n + a.length, 0);

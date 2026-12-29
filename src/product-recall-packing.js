@@ -514,10 +514,12 @@ export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=
     const offstageBefore=/(?:提起|提到|想起|想到|想着|回忆|说起|谈及|提及|谈起|谈到|聊起|聊到|问起|打听|担心|担忧|惦记|牵挂|想念|挂念|听闻|听说|别提|别像|别学|不像|比不上|比起|不如|关于|当年|昔日|从前|记得|托人|派人|传信给|留给|寄给|模仿|如同|宛如|堪比|正如)$/u;
     const offstageAfter=/^(?:(?:当年|昔日|从前|曾经|曾|已故|不在|没来|还没来|还未到|尚未归来|去了|前往|住在|远在|身在|失散|留下的)|的(?:信|书|遗物|旧事|传闻|消息|下落|去向|名字|名号))/u;
     const clauseOffstageRe=/(?:想起|想到|想着|思及|思念|想念|惦记|牵挂|担忧|担心|挂念|回忆|忆起|提到|提起|谈及|提及|说起|问起|打听|听说|听闻|远在|身在|留在|滞留|失散|分别|分开后|告别后|不知去向|不知下落|未归|尚未归来|还未到|还没来|不在场|已离开|已离去|已经离开|隔着|千里之外|另一边|彼端|传信给|寄给|留给|托人)/u;
+    const parallelOffstageRe=/(?:想起|想到|想着|思及|思念|想念|惦记|牵挂|担忧|担心|挂念|回忆|忆起|提到|提起|谈及|提及|说起|问起|打听|听说|听闻|失散|分别|分开后|告别后|不知去向|不知下落|未归|尚未归来|还未到|还没来|不在场|已离开|已离去|已经离开|传信给|寄给|留给|托人)/u;
     const clauseArrivalRe=/(?:突然出现|推门|走了进来|走进|走到|走来|来到|赶到|现身|站在|坐在|就在眼前|迎面|开口|说道|笑道|问道|望向|看向)/u;
-    for(const branch of [primary,...secondary]){
+    for(const [branchIdx, branch] of [primary,...secondary].entries()){
       const outsideQuotes=branch.replace(QUOTED_SPEECH_RE,' ').replace(/\u3014[^\u3015]*\u3015/gu,' ');
       const cast=[];
+      const branchOffstageRe = branchIdx > 0 ? parallelOffstageRe : clauseOffstageRe;
       for(const p of people){
         const spellings=[...new Set([p.name,...(p.aliases??[])].filter(n=>n&&owners.get(foldName(n))?.size===1&&!(p.ambiguous??[]).includes(n)))].sort((a,b)=>b.length-a.length);
         let active=false;
@@ -531,7 +533,7 @@ export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=
               const before=outsideQuotes.slice(Math.max(0,at-12),at).trimEnd();
               const after=outsideQuotes.slice(end,end+12).trimStart();
               const clauseBefore=outsideQuotes.slice(Math.max(0,at-40),at).split(/[\uff0c,\u3002\uff01\uff1f\uff1b\n]/u).at(-1)??'';
-              const absentInClause=clauseOffstageRe.test(clauseBefore)&&!clauseArrivalRe.test(clauseBefore);
+              const absentInClause=branchOffstageRe.test(clauseBefore)&&!clauseArrivalRe.test(clauseBefore);
               if(!offstageContext.test(clauseBefore)&&!offstageBefore.test(before)&&!offstageAfter.test(after)&&!/^(?:\u624b\u5e95\u4e0b|\u90a3\u5934)/u.test(after)&&!absentInClause){
                 active=true;break;
               }

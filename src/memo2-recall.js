@@ -1,6 +1,6 @@
 import { anchorNarrative, anchorStoryTime } from './product-narrative.js';
 import { extractCleanNarrativeText } from './memo2-summary.js';
-import { materialize,track,plan,quoteIntent,continuityBeat } from './v4-graph.js';
+import { materialize,track,plan,quoteIntent,continuityBeat,canStageKnow as stageKnows } from './v4-graph.js';
 import { packViews } from './v4-pack.js';
 import { rankPool,quoteBacktrack,microEvidence,lineage,liveChanges } from './v4-evidence.js';
 import { clipNarrative } from './memo2-render.js';
@@ -9,7 +9,8 @@ import { estimateUnits, clone } from './utils.js';
 import { buildDictionary, isScenePerson, personLexicon } from './product-dictionary.js';
 import { foldName } from './persona-identity.js';
 import { renderRecallYaml, stripProvenanceFloors } from './memo2-yaml.js';
-import { foldThreads, isTerminalThreadState } from './memo2-schema.js';
+import { foldThreads, isTerminalThreadState, facetKey, projectCharacterFacts, threadStateLabel } from './memo2-schema.js';
+import { characterRecordSubjects, factKey } from './product-person-profiles.js';
 import { resolveStarredFloors, isCardStarred } from './product-starred-floors.js';
 import { buildEventDirectory, indexLocalBeats, selectColdDirectoryForRecall } from './memo2-directory.js';
 import { snipeRawFloorDetails } from './memo2-raw-sniper.js';
@@ -194,6 +195,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const live = liveProjection(liveChat, latestSummarizedFloor, cleanPlayer);
   const folded = view.folded ??= foldThreads(view.graph.commitments);
   const openThreads = folded.filter(t => !isTerminalThreadState(t.state) && !verifiedLiveThread(t,live).closed);
+  const archivedThreads = folded.filter(t => isTerminalThreadState(t.state));
   if(!view.inv||view.open.length!==openThreads.length||openThreads.some((t,i)=>t!==view.open[i])){
     view.inv=materialize(view.graph.records,[],emit => { view.participation = indexLocalBeats(view.graph.events,emit,view.graph.macros,view.graph.floorMemo); },openThreads,lexicon,canonical);
     annotateProvenance(view.inv.deltas,openThreads);
@@ -223,6 +225,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   expansion.hotSpan=Math.max(10, Number(settings.hotWindowFloors) || 50);
   expansion.anchorFloor=Math.max(latestSummarizedFloor, (liveChat?.length ?? 0) - 1);
   expansion.liveVisibleStart=liveVisibleStart;
+  expansion.archivedThreads=archivedThreads;
   expansion.sceneTopics=(sceneSignals.sceneTopics??[]).map(foldName).filter(x=>x.length>=2&&!inv.aliases.has(x)&&!commonTerms.has(x));
   const request=plan(inv,cleanedFocusQuery,stage,eligible,expansion,starredFloorSet);
   expansion.rareQueryTerms.push(...request.topical);
@@ -243,12 +246,12 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const {ordered,trace:rr,ms}=await rankPool(inv,request,cleanedFocusQuery,settings,reranker,signal,casualPeople);
   const onlineTrace={rerank:rr};
   const atoms=[];
-  const add = (key,id,full,required=false,small=null) => {
+  const add = (key,id,full,required=false,small=null,elasticBurst=false) => {
     if (key === 'activeThreads' || key === 'warmMacros') {
       full = anchorNarrative(full);
       if (small) small = anchorNarrative(small);
     }
-    atoms.push({key,id,full,small,required});
+    atoms.push({key,id,full,small,required,elasticBurst});
   };
   for(const g of guards)add('epistemicGuards',g.id,g,g.required,g.clue?{...g,clue:null}:null);
   const quote=settings.rawDetailSniperEnabled===false?null:quoteBacktrack(inv,ordered,stage,cleanedFocusQuery,liveChat,settings.storyDate,canonical,settings.excludedTags);
@@ -546,12 +549,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     choose(seed);choose(current);
   }
   const onStagePartners = new Set([...presentPeople, ...(stage.player ? [stage.player] : []), '玩家']);
-  const genericKnown = /^(?:公开|全员|众人|在场众人|所有人|大家)$/u;
-  const canStageKnow = node => {
-    const rawKnown = Array.isArray(node.c.knownBy) ? node.c.knownBy.filter(x => typeof x === 'string' && x.trim()) : [];
-    if (!rawKnown.length || rawKnown.some(x => genericKnown.test(x.trim()))) return true;
-    return rawKnown.some(x => onStagePartners.has(inv.resolvePerson(x)));
-  };
+  const canStageKnow = node => stageKnows(node, inv, presentPeople, stage.player);
   if (request.sceneEcho?.size) {
     const echoedRows = ordered
       .filter(x => request.sceneEcho.has(x.n.id) && !visibleEcho(x.n) && canStageKnow(x.n))
@@ -583,9 +581,202 @@ export async function recallMemoryMemo2(cards, query, settings, {
   }
   for(const x of candidates.slice(budgets.coldRecallLimit))if(x.r.has('comp')&&matches(x.n.body).length>1)choose(x);
 
-  // Stage 1 Progressive Encounter Digest: compact shared-history overview (first meeting -> turning points -> latest)
+  // Rolling Character Chronicles (weight-scaled soft caps + elastic burst + parallel-line isolation + 0-API fallback)
   const playerPlaceholder = /^(?:玩家|用户|我|主角|旁白|user|player|narrator)$/iu;
   const partnerDisplay = cleanPlayer && !playerPlaceholder.test(cleanPlayer) ? canonical(cleanPlayer) : '玩家';
+  const parallelPeople = new Set(
+    (sceneSignals.secondaryPeople ?? [])
+      .map(n => foldName(canonical(n)))
+      .filter(k => k && k !== stage.player && !playerPlaceholder.test(k) && !presentPeople.has(k) && !casualPeople.has(k))
+  );
+  const genericKnownRe = /^(?:公开|全员|众人|在场众人|所有人|大家)$/u;
+  const personKnows = (rec, pk) => {
+    const known = Array.isArray(rec?.knownBy) ? rec.knownBy.filter(x => typeof x === 'string' && x.trim()) : [];
+    if (!known.length || known.some(x => genericKnownRe.test(x.trim()))) return true;
+    return known.some(x => {
+      const resolved = x.trim() === '玩家' && stage.player ? stage.player : inv.resolvePerson(x.trim());
+      return resolved === pk || foldName(canonical(x)) === pk;
+    });
+  };
+  const parallelChronicleCards = new Map();
+  if (parallelPeople.size) {
+    for (const c of activeCards) {
+      if (c.category !== 'entityFactChanges' || c.customModuleId || facetKey(factKey(c)) !== 'K_CHRONICLE') continue;
+      for (const subj of characterRecordSubjects(c)) {
+        const key = foldName(canonical(subj));
+        if (!parallelPeople.has(key)) continue;
+        if (!parallelChronicleCards.has(key)) parallelChronicleCards.set(key, []);
+        parallelChronicleCards.get(key).push(c);
+      }
+    }
+  }
+  const chronicleCandidates = [];
+  const seenChronCand = new Set();
+  const pushChronCand = (key, sceneKind, sceneTag) => {
+    if (!key || key === stage.player || playerPlaceholder.test(key) || casualPeople.has(key) || seenChronCand.has(key)) return;
+    const rWeight = state.roleWeightOf(key);
+    if (rWeight <= 1 && sceneKind !== 'queried') return;
+    seenChronCand.add(key);
+    chronicleCandidates.push({
+      key,
+      sceneKind,
+      sceneTag,
+      isParallel: sceneKind === 'parallel',
+      roleWeight: rWeight,
+      roleLabel: state.roleLabelOf?.(key) ?? '',
+      reunionGap: request.reunion?.get(key)?.gap ?? 0,
+    });
+  };
+  for (const p of presentPeople) pushChronCand(p, 'present', '在场');
+  for (const p of stage.explicit) pushChronCand(p, 'queried', '提及');
+  for (const p of parallelPeople) pushChronCand(p, 'parallel', '平行线，不在主场景');
+  const sceneRank = k => k === 'present' ? 3 : k === 'queried' ? 2 : 1;
+  chronicleCandidates.sort((a, b) =>
+    sceneRank(b.sceneKind) - sceneRank(a.sceneKind)
+    || b.roleWeight - a.roleWeight
+    || b.reunionGap - a.reunionGap
+    || String(a.key).localeCompare(String(b.key))
+  );
+  const chronicleCovered = new Set();
+  const chronicleSoftPool = Math.min(4000, Math.max(1200, Math.round(envelope * 0.40)));
+  let chronicleSoftUsed = 0;
+  const formatClosedArcEntry = t => {
+    const title = stripProvenanceFloors(String(t.threadTitle || t.title || '')).trim();
+    const outcome = clipNarrative(stripProvenanceFloors(String(t.mutable_progress?.delta || t.content || '')), 44);
+    const label = threadStateLabel(t.state);
+    if (!title && !outcome) return '';
+    return outcome && !outcome.startsWith(title) ? `［${label}伏笔］${title}（${outcome}）` : `［${label}伏笔］${title || outcome}`;
+  };
+  const formatBeatEntry = bn => {
+    const title = stripProvenanceFloors(String(bn.c.title ?? '')).trim();
+    const loc = stripProvenanceFloors(String(bn.c.location ?? '')).trim();
+    const brief = clipNarrative(stripProvenanceFloors(String(bn.c.recallSummary || bn.c.description || '')), 48);
+    const head = loc && !title.includes(loc) && !brief.includes(loc) ? `${title}［${loc}］` : title;
+    return brief && !brief.startsWith(title) ? `${head}（${brief}）` : (brief || head);
+  };
+  for (const cand of chronicleCandidates.slice(0, 10)) {
+    const { key, sceneKind, sceneTag, isParallel, roleWeight, roleLabel } = cand;
+    const subject = canonical(key);
+    const softCap = roleWeight >= 4 ? 360 : roleWeight === 3 ? 220 : roleWeight === 2 ? 130 : 90;
+    const smallCap = roleWeight >= 4 ? 170 : roleWeight === 3 ? 110 : roleWeight === 2 ? 72 : 60;
+    let llmEntry = state.chroniclesByPerson?.get(key) ?? null;
+    if (!llmEntry && isParallel && parallelChronicleCards.has(key)) {
+      const projected = projectCharacterFacts(parallelChronicleCards.get(key), { limit: 1, asOf: live.asOf });
+      if (projected[0]?.value) {
+        llmEntry = { subject, value: String(projected[0].value).trim(), floor: projected[0].floor, roleWeight };
+      }
+    }
+    const allowedArc = t => {
+      if (!(t.participants ?? []).some(p => inv.resolvePerson(p) === key || foldName(canonical(p)) === key)) return false;
+      return personKnows(t, key);
+    };
+    const myClosedArcs = archivedThreads
+      .filter(allowedArc)
+      .map(t => ({ t, floor: Math.max(-1, ...(t.history?.map(h => h.tick).filter(Number.isFinite) ?? [-1]), t.mutable_progress?.tick ?? -1) }))
+      .sort((a, b) => a.floor - b.floor);
+
+    let fullText = '';
+    let smallText = '';
+    let sourceMode = 'llm';
+
+    if (llmEntry?.value) {
+      fullText = stripProvenanceFloors(llmEntry.value).trim();
+      const postAdditions = [];
+      for (const { t, floor } of myClosedArcs) {
+        if (floor <= llmEntry.floor) continue;
+        const entry = formatClosedArcEntry(t);
+        if (entry && !fullText.includes(t.threadTitle || t.title || '\0')) postAdditions.push(entry);
+      }
+      const postBeats = [];
+      for (const ref of inv.post.get('p' + key) ?? []) {
+        const bn = inv.nodes.get(ref);
+        if (!bn || bn.type !== 'BEAT' || bn.last <= llmEntry.floor || bn.last >= liveVisibleStart || visibleEcho(bn)) continue;
+        if (!bn.part.includes(key) || !personKnows(bn.c, key)) continue;
+        if ((bn.c.salience ?? 0) >= 4 || continuityBeat(bn)) postBeats.push(bn);
+      }
+      postBeats.sort((a, b) => a.last - b.last);
+      for (const bn of postBeats.slice(-2)) {
+        const entry = formatBeatEntry(bn);
+        if (entry && !fullText.includes(String(bn.c.title ?? '\0'))) postAdditions.push(entry);
+      }
+      if (postAdditions.length) {
+        fullText = `${fullText} 后续新增：${clipNarrative(postAdditions.slice(0, 2).join('；'), 110)}`;
+      }
+      smallText = estimateUnits(fullText) > smallCap ? clipNarrative(fullText, smallCap) : fullText;
+    } else {
+      sourceMode = 'fallback';
+      const byRoot = new Map();
+      for (const ref of inv.post.get('p' + key) ?? []) {
+        const bn = inv.nodes.get(ref);
+        if (!bn || bn.type !== 'BEAT' || bn.last < 0 || bn.last >= liveVisibleStart || visibleEcho(bn) || !bn.part.includes(key)) continue;
+        if (!personKnows(bn.c, key)) continue;
+        const root = inv.roots.get(bn.id) ?? bn.id;
+        const prev = byRoot.get(root);
+        if (!prev || bn.last > prev.last) byRoot.set(root, bn);
+      }
+      const distinctBeats = [...byRoot.values()].sort((a, b) => a.last - b.last);
+      const hasUnexpanded = distinctBeats.some(bn => !seen.has(bn.c.id));
+      if (!hasUnexpanded && !myClosedArcs.length) continue;
+      const entries = [];
+      const addPiece = (floor, text, priority) => {
+        if (text) entries.push({ floor, text, priority });
+      };
+      if (distinctBeats.length) {
+        addPiece(distinctBeats[0].last, formatBeatEntry(distinctBeats[0]), 100);
+        if (distinctBeats.length > 1) addPiece(distinctBeats.at(-1).last, formatBeatEntry(distinctBeats.at(-1)), 95);
+        const middles = distinctBeats.slice(1, -1)
+          .map(bn => ({
+            bn,
+            score: Number(continuityBeat(bn)) * 4 + (bn.c.salience ?? 0) * 2 + Number(!seen.has(bn.c.id)) * 2 + Math.min(3, bn.objects.length),
+          }))
+          .sort((a, b) => b.score - a.score || b.bn.last - a.bn.last);
+        for (const m of middles.slice(0, roleWeight >= 4 ? 6 : roleWeight === 3 ? 4 : 2)) {
+          addPiece(m.bn.last, formatBeatEntry(m.bn), 50 + m.score);
+        }
+      }
+      for (const { t, floor } of myClosedArcs.slice(-(roleWeight >= 4 ? 3 : 2))) {
+        addPiece(floor, formatClosedArcEntry(t), 90);
+      }
+      if (!entries.length) continue;
+      // Pick highest-priority real items within softCap (never pad if fewer items exist!), then sort chronologically
+      const byPriority = entries.slice().sort((a, b) => b.priority - a.priority || b.floor - a.floor);
+      const pickedEntries = [];
+      let synthUnits = 0;
+      const seenText = new Set();
+      for (const item of byPriority) {
+        if (seenText.has(item.text)) continue;
+        const u = estimateUnits(item.text) + 2;
+        if (pickedEntries.length > 0 && synthUnits + u > softCap) continue;
+        seenText.add(item.text);
+        pickedEntries.push(item);
+        synthUnits += u;
+      }
+      pickedEntries.sort((a, b) => a.floor - b.floor);
+      fullText = pickedEntries.map(x => x.text).join('；');
+      const smallPicks = pickedEntries.length <= 2
+        ? pickedEntries
+        : [pickedEntries[0], pickedEntries.at(-1)];
+      smallText = clipNarrative(smallPicks.map(x => x.text).join('；'), smallCap);
+    }
+
+    if (!fullText) continue;
+    const itemCost = estimateUnits(fullText) + 12;
+    const withinSoftPool = chronicleSoftUsed === 0 || (chronicleSoftUsed + itemCost <= chronicleSoftPool);
+    const isRequired = withinSoftPool && (
+      (sceneKind === 'present' && roleWeight >= 2)
+      || (sceneKind === 'queried' && roleWeight >= 2)
+      || (sceneKind === 'parallel' && roleWeight >= 3)
+    );
+    const fullItem = { subject, roleLabel, sceneTag, isParallel, sourceMode, roleWeight, text: fullText };
+    const smallItem = smallText && smallText !== fullText
+      ? { subject, roleLabel, sceneTag, isParallel, sourceMode, roleWeight, text: smallText }
+      : null;
+    add('characterChronicles', 'chron:' + key, fullItem, isRequired, smallItem, true);
+    chronicleSoftUsed += itemCost;
+    chronicleCovered.add(key);
+  }
+
+  // Stage 1 Progressive Encounter Digest: compact shared-history overview (first meeting -> turning points -> latest)
   const presentNonPlayer = [...presentPeople].filter(p => p && p !== stage.player && !playerPlaceholder.test(p) && !casualPeople.has(p));
   presentNonPlayer.sort((a, b) =>
     Number(request.reunion?.has(b) ?? false) - Number(request.reunion?.has(a) ?? false)
@@ -596,6 +787,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   for (const rp of presentNonPlayer) {
     if (pairDigestCount >= 2) break;
     const isReunited = request.reunion?.has(rp) === true;
+    if (chronicleCovered.has(rp) && !isReunited) continue;
     if (!isReunited && state.roleWeightOf(rp) <= 1) continue;
     const byRoot = new Map();
     for (const ref of inv.post.get('p' + rp) ?? []) {
@@ -761,7 +953,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   }
   const directoryRows=directoryBudget&&(historyIntent||Object.keys(directoryOverrides??{}).length||settings.directoryInjectionEnabled===true)?
     buildEventDirectory(activeCards,{starredFloors,overrides:directoryOverrides,deltaEvents:deltas}):[];
-  const coldDirectory=selectColdDirectoryForRecall(directoryRows,{warmCutoff,excludedCardIds:seen,budgetUnits:directoryBudget});
+  const coldDirectory=selectColdDirectoryForRecall(directoryRows,{warmCutoff,excludedCardIds:seen,priorityActors:new Set([...presentPeople,...stage.explicit]),budgetUnits:directoryBudget});
   for(const [i,line] of coldDirectory.lines.entries())add('coldDirectoryLines','dir:'+i,line);
   if (!selected.length && !quote && !rawEvidence.size) {
     const continuity = ordered.find(row => !visibleEcho(row.n) && sceneActor(row.n) && row.n.last >= warmCutoff)
@@ -794,14 +986,16 @@ export async function recallMemoryMemo2(cards, query, settings, {
     }
   }
   const pack=packViews(atoms.filter(a=>!retired.has(a)),renderer,envelope,2000,settings.externalText,settings.personaUnits??0);
-  const {referenceItems:chosenReferences=[],hotMicros:chosenHot=[],warmMacros:chosenWarm=[],coldItems:chosenCold=[],activeThreads:chosenThreads=[],characterFacts:chosenFacts=[],relationships:chosenRels=[],pairHistories:chosenPairHistories=[],worldSeeds:chosenWorldSeeds=[],epistemicGuards:chosenGuards=[],diyItems:chosenDiy=[],rawDetailSnippets:chosenRawSnippets=[],coldDirectoryLines:lines=[]}=pack.groups;
+  const {referenceItems:chosenReferences=[],hotMicros:chosenHot=[],warmMacros:chosenWarm=[],coldItems:chosenCold=[],activeThreads:chosenThreads=[],characterFacts:chosenFacts=[],characterChronicles:chosenChronicles=[],relationships:chosenRels=[],pairHistories:chosenPairHistories=[],worldSeeds:chosenWorldSeeds=[],epistemicGuards:chosenGuards=[],diyItems:chosenDiy=[],rawDetailSnippets:chosenRawSnippets=[],coldDirectoryLines:lines=[]}=pack.groups;
   const yamlText=pack.text,usedUnits=estimateUnits(yamlText);
   const rowsOf=rows=>rows.map(x=>({id:x.id,first:x.card.first,last:x.card.last}));
   const coverage={hot:rowsOf(chosenHot),warm:rowsOf(chosenWarm),cold:rowsOf(chosenCold),directoryInjected:lines,deficit:pack.missing.map(id=>({id}))};
   const injected=new Set(pack.picked.map(x=>x.id));
   const v4={retired:[...retired].map(x=>x.id),phases:{invMs,stateMs,evidenceMs,packMs:performance.now()-startedAt-invMs-stateMs-evidenceMs},wake:[...request.wake],unrepresented:pack.missing,level:pack.level,burst:pack.burst,solverMs:pack.solverMs,
     nodeCount:inv.nodes.size,keys:inv.post.size,actions:request.actions,intents:request.intents,stage:{explicit:[...stage.explicit],soft:stage.soft,ambiguous:stage.ambiguous,scores:stage.scores},
-    pairTimeline:request.timeline,pairHistories:chosenPairHistories.map(p=>({pair:p.pair,count:p.milestones.length,isReunion:p.isReunion})),sceneEcho:request.sceneEcho?[...request.sceneEcho.keys()]:[],
+    pairTimeline:request.timeline,pairHistories:chosenPairHistories.map(p=>({pair:p.pair,count:p.milestones.length,isReunion:p.isReunion})),
+    chronicles:chosenChronicles.map(c=>({subject:c.subject,roleWeight:c.roleWeight,sourceMode:c.sourceMode,isParallel:c.isParallel,units:estimateUnits(c.text)})),
+    sceneEcho:request.sceneEcho?[...request.sceneEcho.keys()]:[],
     reunion:request.reunion?[...request.reunion.entries()].map(([actor,info])=>({actor:canonical(actor),...info})):[],
     worldEvolution:{mode:settings.worldEvolutionMode??'opportunistic',seeds:chosenWorldSeeds.map(s=>({id:s.id,actors:s.actors,hookKind:s.hookKind,hook:s.hook}))},
     lineage:lineage(inv,selected.filter(x=>injected.has(x.n.id))),quote:quote?{floor:quote.floor,start:quote.start,end:quote.end,stage:quote.stage}:null,
@@ -809,7 +1003,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     replay:{revision,anchor:latestSummarizedFloor,through:(liveChat?.length??0)-1,selected:[...injected]}};
   const u=pack.units,activeRejected=pack.missing;
   const recentUsed=(u.hotMicros??0)+(u.warmMacros??0),coldUsed=(u.coldItems??0)+(u.referenceItems??0)+(u.worldSeeds??0);
-  const activeUsed=['activeThreads','characterFacts','epistemicGuards','relationships','pairHistories','diyItems'].reduce((v,k)=>v+(u[k]??0),0);
+  const activeUsed=['activeThreads','characterFacts','characterChronicles','epistemicGuards','relationships','pairHistories','diyItems'].reduce((v,k)=>v+(u[k]??0),0);
   const packedCards = [
     ...chosenReferences.map(x=>x.card),
     ...chosenHot.map(x => x.card),
@@ -826,6 +1020,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     ...chosenWarm.map(x => ({ id: x.id, title: x.time || '阶段脉络', category: 'summaryView', reason: '阶段脉络', status: 'selected' })),
     ...chosenRels.map(x => ({ id: x.latestCard?.id ?? x.pair.join('-'), title: `${x.pair.join(' ↔ ')} 关系演变`, category: 'relationshipChanges', reason: '在场人物关系演变', status: 'selected' })),
     ...chosenPairHistories.map((x, idx) => ({ id: `pair-hist-${idx}`, title: `${x.pair.join(' ↔ ')} 共同经历概览`, category: 'pairHistory', reason: x.isReunion ? '重逢往事概览' : '在场人物往事脉络', status: 'selected' })),
+    ...chosenChronicles.map((x, idx) => ({ id: `chronicle-${idx}`, title: `${x.subject} 经历脉络`, category: 'characterChronicle', reason: x.isParallel ? '平行线人物经历脉络' : (x.sourceMode === 'llm' ? '人物滚动经历脉络' : '旧档过往经历脉络'), status: 'selected' })),
     ...chosenThreads.map(x => ({ id: x.id, title: x.title, category: 'commitmentChanges', reason: '进行中长期伏笔', status: 'selected' })),
     ...chosenCold.map(x => ({ id: x.id, title: x.title, category: x.card.category, reason: x.reasons.length ? x.reasons.join('、') : '远期关联事件', scores: { final: Number(x.score.toFixed(2)) }, status: 'selected' })),
     ...chosenWorldSeeds.map(x => ({ id: `world-${x.id}`, title: `${x.actors.join('与')}的场外世界动向`, category: 'worldEvolution', reason: x.hook, status: 'selected' })),
@@ -860,6 +1055,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       coverage,
       activePeople: [...activePeople],
       presentPeople: [...presentPeople],
+      parallelPeople: [...parallelPeople],
       pendingCast: [...pendingCast],
       secondaryPeople: sceneSignals.secondaryPeople.map(n=>foldName(canonical(n))),
       commonTermCount: commonTerms.size,
@@ -887,6 +1083,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
         diy: chosenDiy.length,
         threads: chosenThreads.length,
         facts: chosenFacts.length,
+        chronicles: chosenChronicles.length,
         guards: chosenGuards.length,
         knowledge: chosenReferences.length,
         cold: chosenCold.length,

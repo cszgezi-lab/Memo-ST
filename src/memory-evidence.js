@@ -85,6 +85,11 @@ export function factValidity(record, field) {
   return Object.hasOwn(record, field) ? record[field] : record.temporal?.[field];
 }
 
+export function factInstanceKey(record) {
+  const value = record?.item_id ?? record?.skill_id ?? record?.subkey ?? record?.instance_id ?? record?.instance;
+  return value == null || value === '' ? '*' : String(value);
+}
+
 export function normalizeFactValidity(record) {
   const result = { ...record };
   for (const key of ['validFrom', 'validUntil']) {

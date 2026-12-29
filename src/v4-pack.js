@@ -1,6 +1,6 @@
 import { estimateUnits } from './utils.js';
 
-export function linearFrontier(min,full,count,target=10000,burst=2000){
+export function linearFrontier(min,full,count,target=10000,burst=2000,elasticUpgrade=null){
   const n=min.length, choice=new Uint8Array(n);
   let required=0;
   for(let i=0;i<count;i++)required+=min[i];
@@ -10,14 +10,20 @@ export function linearFrontier(min,full,count,target=10000,burst=2000){
     if(used+min[i]<=cap){used+=min[i];choice[i]=1}
     else missing++;
   }
-  if(!missing){
-    for(let i=count;i<n;i++){
-      if(used+min[i]<=target){choice[i]=1;used+=min[i]}
-    }
+  for(let i=count;i<n;i++){
+    if(used+min[i]<=target){choice[i]=1;used+=min[i]}
+  }
+  for(let i=0;i<n;i++){
+    if(!choice[i])continue;
+    const upgrade=full[i]-min[i];
+    if(used+upgrade<=target){choice[i]=2;used+=upgrade}
+  }
+  if(elasticUpgrade&&burst>0){
+    const elasticCap=target+burst;
     for(let i=0;i<n;i++){
-      if(!choice[i])continue;
+      if(choice[i]!==1||!elasticUpgrade[i])continue;
       const upgrade=full[i]-min[i];
-      if(used+upgrade<=target){choice[i]=2;used+=upgrade}
+      if(upgrade>0&&used+upgrade<=elasticCap){choice[i]=2;used+=upgrade}
     }
   }
   return {choice,required,cap,used,missing};
@@ -85,16 +91,17 @@ export function packViews(atoms,render,target,burst,external='',reserved=0){
     else rest.push(x);
   }
   const required=guards.concat(directives,core,rest),ordered=required.concat(optionalRows);
-  const min=new Uint32Array(ordered.length),full=new Uint32Array(ordered.length);
+  const min=new Uint32Array(ordered.length),full=new Uint32Array(ordered.length),elasticUpgrade=new Uint8Array(ordered.length);
   for(let i=0;i<ordered.length;i++){
     const x=ordered[i];
     full[i]=cost(x.key,x.full);
     min[i]=x.small?Math.min(full[i],cost(x.key,x.small)):full[i];
+    if(x.elasticBurst)elasticUpgrade[i]=1;
   }
   const start=performance.now();
   const floor=base+[...headings.values()].reduce((a,b)=>a+b,0);
   const limit=Math.max(0,target-floor),extra=Math.max(0,Math.min(burst,target+burst-floor));
-  const p=linearFrontier(min,full,required.length,limit,extra);
+  const p=linearFrontier(min,full,required.length,limit,extra,elasticUpgrade);
   const solverMs=performance.now()-start;
   let spare = Math.max(0,limit - p.used);
   const missing=[],picked=[],groups={},units={};

@@ -1,4 +1,5 @@
 import { analyzeCharacterAutoRoles } from './character-role-analyzer.js';
+import { PERSONA_ROLES } from './persona-casting.js';
 /**
  * Memo 3.0 Recall Stage 2: Epistemic Guards, Truth Resolution & Five-Lane Active State Packing.
  */
@@ -706,13 +707,30 @@ export function packActiveStateLanes({
   allCharFacts.sort((a, b) => Number(b.isPresent) - Number(a.isPresent) || Number(b.focused) - Number(a.focused) || b.roleWeight - a.roleWeight);
 
   const factRows = [], pastRows=[];
+  const chroniclesByPerson = new Map();
   for (const row of allCharFacts) {
     const latest = new Map();
+    const regularFacts = [];
     for (const fact of row.facts) {
+      if (fact.key === 'K_CHRONICLE' && !fact.historical && !fact.remove) {
+        const pKey = foldName(row.subject);
+        const prevC = chroniclesByPerson.get(pKey);
+        if (!prevC || fact.floor >= prevC.floor) {
+          chroniclesByPerson.set(pKey, {
+            subject: row.subject,
+            value: String(fact.value ?? '').trim(),
+            floor: fact.floor,
+            source_ref: fact.source_ref,
+            roleWeight: row.roleWeight,
+          });
+        }
+        continue;
+      }
+      regularFacts.push(fact);
       const previous = latest.get(fact.label);
       if (!previous || previous.floor < fact.floor) latest.set(fact.label,fact);
     }
-    const ranked = row.facts.map(f => {
+    const ranked = regularFacts.map(f => {
       const dated = f.historical && f.key === 'K_ID' && latest.get(f.label) === f;
       const primary = (row.isPresent || row.triggered) && (!f.historical || dated);
       const rank = f.historical ? (dated ? 1 : 3) : row.isPresent || row.triggered ? 0 : 2;
@@ -759,7 +777,11 @@ export function packActiveStateLanes({
     if(!facts.has(r.subject))facts.set(r.subject,{...r,facts:[]});
     facts.get(r.subject).facts.push(...r.facts);
   }
-  return {roleWeightOf,targets,isContradictedLater,retainsGuard,expiredGuards,retainedIds,loops,delivered,casualDeferredDecisions,
+  const roleLabelOf = keyOrName => {
+    const info = roleAnalysis.get(foldName(canonical(keyOrName)));
+    return info?.role && info.role !== 'unknown' ? (PERSONA_ROLES[info.role] ?? '') : '';
+  };
+  return {roleWeightOf,roleLabelOf,chroniclesByPerson,targets,isContradictedLater,retainsGuard,expiredGuards,retainedIds,loops,delivered,casualDeferredDecisions,
     guards:guardRows,threads:allActiveThreads,relations:allRelChains,diy:allDiyItems,facts:settings.personaEnabled===false?[]:[...facts.values()]};
 }
 
