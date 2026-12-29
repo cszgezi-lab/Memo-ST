@@ -398,7 +398,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     rawEvidence.add(key);
     add('rawDetailSnippets', id, snippet);
   }
-  const selected=[],seen=new Set(),seenRoots=new Set(),seenTitles=new Set(),chosenByRoot=new Map(),priorityIds=new Set(guards.filter(g=>g.required).map(g=>g.event?.id).filter(Boolean));
+  const selected=[],seen=new Set(),seenRoots=new Set(),seenTitles=new Set(),chosenByRoot=new Map(),mergedSnippets=[],priorityIds=new Set(guards.filter(g=>g.required).map(g=>g.event?.id).filter(Boolean));
   const recentIds=new Set(recent.map(c=>c.id));
   function scopeKnowledge(item) {
     const card = item.card;
@@ -453,6 +453,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
           const snippet = anchorStoryTime(clipNarrative(rawDesc, 160, { matchedTerms: missing }));
           if (snippet && !curFold.includes(foldName(snippet))) {
             seen.add(c.id);
+            mergedSnippets.push({ text: foldName(snippet), witnesses: x.witnessCount ?? 0 });
             const prefix = '相关早先节点：';
             for (const variant of ['full', 'small']) {
               if (!existing[variant]) continue;
@@ -1046,8 +1047,14 @@ export async function recallMemoryMemo2(cards, query, settings, {
   }
   if(settings.rawDetailSniperEnabled!==false&&!quote){
     if(liveChat?.length&&!quoteIntent(cleanedFocusQuery)){
-      const recalledYamlText=selected.slice(0,budgets.coldRecallLimit).map(x=>x.n.body).join(' ');
-      const snippets=snipeRawFloorDetails({liveChat,focusQuery:cleanedFocusQuery,recalledYamlText,lexicon,activePeople,casualPeople,scopeKey,narrativeExtraction:'',autoStripRpgBlocks:settings.autoStripRpgBlocks!==false,stripBilingual:settings.stripBilingual,excludedTags:String(settings.excludedTags??'').split(/[,，\s]+/).filter(Boolean)});
+      const topSelected = selected.slice(0, budgets.coldRecallLimit);
+      const recalledYamlText = topSelected.map(x=>x.n.body).join(' ');
+      const recalledCoverage = [
+        ...topSelected.map(x => ({ text: x.n.body, witnesses: x.witnessCount ?? 0 })),
+        ...mergedSnippets,
+      ];
+      const stagePeople = [...nonPlayerStageSet];
+      const snippets=snipeRawFloorDetails({liveChat,focusQuery:cleanedFocusQuery,recalledYamlText,recalledCoverage,stagePeople,lexicon,activePeople,casualPeople,scopeKey,narrativeExtraction:'',autoStripRpgBlocks:settings.autoStripRpgBlocks!==false,stripBilingual:settings.stripBilingual,excludedTags:String(settings.excludedTags??'').split(/[,，\s]+/).filter(Boolean)});
       for (const snippet of snippets) offerSnippet('raw:'+snippet.floor, snippet);
     }
   }

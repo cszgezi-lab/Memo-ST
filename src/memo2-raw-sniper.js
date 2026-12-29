@@ -13,7 +13,7 @@ import { stripSceneHud } from './product-recall-packing.js';
 import { extractCleanNarrativeText, stripNonStoryRpgBlocks } from './memo2-summary.js';
 import { stripProvenanceFloors } from './memo2-yaml.js';
 
-const BOOK_OR_QUOTE_RE = /《([^《》\r\n]{2,18})》|「([^「」\r\n]{2,14})」|『([^『』\r\n]{2,14})』|“([^“”\r\n]{2,14})”/gu;
+const BOOK_OR_QUOTE_RE = /《([^《》\r\n]{2,18})》|【([^【】\r\n]{2,16})】|「([^「」\r\n]{2,14})」|『([^『』\r\n]{2,14})』|“([^“”\r\n]{2,14})”/gu;
 
 // Universal high-frequency Chinese conversational words (100% genre-agnostic, zero card terms)
 const SNIPER_STOP_WORDS = new Set([
@@ -163,6 +163,8 @@ function extractTightSnippet(entry, termFold, maxLen = 175) {
 function extractCandidateSniperTerms(cleanQuery, {
   lexicon = null,
   recalledFold = '',
+  recalledCoverage = null,
+  stageMatchers = [],
   blockedNames = new Set(),
   getSearchableRows,
 } = {}) {
@@ -182,6 +184,17 @@ function extractCandidateSniperTerms(cleanQuery, {
       mentions.set(k, owners);
     }
   }
+  const hasCoverageList = Array.isArray(recalledCoverage) && recalledCoverage.length > 0;
+  const maxCoveredWitnesses = forms => {
+    if (!hasCoverageList) return recalledFold && forms.some(k => k && recalledFold.includes(k)) ? Infinity : -1;
+    let best = -1;
+    for (const item of recalledCoverage) {
+      if (item?.text && forms.some(k => k && item.text.includes(k))) {
+        if ((item.witnesses ?? 0) > best) best = item.witnesses ?? 0;
+      }
+    }
+    return best;
+  };
   const register = (display, priority, explicit = false) => {
     const clean = String(display ?? '').trim();
     const folded = foldName(clean);
@@ -192,15 +205,21 @@ function extractCandidateSniperTerms(cleanQuery, {
     const entry = matches?.values().next().value;
     if (entry?.ambiguous?.some(a => foldName(a) === folded)) return;
     if (entry?.kind === '人物' && !isScenePerson(entry)) return;
-    if (entry?.kind === '术语' && !entry.manual && !explicit) return;
+    const allowWitnessedTerm = entry?.kind === '术语' && !entry.manual && !explicit && stageMatchers.length >= 2;
+    if (entry?.kind === '术语' && !entry.manual && !explicit && !allowWitnessedTerm) return;
     const forms = entry ? [entry.name, ...(entry.aliases ?? [])].map(foldName) : [folded];
-    if (forms.some(k => blockedNames.has(k) || (k && recalledFold.includes(k)))) return;
+    if (forms.some(k => blockedNames.has(k))) return;
     if (SNIPER_STOP_WORDS.has(folded) || SNIPER_STOP_WORDS.has(foldName(entry?.name))) return;
+    const coveredWitnesses = maxCoveredWitnesses(forms);
+    if (coveredWitnesses >= 0 && (stageMatchers.length < 2 || coveredWitnesses >= stageMatchers.length)) return;
+    if (allowWitnessedTerm && coveredWitnesses < 0 && stageMatchers.length < 2) return;
     const prev = candidates.get(folded);
-    if (!prev || priority > prev.priority) candidates.set(folded, { display: clean, folded, priority, forms });
+    if (!prev || priority > prev.priority) {
+      candidates.set(folded, { display: clean, folded, priority, forms, coveredWitnesses, allowWitnessedTerm });
+    }
   };
   for (const m of raw.matchAll(BOOK_OR_QUOTE_RE)) {
-    register(m[1] ?? m[2] ?? m[3] ?? m[4], 3, true);
+    register(m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5], 3, true);
   }
   if (entries.length) {
     const hit = dictionaryQuery(raw, lexicon, { expandTopics: false, entityLimit: 8 });
@@ -213,20 +232,37 @@ function extractCandidateSniperTerms(cleanQuery, {
   const searchableRows = getSearchableRows();
   const totalFloors = searchableRows.length;
   const maxAllowedDf = Math.max(1, Math.min(40, Math.floor(totalFloors * 0.05)));
+  const countWitnesses = textFold => {
+    if (!stageMatchers.length) return 0;
+    let count = 0;
+    for (const matcher of stageMatchers) {
+      if (matcher.forms.some(f => textFold.includes(f))) count++;
+    }
+    return count;
+  };
 
   const scored = [];
   for (const cand of candidates.values()) {
     const hits = [];
     let df = 0;
+    let maxWitnesses = 0;
     for (const row of searchableRows) {
       if (cand.forms.some(k => k && row.folded.includes(k))) df++;
       if (df > maxAllowedDf) break;
-      if (row.folded.includes(cand.folded)) hits.push(row);
+      if (row.folded.includes(cand.folded)) {
+        const witnesses = countWitnesses(row.folded);
+        if (witnesses > maxWitnesses) maxWitnesses = witnesses;
+        hits.push({ row, witnesses });
+      }
     }
     if (!hits.length || df > maxAllowedDf) continue;
+    // If main memory already covers this term (e.g. via an off-stage event), only rescue
+    // a historical floor when strictly more currently on-stage witnesses (>= 2) saw it.
+    if (cand.coveredWitnesses >= 0 && (maxWitnesses < 2 || maxWitnesses <= cand.coveredWitnesses)) continue;
+    if (cand.allowWitnessedTerm && maxWitnesses < 2) continue;
     let penalty = 0;
     if (df === 1) {
-      const text = hits[0].folded;
+      const text = hits[0].row.folded;
       let at = 0, count = 0;
       while (count < 8 && (at = text.indexOf(cand.folded, at)) >= 0) {
         count++;
@@ -234,7 +270,7 @@ function extractCandidateSniperTerms(cleanQuery, {
       }
       penalty = Math.max(0, count - 3);
     }
-    scored.push({ ...cand, df, hits, penalty, score: cand.priority - penalty });
+    scored.push({ ...cand, df, hits, maxWitnesses, penalty, score: cand.priority + (maxWitnesses >= 2 ? maxWitnesses * 2 : 0) - penalty });
   }
 
   // Deduplicate subsumed sub-terms (if "红绳手链" matched, drop shorter "红绳" / "手链")
@@ -244,7 +280,7 @@ function extractCandidateSniperTerms(cleanQuery, {
     if (kept.some(k => k.folded.includes(item.folded))) continue;
     kept.push(item);
   }
-  return kept.sort((a, b) => a.penalty - b.penalty || a.df - b.df || b.score - a.score || a.folded.localeCompare(b.folded)).slice(0, 3);
+  return kept.sort((a, b) => Number(b.maxWitnesses >= 2) - Number(a.maxWitnesses >= 2) || b.maxWitnesses - a.maxWitnesses || a.penalty - b.penalty || a.df - b.df || b.score - a.score || a.folded.localeCompare(b.folded)).slice(0, 3);
 }
 
 /**
@@ -255,6 +291,8 @@ export function snipeRawFloorDetails({
   liveChat = null,
   focusQuery = '',
   recalledYamlText = '',
+  recalledCoverage = null,
+  stagePeople = [],
   lexicon = null,
   activePeople = new Set(),
   casualPeople = new Set(),
@@ -302,24 +340,51 @@ export function snipeRawFloorDetails({
     }
   }
 
+  const stageKeys = new Set([...(stagePeople ?? [])].map(foldName).filter(Boolean));
+  const stageMatchers = [];
+  if (stageKeys.size) {
+    const matchedKeys = new Set();
+    for (const entry of lexicon?.entries ?? []) {
+      if (entry.disabled || entry.kind !== '人物') continue;
+      const k = foldName(entry.name);
+      if (!stageKeys.has(k)) continue;
+      const forms = [...new Set([entry.name, ...(entry.aliases ?? [])].map(foldName).filter(f => f.length >= 2 && !(entry.ambiguous ?? []).some(a => foldName(a) === f)))];
+      if (forms.length) {
+        stageMatchers.push({ key: k, forms });
+        matchedKeys.add(k);
+      }
+    }
+    for (const k of stageKeys) {
+      if (!matchedKeys.has(k) && k.length >= 2) stageMatchers.push({ key: k, forms: [k] });
+    }
+  }
+
   const recalledFold = foldName(String(recalledYamlText ?? ''));
   const rareTerms = extractCandidateSniperTerms(cleanQuery, {
     lexicon,
     recalledFold,
+    recalledCoverage,
+    stageMatchers,
     blockedNames,
     getSearchableRows,
   });
   if (!rareTerms.length) return [];
 
   for (const term of rareTerms) {
-    const start = term.hits[0].floor;
-    const origin = term.hits.filter(row => row.floor - start <= 10);
-    const rank = row => rareTerms.filter(t => row.folded.includes(t.folded)).length * 5 +
-      (row.isUser ? 0 : 1.5) + Math.min(1.5, row.clean.length / 400);
-    origin.sort((a, b) => rank(b) - rank(a) || a.floor - b.floor);
+    const needsMoreWitnesses = term.coveredWitnesses >= 0 || term.allowWitnessedTerm;
+    let pool;
+    if (term.maxWitnesses >= 2 && (needsMoreWitnesses || term.hits.some(h => h.witnesses > term.hits[0].witnesses))) {
+      pool = term.hits.filter(h => h.witnesses === term.maxWitnesses && (!needsMoreWitnesses || h.witnesses > term.coveredWitnesses));
+    } else {
+      const start = term.hits[0].row.floor;
+      pool = term.hits.filter(h => h.row.floor - start <= 10);
+    }
+    const rank = h => h.witnesses * 10 + rareTerms.filter(t => h.row.folded.includes(t.folded)).length * 5 +
+      (h.row.isUser ? 0 : 1.5) + Math.min(1.5, h.row.clean.length / 400);
+    pool.sort((a, b) => rank(b) - rank(a) || (term.maxWitnesses >= 2 ? b.row.floor - a.row.floor : a.row.floor - b.row.floor));
     const limit = Math.floor(Math.min(175, maxSnippetChars, maxTotalChars - term.display.length - 3));
     if (limit < term.display.length) continue;
-    for (const row of origin) {
+    for (const { row } of pool) {
       const text = extractTightSnippet(row, term.folded, limit);
       if (text && text.length <= limit && foldName(text).includes(term.folded)) {
         return [{ term: term.display, termFold: term.folded, floor: row.floor, speaker: row.speaker, text, kind: 'origin', priority: term.score + 3 }];
