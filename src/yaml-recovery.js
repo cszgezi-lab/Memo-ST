@@ -2,16 +2,55 @@ import { parseCompleteMemo2Yaml, parseFloorSpan } from './memo2-yaml.js';
 import { memo2ResponseContent } from './summary-armor.js';
 import { repairFields } from './v4-ingest.js';
 
-const section = /^(事件更新|更新事件|已有事件更新|eventUpdates|新增事件|事件|事件记录|events|小总结|场景小总结|分段小总结|microSummaries|sceneSummaries|人物更新|人物变化|角色更新|人物档案更新|characterUpdates|关系演变|人物关系演变|relationshipShifts|长期伏笔|未了事项|伏笔与约定|长期线索|longThreads|新别称|别称|称呼映射|newAliases|DIY|diy|自定义字段|diyUpdates)\s*[:：]/u;
+const section = /^(事件更新|更新事件|已有事件更新|eventUpdates|新增事件|事件|事件记录|events|大总结|批次大总结|阶段大总结|macroSummary|batchSummary|小总结|场景小总结|分段小总结|microSummaries|sceneSummaries|人物更新|人物变化|角色更新|人物档案更新|characterUpdates|关系演变|人物关系演变|relationshipShifts|长期伏笔|未了事项|伏笔与约定|长期线索|longThreads|新别称|别称|称呼映射|newAliases|DIY|diy|自定义字段|diyUpdates)\s*[:：]/u;
+const macroSection = /^(?:大总结|批次大总结|阶段大总结|macroSummary|batchSummary):$/u;
 const field = /^(\s*(?:-\s+)?)([\p{L}_]{1,28})\s*[:：]\s*(.*)$/u;
 const floorField = /^[ \t]+(?:依据楼层|楼层|来源楼层|依据|floors):[ \t]*(?:[^\n]+|(?:\n[ \t]+-[ \t]+[^\n]+)+)$/mu;
 const placeholderRow = /^[ \t]*(?:-\s*)?(?:无|暂无|无新增|无变化|无新别称|空|\[\]|\{\})[ \t]*$/u;
 const optionalTrailingSection = /^(?:人物更新|人物变化|角色更新|人物档案更新|characterUpdates|关系演变|人物关系演变|relationshipShifts|长期伏笔|未了事项|伏笔与约定|长期线索|longThreads|新别称|别称|称呼映射|newAliases|DIY|diy|自定义字段|diyUpdates):\s*$/u;
 
+const jsonSectionKeys = new Set([
+  '事件更新', '更新事件', '已有事件更新', 'eventUpdates',
+  '新增事件', '事件', '事件记录', 'events',
+  '大总结', '批次大总结', '阶段大总结', 'macroSummary', 'batchSummary',
+  '小总结', '场景小总结', '分段小总结', 'microSummaries', 'sceneSummaries',
+  '人物更新', '人物变化', '角色更新', '人物档案更新', 'characterUpdates',
+  '关系演变', '人物关系演变', 'relationshipShifts',
+  '长期伏笔', '未了事项', '伏笔与约定', '长期线索', 'longThreads',
+  '新别称', '别称', '称呼映射', 'newAliases',
+  'DIY', 'diy', '自定义字段', 'diyUpdates',
+]);
+
+function extractEmbeddedJson(text) {
+  const first = text.indexOf('{');
+  const last = text.lastIndexOf('}');
+  if (first < 0 || last <= first) return null;
+  const slice = text.slice(first, last + 1).trim();
+  try {
+    const obj = JSON.parse(slice);
+    if (obj && typeof obj === 'object' && !Array.isArray(obj) && Object.keys(obj).some(k => jsonSectionKeys.has(k.trim()))) {
+      return slice;
+    }
+  } catch { /* ignore non-JSON braces */ }
+  return null;
+}
+
 function cleanLines(text) {
+  let source = String(text ?? '').replace(/^\uFEFF/u, '').replace(/\r\n?/g, '\n');
+  for (const m of source.matchAll(/(?:^|\n)[ \t]*(`{3,}|~{3,})[ \t]*(?:ya?ml|json)?[ \t]*\n([\s\S]*?)\n[ \t]*\1[ \t]*(?=\n|$)/gi)) {
+    const inner = m[2].trim();
+    if (inner.split('\n').some(line => section.test(line)) || extractEmbeddedJson(inner)) {
+      source = inner;
+      break;
+    }
+  }
+  if (!source.split('\n').some(line => section.test(line))) {
+    const embedded = extractEmbeddedJson(source);
+    if (embedded) return embedded;
+  }
   let literalDepth = null;
-  const normalized = text.replace(/^\uFEFF/u, '').replace(/\r\n?/g, '\n')
-    .replace(/^[ \t]*(?:\x60{3,}|~{3,})\s*(?:ya?ml)?[ \t]*$/gim, '')
+  const normalized = source
+    .replace(/^[ \t]*(?:\x60{3,}|~{3,})\s*(?:ya?ml|json)?[ \t]*$/gim, '')
     .split('\n').map(line => {
       line = line.replace(/^\t+/u, tabs => '  '.repeat(tabs.length));
       const indent = line.search(/\S/u);
@@ -58,6 +97,33 @@ function recoverBlocks(text, evidence) {
       if (aliases.length) accepted.push('新别称:\n' + aliases.join('\n'));
       return;
     }
+    if (macroSection.test(header)) {
+      const proof = floorField.exec(body);
+      if (final && (!proof || proof.index + proof[0].length !== body.length)) {
+        finalDropped = true;
+        return;
+      }
+      if (!proof && evidence.length === 1 && !final) body += '\n  依据楼层: ' + evidence[0].index;
+      const block = header + '\n' + body;
+      try {
+        const parsed = parseCompleteMemo2Yaml(block);
+        const macro = parsed?.macroSummary;
+        if (!macro || !macro.summary) {
+          if (final) finalDropped = true;
+          return;
+        }
+        const floors = parseFloorSpan(macro.floors);
+        if (!floors.length || floors.some(index => !validFloors.has(index))) {
+          if (final) finalDropped = true;
+          return;
+        }
+        accepted.push(block);
+      } catch (error) {
+        if (final) finalDropped = true;
+        if (error.code !== 'MODEL_OUTPUT_TRUNCATED') throw error;
+      }
+      return;
+    }
     const proof = floorField.exec(body);
     if (final && (!proof || proof.index + proof[0].length !== body.length)) {
       finalDropped = true;
@@ -91,12 +157,20 @@ function recoverBlocks(text, evidence) {
       flush(false);
       header = line.split(/[:：]/u)[0].trim() + ':';
       depth = null;
-      if (/^(?:新别称|别称|称呼映射|newAliases):$/u.test(header)) row = [];
-    } else if (header && /^\s*-\s/u.test(line) && (depth === null || line.indexOf('-') <= depth)) {
+      if (/^(?:新别称|别称|称呼映射|newAliases):$/u.test(header) || macroSection.test(header)) row = [];
+    } else if (header && !macroSection.test(header) && !/^(?:新别称|别称|称呼映射|newAliases):$/u.test(header) && /^\s*-\s/u.test(line) && (depth === null || line.indexOf('-') <= depth)) {
       flush(false);
       depth = line.indexOf('-');
       row = [line];
-    } else if (row) row.push(line);
+    } else if (row) {
+      if (((depth !== null && depth > 0) || macroSection.test(header)) && /^\S/u.test(line) && !/^\s*-\s/u.test(line) && floorField.test(row.join('\n'))) {
+        flush(false);
+        header = null;
+        depth = null;
+      } else {
+        row.push(line);
+      }
+    }
   }
   flush(true);
   return { text: accepted.join('\n'), finalDropped: finalDropped || !accepted.length };
@@ -104,9 +178,10 @@ function recoverBlocks(text, evidence) {
 
 export function recoverSummary(answer, evidence = []) {
   const choice = answer?.choices?.[0];
-  const truncated = /^(?:length|max_tokens|max_output_tokens)$/i.test(choice?.finish_reason);
-  const envelope = truncated ? { ...answer, choices: [{ ...choice, finish_reason: null }] } : answer;
-  const raw = memo2ResponseContent(envelope);
+  const candidate = answer?.candidates?.[0];
+  const rawReason = choice?.finish_reason ?? choice?.finishReason ?? candidate?.finishReason ?? candidate?.finish_reason ?? answer?.stop_reason ?? answer?.stopReason ?? (answer?.status === 'incomplete' ? answer?.incomplete_details?.reason : null);
+  const truncated = /^(?:length|max_tokens|max_output_tokens)$/i.test(String(rawReason ?? '').trim());
+  const raw = memo2ResponseContent(answer, { summary: true });
   const cleaned = cleanLines(raw);
   let parsed, salvaged = false, finalDropped = false;
   const lastLine = cleaned.split('\n').at(-1)?.trim() ?? '';

@@ -65,8 +65,23 @@ export function relationshipVersions(item) {
   add('',terse(item.latest,40));
   return variants;
 }
+function stripGluedBody(text) {
+  return String(text ?? '').replace(/(?:^|\s)经过\s*[:：][\s\S]*$/u, '').trim();
+}
+
+function dedupChainSteps(parts) {
+  const out = [];
+  for (const part of parts) {
+    const segs = stripGluedBody(part).split(/\s*(?:->|→)\s*/u).map(s => s.trim()).filter(Boolean);
+    for (const seg of segs) {
+      if (out.at(-1) !== seg) out.push(seg);
+    }
+  }
+  return out;
+}
+
 function cleanRelMilestone(row) {
-  const stage = relationshipStep(row,row.stage);
+  const stage = stripGluedBody(relationshipStep(row,row.stage));
   if (stage) return stage;
   let body = relationshipStep(row,row.description);
   return cleanClauseLine(body,42) || body;
@@ -97,14 +112,15 @@ function buildRelationshipChains(cards, activePeopleSet, canonical, roleWeightOf
     const ordered = g.rows.sort((x, y) => cardMaxFloor(x) - cardMaxFloor(y));
     const { last:latestRow, rows:milestones, durable } = relationshipWindow(ordered,5,retainedIds);
     if (!latestRow) continue;
-    const chainParts = [];
+    const rawParts = [];
     for (const row of milestones) {
       if (row === latestRow) continue;
       const label = durable(row) && row.description?.trim() ? relationshipStep(row,row.description) : cleanRelMilestone(row);
-      if (label && chainParts.at(-1) !== label) chainParts.push(label);
+      if (label) rawParts.push(label);
     }
+    const chainParts = dedupChainSteps(rawParts);
     const lastFloor = cardMaxFloor(latestRow);
-    const latestStage = relationshipStep(latestRow, latestRow.stage);
+    const latestStage = stripGluedBody(relationshipStep(latestRow, latestRow.stage));
     const latestBody = cleanRelLatest(latestRow);
     const latestDesc = latestStage && latestBody && !latestBody.includes(latestStage)
       ? `【${latestStage}】${latestBody}`
@@ -779,12 +795,13 @@ function asPast(fact) {
   return fact.replace(/正(?=在|住|留|等|睡|赶|前往)/gu, '当时');
 }
 
-export function projectBeat(c,cap,{chosenGuards,eligible,canonical,warmCutoff,isContradictedLater,retainsGuard,expansion}){
+export function projectBeat(c,cap,{chosenGuards,eligible,canonical,warmCutoff,isContradictedLater,retainsGuard,expansion,matchedTerms}){
   const infoGap=eventGap({card:c,infoGap:extractInfoGap(c),participants:c.participants,knownBy:extractKnownBy(c)},
     eligible,canonical,warmCutoff,cardMaxFloor,isContradictedLater,retainsGuard).split('；').filter(part=>part&&
     !chosenGuards.some(g=>g.required && (g.sourceClaim ?? g.text).includes(part)&&(!g.event||g.event.id===c.id||g.floor===cardMaxFloor(c))))
     .map(part => timeSpecific(part) ? '当时的情况：' + asPast(part) : part).join('；');
-    const excerpt = eventExcerpt(c, cap, expansion.rareQueryTerms, Math.floor(cap/2), Infinity);
+    const excerptTerms = matchedTerms?.length ? matchedTerms : expansion.rareQueryTerms;
+    const excerpt = eventExcerpt(c, cap, excerptTerms, Math.floor(cap/2), Infinity);
     const rawSteps = Array.isArray(c.evolutionSteps) ? c.evolutionSteps : compactEvolutionSteps(c.evolutionSteps);
     return {
       id:c.id, card:c, title:recordTitle(c),

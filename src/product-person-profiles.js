@@ -1,9 +1,13 @@
 import { stableStringify } from './utils.js';
 import { fieldLabel, sourceFloors } from './product-narrative.js';
-import { dictionaryQuery } from './product-dictionary.js';
+import { dictionaryQuery, sanitizePersonName } from './product-dictionary.js';
 
 export const factValue = record => Object.hasOwn(record,'to')?record.to:Object.hasOwn(record,'value')?record.value:record.newValue;
-export const factSubject = record => record.entity??record.entityId;
+export const factSubject = record => {
+  const raw = record?.entity ?? record?.entityId;
+  if (typeof raw !== 'string') return raw;
+  return sanitizePersonName(raw) || raw.split('\n')[0].trim();
+};
 export const factKey = record => record.fieldKey??record.field??record.key;
 
 const CASH_FIELD=/^(?:(日元|美元|人民币|港元|欧元|英镑|金币|银币|铜币))?(?:现金余额|现金持有量|持有现金|现金)$/u;

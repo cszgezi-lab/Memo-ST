@@ -126,7 +126,7 @@ const PERSISTED_KEYS = Object.freeze(DEFINITIONS.filter((definition) => definiti
 
 function validateDefinition(definition, value) {
   if (definition.auto && value == null) return null;
-  if(definition.key==='summaryPresets')return normalizePresets(value??'');
+  if(definition.key==='summaryPresets'){try{return normalizePresets(value??'');}catch{return '';}}
   if (definition.type === 'session-secret') return typeof value === 'string' ? value : '';
   if (definition.type === 'boolean') return Boolean(value);
   if (definition.type === 'integer') {
@@ -148,7 +148,8 @@ function validateDefinition(definition, value) {
 function normalizePresets(value){
   if(value==='')return '';
   const parsed=readSummaryPresets(value);
-  const original=JSON.parse(value).items;
+  const original=JSON.parse(value)?.items;
+  if(!Array.isArray(original))return JSON.stringify(parsed);
   return original.some((item,i)=>Object.hasOwn(item,'armor') || item.id==='default' && ['instructions','memo2Instructions'].some(k=>item[k] && item[k]!==parsed.items[i]?.[k]))?JSON.stringify(parsed):value;
 }
 

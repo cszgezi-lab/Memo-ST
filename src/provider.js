@@ -313,7 +313,7 @@ export async function parseProviderJson(response, { requireStatus = true, onMeta
     throw new SummaryResponseError('provider returned invalid JSON', {...jsonFailure(error,text,{...metadata,stage:'parse_envelope'}),...(allowStream?{protocolDrop:true}:{})});
   }
   if(chat!==false&&(chat||allowStream||gemini||value?.choices||value?.output_text!=null||Array.isArray(value?.output)||Array.isArray(value?.candidates)||value?.type==='message')){
-    const normalized=normalizeChatResponse(value);
+    const normalized=normalizeChatResponse(value,{summary});
     if(allowStream&&(!normalized?.choices?.length||!normalized.choices.some(c=>c?.message?.content?.trim()||c?.message?.tool_calls?.length))){
       throw new SummaryResponseError('empty model response',{reason:'stream_invalid',stage:'parse_envelope',protocolDrop:true});
     }
@@ -348,7 +348,8 @@ export class ProviderClient {
         const details = error.details ?? {};
         if (options.purpose === 'summary' && [400,422].includes(Number(details.status)) &&
             details.upstreamHint === 'output_limit' && limitKey) {
-          const lower = [32768,16384].find(value => value < current[limitKey]);
+          const reported = Number.isSafeInteger(details.upstreamLimit) && details.upstreamLimit >= 1024 && details.upstreamLimit < current[limitKey] ? details.upstreamLimit : null;
+          const lower = reported ?? [32768,16384,8192].find(value => value < current[limitKey]);
           if (!lower) throw error;
           current = {...current, [limitKey]:lower};
           continue;

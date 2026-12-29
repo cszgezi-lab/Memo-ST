@@ -3,8 +3,9 @@ import { tokenizeChinese } from './retrieval.js';
 export function stripNonStoryRpgBlocks(value, { extraExcludedTags = [], autoStripRpgBlocks = true, stripBilingual = true } = {}) {
   const tags = String(extraExcludedTags).split(/[,，\s]+/u).filter(tag => /^[\p{L}_][\p{L}\d_:.~-]{0,63}$/u.test(tag));
   const privateTags = ['think','thinking','analysis','reasoning','thought'];
-  const meta = autoStripRpgBlocks ? ['UpdateVariable','JSONPatch','status_current_variable','status_bar','mainline_status','pending_threads','action_choices','options','ooc','hud','summary'] : [];
-  const names = [...privateTags, ...meta, ...tags.map(tag => tag.replaceAll('.', '\\.'))].join('|');
+  const privateSuffix = autoStripRpgBlocks ? ['(?:[a-z0-9]+[_-])+think(?:ing)?'] : [];
+  const meta = autoStripRpgBlocks ? ['UpdateVariable','JSONPatch','status_current_variable','status_bar','mainline_status','pending_threads','action_choices','options','ooc','hud','summary','StatusPlaceHolderImpl','(?:[a-z0-9]+[_-])+hud','(?:[a-z0-9]+[_-])+status','(?:[a-z0-9]+[_-])+director','(?:[a-z0-9]+[_-])+recap','(?:[a-z0-9]+[_-])+check','(?:[a-z0-9]+[_-])+plan','(?:[a-z0-9]+[_-])+note','(?:[a-z0-9]+[_-])+report','(?:[a-z0-9]+[_-])+mind','(?:[a-z0-9]+[_-])+options','(?:[a-z0-9]+[_-])+quest','(?:[a-z0-9]+[_-])+tone','(?:[a-z0-9]+[_-])+typesetting_spec','(?:[a-z0-9]+[_-])+physiology','(?:[a-z0-9]+[_-])+weather','(?:[a-z0-9]+[_-])+battle_[a-z0-9_]+','(?:[a-z0-9]+[_-])+rpg_[a-z0-9_]+','(?:[a-z0-9]+[_-])+b\\d+_hit'] : [];
+  const names = [...privateTags, ...privateSuffix, ...meta, ...tags.map(tag => tag.replaceAll('.', '\\.'))].join('|');
   const marker = new RegExp('<(/?)(' + names + ')(?=[\\s/>])[^>]*>', 'giu');
   let result = '', cursor = 0;
   const stack = [];
@@ -16,7 +17,7 @@ export function stripNonStoryRpgBlocks(value, { extraExcludedTags = [], autoStri
       if (!match[0].endsWith('/>')) stack.push(name);
     } else if (stack.length) {
       if (stack.at(-1) === name) stack.pop();
-    } else if (privateTags.includes(name)) result = '';
+    } else if (privateTags.includes(name) || /_think(?:ing)?$/i.test(name)) result = '';
     cursor = match.index + match[0].length;
   }
   result += stack.length ? '' : text.slice(cursor);

@@ -104,7 +104,7 @@ export function upstreamErrorHint(value){
   const fields=errorLayers(value).flatMap(row=>[row.message,row.code,row.type,typeof row.error==='string'?row.error:null]);
   const text=fields.filter(v=>typeof v==='string').map(v=>v.slice(0,4096)).join(' ');
   if(/unsupported (?:parameter|argument)|unrecognized (?:request )?(?:argument|parameter)|unknown (?:parameter|argument)|(?:参数|字段).{0,12}(?:不支持|无法识别)/i.test(text))return 'unsupported_parameter';
-  if(/(?:max_tokens|max_completion_tokens).{0,100}(?:at most|maximum|less than|exceed)|(?:输出|回复).{0,12}(?:超限|超过)/i.test(text))return 'output_limit';
+  if(/(?:max_tokens|max_completion_tokens|max_output_tokens|maxOutputTokens).{0,100}(?:at most|maximum|less than|exceed)|(?:输出|回复).{0,12}(?:超限|超过)/i.test(text))return 'output_limit';
   if(/\b(?:content_filter|content_policy_violation|prohibited_content|safety_blocked|blocked by safety|blocked due to safety)\b|(?:内容|安全策略)(?:审查|过滤|拦截|违规)|因安全.{0,6}(?:拦截|阻止)/i.test(text))return 'content_blocked';
   if(/context_length_exceeded|maximum context length|context (?:window|length|limit).{0,40}(?:exceed|limit)|上下文.{0,12}(?:超限|超过)/i.test(text))return 'context_limit';
   if(/\b(?:timeout|timed out|deadline exceeded|DEADLINE_EXCEEDED)\b|(?:请求|上游|等待|连接)超时/i.test(text))return 'timeout';
@@ -112,7 +112,7 @@ export function upstreamErrorHint(value){
   if(/\b(?:ECONNRESET|connection reset|unexpected EOF|connection closed|socket hang up)\b|上游连接.{0,4}(?:断开|关闭|重置)/i.test(text))return 'connection_reset';
   return 'unknown';
 }
-const providerParams=new Set(['model','messages','max_tokens','max_completion_tokens','tools','tool_choice','response_format','temperature','top_p','stream']);
+const providerParams=new Set(['model','messages','max_tokens','max_completion_tokens','max_output_tokens','maxOutputTokens','tools','tool_choice','response_format','temperature','top_p','stream']);
 /** Numeric/enum evidence only: error messages may echo entire prompts or keys. */
 export function upstreamErrorContext(value){
   const layers=errorLayers(value),text=layers.flatMap(r=>[r.message,typeof r.error==='string'?r.error:'']).filter(x=>typeof x==='string').map(x=>x.slice(0,4096)).join(' ');

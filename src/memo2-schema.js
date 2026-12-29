@@ -6,13 +6,13 @@ import { localEvidence, continuityNotes } from './v4-ingest.js';
 import { sha256, clone } from './utils.js';
 import { cleanMemo2Prose } from './memo2-prose-cleaner.js';
 import { activeModules, moduleField, checkValue } from './product-custom-modules.js';
-import { parseFloorSpan, parseInlineList, sanitizeKeyDialogues, threadIds, validThreadId, priorityValue } from './memo2-yaml.js';
+import { parseFloorSpan, parseInlineList, sanitizeKeyDialogues, threadIds, validThreadId, priorityValue, cleanStoredFactValue, BOGUS_META_ATTR_KEY_RE } from './memo2-yaml.js';
 import { scopedGap } from './memo2-context.js';
 import { clipNarrative, clipItemList } from './memo2-render.js';
 import { anchorNarrative, sourceFloors, narrativeText, recordTitle } from './product-narrative.js';
 import { factKey, factValue } from './product-person-profiles.js';
 import { nameMentionAt } from './name-fold.js';
-import { isScenePerson } from './product-dictionary.js';
+import { isScenePerson, sanitizePersonName } from './product-dictionary.js';
 import { foldName } from './persona-identity.js';
 import { hasSpeechEvidence, factInstanceKey } from './memory-evidence.js';
 
@@ -1167,8 +1167,15 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
 
     const rolling = { K_CHRONICLE:cu.chronicle, K_VOICE:cu.voice };
     const attrEntries = cu.attributes && typeof cu.attributes === 'object' && !Array.isArray(cu.attributes)
-      ? Object.entries(cu.attributes).flatMap(([key, value]) =>
-        Array.isArray(value) ? value.map(entry => [key, entry]) : [[key, value]])
+      ? Object.entries(cu.attributes).flatMap(([key, value]) => {
+        if (!Array.isArray(value)) return [[key, value]];
+        const fk = facetKey(canonicalFieldLabel(String(key ?? '').trim()));
+        if (fk === 'K_CHRONICLE' || value.some(entry => entry && typeof entry === 'object')) {
+          return value.map(entry => [key, entry]);
+        }
+        const joined = value.map(entry => String(entry ?? '').trim()).filter(Boolean).join('；');
+        return joined ? [[key, joined]] : [];
+      })
       : [];
     for (const [rawField, rawVal] of attrEntries) {
       const field = canonicalFieldLabel(String(rawField ?? '').trim());
@@ -1245,7 +1252,14 @@ export function memo2ToDraftBundle(parsed, { sourceMessages = [], evidence = loc
           else if (full.length > prevNodes.length) base = full;
           else base = prevNodes;
           const seen = new Set(base.map(n => n.text));
-          const extra = chronicleNodes(cu.chronicleAppend).filter(n => !seen.has(n.text)).slice(0, 5);
+          const stagedDelta = base === prevNodes && Array.isArray(rolling[key]) && full.length > 0 && full.length <= 3
+            ? full.filter(n => /^\[[^\]]+\]/u.test(n.text) && !seen.has(n.text) && !prevNodes.some(p => p.text.slice(0, 8) === n.text.slice(0, 8)))
+            : [];
+          const extra = [...stagedDelta, ...chronicleNodes(cu.chronicleAppend)].filter(n => {
+            if (seen.has(n.text)) return false;
+            seen.add(n.text);
+            return true;
+          }).slice(0, 5);
           nodes = [...base, ...extra];
           to = nodes.map(n => n.text).join('\n');
         } else {
@@ -1607,10 +1621,11 @@ export function projectCharacterFacts(factCards, { query = '', limit = 6, asOf, 
     || a.floor - b.floor || Number(a.live) - Number(b.live) || (a.card.rev ?? 0) - (b.card.rev ?? 0));
   for (const { card, floor, live } of ordered) {
     let rawLabel = String(card.raw_field ?? card.fieldLabel ?? factKey(card) ?? '').trim();
-    if (!rawLabel) continue;
+    if (!rawLabel || BOGUS_META_ATTR_KEY_RE.test(rawLabel)) continue;
     const op = itemOp(card);
     const transfer = Boolean(card.item_id && CUSTODY_START.has(op));
-    const entity = card.entity ?? card.subject ?? card.entityId;
+    const rawEntity = card.entity ?? card.subject ?? card.entityId;
+    const entity = typeof rawEntity === 'string' ? (sanitizePersonName(rawEntity) || rawEntity.split('\n')[0].trim()) : rawEntity;
     const holder = card.recipient ?? card.holder ?? card.custodian ?? (transfer ? card.to : entity);
     const changes = card.custody_changes ?? itemChanges;
     const custody = card.item_id && Array.isArray(changes) && changes.some(c => c?.item_id === card.item_id)
@@ -1621,7 +1636,8 @@ export function projectCharacterFacts(factCards, { query = '', limit = 6, asOf, 
     const isChronicle=facetKey(rawLabel)==='K_CHRONICLE';
     const savedNodes=isChronicle ? chronicleNodes(card.chronicleNodes) : [];
     const nodes=isChronicle ? (savedNodes.length && savedNodes.map(n=>n.text).join('\n')===factValue(card) ? savedNodes : chronicleNodes(factValue(card))) : null;
-    const rawValue = nodes ? nodes.map(n=>n.text).join('\n') : narrativeText(transfer ? card.item_name ?? card.value ?? card.name ?? card.item_id : factValue(card));
+    const rawText = nodes ? nodes.map(n=>n.text).join('\n') : narrativeText(transfer ? card.item_name ?? card.value ?? card.name ?? card.item_id : factValue(card));
+    const rawValue = isChronicle ? rawText : cleanStoredFactValue(rawText);
     let value = rawValue.trim();
     if (!remove && (noDelta(value) || op === 'NOOP' || op === 'UNCHANGED')) continue;
     if ((rawLabel.length > 18 || /(?:^|[^\d])\d{1,2}$/u.test(rawLabel)) && /^\d{2}(?:\D|$)/u.test(value)) {

@@ -15,6 +15,7 @@ import { resolveStarredFloors, isCardStarred } from './product-starred-floors.js
 import { buildEventDirectory, indexLocalBeats, selectColdDirectoryForRecall } from './memo2-directory.js';
 import { snipeRawFloorDetails } from './memo2-raw-sniper.js';
 import { buildEntityConceptGraph, expandConceptualQuery, prepareSceneAndQueryExpansion } from './memo2-recall-graph.js';
+import { extractSceneSignals, sceneBranches } from './product-recall-packing.js';
 import { buildActiveThreads, packActiveStateLanes,projectBeat,relationshipVersions } from './memo2-recall-active.js';
 
 export {buildEntityConceptGraph,expandConceptualQuery,buildActiveThreads};
@@ -147,6 +148,33 @@ export async function recallMemoryMemo2(cards, query, settings, {
     view,
   });
 
+  // Multi-turn main-scene cast continuity: if the latest short slice had no non-player character
+  // (e.g. long >2k reply ending in pronouns/first-person POV, or short continuation turn),
+  // scan the cleaned main-scene prose of the prior 1-2 assistant turns (stopping at scene breaks).
+  const playerFold = foldName(cleanPlayer);
+  const hasNonPlayerPresent = [...presentPeople].some(p => p && p !== playerFold);
+  if (!hasNonPlayerPresent && Array.isArray(liveChat) && liveChat.length >= 2) {
+    const sceneBreakRe = /(?:次日|第二天|隔天|数日后|几天后|一周后|回到家中|抵达.+后|告别后|分别后|转场|镜头切)/u;
+    let scannedTurns = 0;
+    for (let i = liveChat.length - 1; i >= Math.max(0, liveChat.length - 6) && scannedTurns < 2; i--) {
+      const m = liveChat[i];
+      if (!m || m.is_hidden || m.hidden || m.is_system || m.role === 'system' || m.is_user || m.role === 'user') continue;
+      scannedTurns++;
+      const [mainRaw] = sceneBranches(String(m.mes ?? m.text ?? m.content ?? ''));
+      const mainProse = extractCleanNarrativeText(mainRaw, settings);
+      if (!mainProse) continue;
+      const recovered = extractSceneSignals(mainProse, lexicon, [], cleanedFocusQuery);
+      for (const name of recovered.presentPeople ?? []) {
+        const k = foldName(canonical(name));
+        if (!k || k === playerFold || casualPeople.has(k)) continue;
+        presentPeople.add(k);
+        activePeople.add(k);
+      }
+      if ([...presentPeople].some(p => p && p !== playerFold)) break;
+      if (sceneBreakRe.test(mainProse.slice(-600))) break;
+    }
+  }
+
   const budgets=memo2Budgets(settings,includeDirectory);
   const {activeStateBudget,directoryBudget,envelope}=budgets;
   const remote = new Set();
@@ -223,7 +251,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     ? String(prevLiveMsg.mes ?? prevLiveMsg.text ?? prevLiveMsg.content ?? '')
     : '';
   const latestSceneTurn = rawPrevTurn
-    ? extractCleanNarrativeText(rawPrevTurn.split(/【平行线[｜|]/u)[0].replace(/<parallel_line\b[^>]*>[\s\S]*?(?:<\/parallel_line\s*>|$)/giu, ' '), settings).slice(-900)
+    ? extractCleanNarrativeText(rawPrevTurn.split(/【平行线[｜|]/u)[0].replace(/<((?:[a-z0-9]+_)?parallel(?:_line)?)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu, ' '), settings).slice(-900)
     : cleanedScene.slice(-600);
   expansion.player=stage.player;
   expansion.scene=cleanedScene;
@@ -261,7 +289,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     atoms.push({key,id,full,small,required,elasticBurst});
   };
   for(const g of guards)add('epistemicGuards',g.id,g,g.required,g.clue?{...g,clue:null}:null);
-  const quote=settings.rawDetailSniperEnabled===false?null:quoteBacktrack(inv,ordered,stage,cleanedFocusQuery,liveChat,settings.storyDate,canonical,settings.excludedTags);
+  const quote=settings.rawDetailSniperEnabled===false?null:quoteBacktrack(inv,ordered,stage,cleanedFocusQuery,liveChat,settings.storyDate||sceneTime,canonical,settings.excludedTags);
   if(quote)add('rawDetailSnippets','quote:'+quote.floor,quote,true);
   for (const recorded of state.threads) {
     const newer = liveChat && Number.isFinite(recorded.floor) && recorded.floor < liveChat.length - 2;
@@ -370,7 +398,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     rawEvidence.add(key);
     add('rawDetailSnippets', id, snippet);
   }
-  const selected=[],seen=new Set(),priorityIds=new Set(guards.filter(g=>g.required).map(g=>g.event?.id).filter(Boolean));
+  const selected=[],seen=new Set(),seenRoots=new Set(),seenTitles=new Set(),chosenByRoot=new Map(),priorityIds=new Set(guards.filter(g=>g.required).map(g=>g.event?.id).filter(Boolean));
   const recentIds=new Set(recent.map(c=>c.id));
   function scopeKnowledge(item) {
     const card = item.card;
@@ -411,11 +439,39 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const usedNotes = new Set();
   const choose=(x,mandatory=false)=>{
     const c=x.n.c;
+    const rootKey = inv.roots.get(x.n.id) ?? c.eventKey ?? c.id;
+    const titleKey = foldName(c.title || '');
     if(seen.has(c.id) || visibleEcho(x.n))return;
-    seen.add(c.id);selected.push(x);
+    const hitTerms = matches(x.n.body).slice().sort((a,b) => b.length - a.length);
+    if (!c.pinned && (seenRoots.has(rootKey) || (titleKey && seenTitles.has(titleKey)))) {
+      const existing = chosenByRoot.get(rootKey) ?? (titleKey ? chosenByRoot.get('t:' + titleKey) : null);
+      if (existing && hitTerms.length) {
+        const curFold = foldName(existing.full?.body || existing.full?.summary || '');
+        const missing = hitTerms.filter(t => t.length >= 2 && !curFold.includes(t));
+        const rawDesc = String(c.description || c.text || c.content || c.recallSummary || '').trim();
+        if (missing.length && rawDesc) {
+          const snippet = anchorStoryTime(clipNarrative(rawDesc, 160, { matchedTerms: missing }));
+          if (snippet && !curFold.includes(foldName(snippet))) {
+            seen.add(c.id);
+            const prefix = '相关早先节点：';
+            for (const variant of ['full', 'small']) {
+              if (!existing[variant]) continue;
+              const field = existing.key === 'warmMacros' ? 'summary' : 'body';
+              const prevText = String(existing[variant][field] || '');
+              const addPiece = variant === 'small' ? clipNarrative(snippet, 96, { matchedTerms: missing }) : snippet;
+              if (!foldName(prevText).includes(foldName(missing[0]))) {
+                existing[variant] = { ...existing[variant], [field]: [prevText, prefix + addPiece].filter(Boolean).join('\n') };
+              }
+            }
+          }
+        }
+      }
+      return;
+    }
+    seen.add(c.id);seenRoots.add(rootKey);if(titleKey)seenTitles.add(titleKey);selected.push(x);
     const hot=c.last>=hotCutoff,active=recentIds.has(c.id);
     const key=hot?'hotMicros':'coldItems';
-    const item = anchorNarrative(projectBeat(c,c.pinned ? 1200 : 650,projection));
+    const item = anchorNarrative(projectBeat(c,c.pinned ? 1200 : 650,{...projection, matchedTerms: hitTerms}));
     if (item.evolutionSteps) item.evolutionSteps = item.evolutionSteps.map(anchorStoryTime);
     if (liveChat && c.last < liveChat.length - 2) {
       if (item.status) item.status = '记录时' + item.status;
@@ -446,11 +502,17 @@ export async function recallMemoryMemo2(cards, query, settings, {
     if (!directRecall && !c.pinned && item.keyDialogues?.length) {
       item.keyDialogues = item.keyDialogues.filter(line => !sceneText.includes(foldName(line.text ?? line)));
     }
-    const small={...item,body:clipNarrative(item.body,120),evolutionSteps:[],keyDialogues:item.keyDialogues?.slice(0,1)};
+    const clipOpts = hitTerms.length ? { matchedTerms: hitTerms } : {};
+    const small={...item,body:clipNarrative(item.body,120,clipOpts),evolutionSteps:[],keyDialogues:item.keyDialogues?.slice(0,1)};
     if(active&&!hot&&!c.pinned&&!mandatory&&x.tier>=2){
-      const summary=clipNarrative(item.body||item.title,96);
-      add('warmMacros',c.id,{...item,summary,cardIds:[c.id]},false,{...item,summary:clipNarrative(summary,32),cardIds:[c.id]});
+      const summary=clipNarrative(item.body||item.title,96,clipOpts);
+      add('warmMacros',c.id,{...item,summary,cardIds:[c.id]},false,{...item,summary:clipNarrative(summary,32,clipOpts),cardIds:[c.id]});
     }else add(key,c.id,item,mandatory,small);
+    const atom = atoms.at(-1);
+    if (atom) {
+      chosenByRoot.set(rootKey, atom);
+      if (titleKey) chosenByRoot.set('t:' + titleKey, atom);
+    }
   };
   const foldedQuery = foldName(cleanedFocusQuery);
   const exact = ordered.filter(({n}) => {
@@ -505,9 +567,37 @@ export async function recallMemoryMemo2(cards, query, settings, {
     }
   }
   for (const {row} of continuityByActor.values()) choose(row,true);
+  const nonPlayerStageSet = new Set([...presentPeople, ...stage.explicit].filter(p => p && p !== stage.player));
+  const rareTermLimit = Math.max(3, Math.ceil(Math.sqrt(Math.max(1, inv.deltas.length))));
+  const strictRareLimit = Math.min(6, Math.max(2, Math.ceil(Math.sqrt(Math.max(1, inv.deltas.length)) / 2)));
+  const termDfCache = new Map();
+  const termBodyDf = term => {
+    if (termDfCache.has(term)) return termDfCache.get(term);
+    let count = 0;
+    for (const node of inv.searchableNodes) {
+      if (node.type === 'BEAT' && node.body.includes(term) && ++count > rareTermLimit) break;
+    }
+    termDfCache.set(term, count);
+    return count;
+  };
+  const isRareTerm = term => {
+    const df = termBodyDf(term);
+    if (df < 1) return false;
+    if (term.length >= 3) {
+      const objRefs = inv.post.get('o' + term);
+      if (objRefs?.length && objRefs.length <= rareTermLimit && df <= rareTermLimit) return true;
+      const titleRefs = inv.post.get('t' + term);
+      if (titleRefs?.length && titleRefs.length <= strictRareLimit && df <= strictRareLimit) return true;
+      return df <= Math.min(3, strictRareLimit);
+    }
+    const objRefs = inv.post.get('o' + term);
+    return Boolean(objRefs?.length && objRefs.length <= 2 && df <= 2);
+  };
+  const hasRareTermMatch = node => matches(node.body).some(isRareTerm);
   const confirmed=x=>x.r.has('scene')||x.discovered||x.r.has('discovery')||x.r.has('star')||x.r.has('arc')||matches(x.n.body).length||
     sceneLink(x.n)||(x.r.has('act') || x.r.has('intent')) && (sceneActor(x.n) || !stage.explicit.size && !presentPeople.size && x.n.actions.length);
-  const candidates=ordered.filter(x=>(confirmed(x)||x.r.has('comp')||x.r.has('pair')&&sceneLink(x.n))&&(!x.n.people.some(p=>casualPeople.has(p))||x.r.has('object')||x.r.has('arc')||x.r.has('scene')));
+  const stageRelevant = x => !nonPlayerStageSet.size || x.stageHit >= 2 || (x.stageHit >= 1 && x.n.people.some(p => stage.explicit.has(p) && p !== stage.player)) || x.r.has('arc') || x.r.has('echo') || x.discovered || x.n.c.pinned || x.rareHit > 0 || hasRareTermMatch(x.n);
+  const candidates=ordered.filter(x=>(confirmed(x)||x.r.has('comp')||x.r.has('pair')&&sceneLink(x.n))&&stageRelevant(x)&&(!x.n.people.some(p=>casualPeople.has(p))||x.r.has('object')||x.r.has('arc')||x.r.has('scene')));
   for(const x of ordered)if(request.origins.has(x.n.id))choose(x);
   const top=candidates[0];
   if(top)choose(top,top.tier===0||top.discovered||top.r.has('object'));
@@ -647,7 +737,11 @@ export async function recallMemoryMemo2(cards, query, settings, {
   };
   for (const p of presentPeople) pushChronCand(p, 'present', '在场');
   for (const p of stage.explicit) pushChronCand(p, 'queried', '提及');
-  for (const p of parallelPeople) pushChronCand(p, 'parallel', '平行线，不在主场景');
+  const parallelSorted = [...parallelPeople]
+    .filter(p => p && p !== stage.player && !playerPlaceholder.test(p) && !casualPeople.has(p) && state.roleWeightOf(p) >= 3)
+    .sort((a, b) => state.roleWeightOf(b) - state.roleWeightOf(a) || String(a).localeCompare(String(b)))
+    .slice(0, 2);
+  for (const p of parallelSorted) pushChronCand(p, 'parallel', '平行线，不在主场景');
   const sceneRank = k => k === 'present' ? 3 : k === 'queried' ? 2 : 1;
   chronicleCandidates.sort((a, b) =>
     sceneRank(b.sceneKind) - sceneRank(a.sceneKind)
@@ -974,9 +1068,9 @@ export async function recallMemoryMemo2(cards, query, settings, {
   for(const [i,line] of coldDirectory.lines.entries())add('coldDirectoryLines','dir:'+i,line);
   if (!selected.length && !quote && !rawEvidence.size) {
     const continuity = ordered.find(row => !visibleEcho(row.n) && sceneActor(row.n) && row.n.last >= warmCutoff)
-      ?? ordered.find(row => !visibleEcho(row.n) && row.n.last >= hotCutoff && !row.n.people.some(person => casualPeople.has(person)));
+      ?? (!nonPlayerStageSet.size ? ordered.find(row => !visibleEcho(row.n) && row.n.last >= hotCutoff && !row.n.people.some(person => casualPeople.has(person))) : null);
     if (continuity) choose(continuity);
-    else {
+    else if (!nonPlayerStageSet.size) {
       const lastBeat = ordered.find(row => !visibleEcho(row.n) && !row.n.people.some(person => casualPeople.has(person)));
       if (lastBeat) choose(lastBeat);
     }

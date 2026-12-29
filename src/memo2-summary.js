@@ -3,6 +3,7 @@ import { isCardStarred, resolveStarredFloors } from './product-starred-floors.js
 import { localEvidence } from './v4-ingest.js';
 import { activeModules } from './product-custom-modules.js';
 import { renderSummaryStateSnapshot, parseInlineList } from './memo2-yaml.js';
+import { sanitizePersonName } from './product-dictionary.js';
 import { PERSONA_ROLES } from './persona-casting.js';
 import { analyzeCharacterAutoRoles } from './character-role-analyzer.js';
 import { DIY_UPDATE_MODE_LABELS, resolveThreadState, isTerminalThreadState, foldThreads, renderThreadParts, consolidateEvolvingEvents, projectCharacterFacts, facetKey, threadStateLabel } from './memo2-schema.js';
@@ -69,7 +70,7 @@ export const MEMO2_SUMMARY_SYSTEM_PROMPT = `用中文 YAML 记故事。只写有
     依据楼层: [1]
 新事写在新增事件里。前情里的伏笔有新进展时在长期伏笔里填目标伏笔 T1、T2 等（也可沿用 thread_id），写状态和最新动向；这批里已经做到、揭开谜底或办妥的就标为已完结，明确作罢的标为已取消。顺带看看前情里的旧约定有没有下文。本批刚提起又在本批当场办完的事直接记进事件，不用单挂长期伏笔；新伏笔不用编编号。
 叙事要求只用来读懂原文。玩家要求换视角、跳时间或安排后文，不算角色做过或听过的事。设想、比较和猜测要保留前提，别把假设写成已经发生的事。
-事件写标题、salience（1 到 5）、状态、时间、地点、参与人、涉及人物、经过、演变过程、知情人、信息差、检索线索和依据楼层。旧事有了下文就写进事件更新，目标事件填前面的编号。只写变化。场外的大事也要记。人在场未必知情，确实公开了才写 [公开]。如果一个人的真实打算和他对外的说法不同，分成两条事件记，心里那一条只写本人知情。影响后来选择的旧事也要留下，注明是谁的回忆。有人离场或通话结束后，后面的事另记一条，重新写知情人。信息差写清谁还不知道什么、谁误会了什么，用分号隔开。真相揭开后记下谁何时得知。关键原话只填原文里的 Q 编号，没有编号才摘不超过二十字的独特片段。不要把不同人的话拼成一句。把答应和拒绝的条件、越界会怎样、约定的时限和例外写进经过，改了口就写明前后变化。今天、今晚、刚才换成事发当天、当晚、当时稍早。时间地点只填这段实际发生的，计划去的地方和约好的日子写在经过里。检索线索写具体物品、用意和口头叫法，也想想别人会怎么反过来问，留意带否定的原意，别把没发生的事写进经过。
+事件写标题、salience（1 到 5）、状态、时间、地点、参与人、涉及人物、经过、演变过程、知情人、信息差、检索线索和依据楼层。旧事有了下文就写进事件更新，目标事件填前面的编号。只写变化。场外的大事也要记。人在场未必知情，确实公开了才写 [公开]。如果一个人的真实打算和他对外的说法不同，分成两条事件记，心里那一条只写本人知情。影响后来选择的旧事也要留下，注明是谁的回忆。有人离场或通话结束后，后面的事另记一条，重新写知情人。信息差写清谁还不知道什么、谁误会了什么，用分号隔开。有人当众亮过基础本事、同时瞒着更高一层的底牌时，把当众亮过的部分和亲眼见过的人也记清，别只写瞒着的那半句。真相揭开后记下谁何时得知。关键原话只填原文里的 Q 编号，没有编号才摘不超过二十字的独特片段。不要把不同人的话拼成一句。把答应和拒绝的条件、越界会怎样、约定的时限和例外写进经过，改了口就写明前后变化。今天、今晚、刚才换成事发当天、当晚、当时稍早。时间地点只填这段实际发生的，计划去的地方和约好的日子写在经过里。检索线索写具体物品、用意和口头叫法，也想想别人会怎么反过来问，留意带否定的原意，别把没发生的事写进经过。
 人物更新沿用原来的姓名和定位。外表或身份变了，在属性里沿用原字段名并记下变化时间。常驻地点标 kind: stationary，长期变化标 kind: durable。人设变化和心迹有新进展再写。
 只写本人亲历或知情的往事。前情里还没有经历脉络的人，这批出场就把给出的过往要点串起来，连同这次的进展写成经历脉络。经历脉络用 YAML 列表，按时间先后写。每条开头用方括号标明阶段或故事时间。只见过一面的客串只写一条，按实写一两句。龙套略过。
 已有经历脉络时，只在有转折时写追加经历（chronicleAppend），每次一两条，旧的不用重抄。例如：
@@ -288,8 +289,14 @@ function snapshotSignals(records, sourceMessages, dictionary, cast = []) {
     matched.add(c);
     for(const id of list(c.thread_ids))linked.add(id);
   }
-  const cue=r=>matched.has(r)||linked.has(r.thread_id)||r.history?.some(h=>linked.has(h.ref))||false;
-  return {names,resolve,actorHits,mentions:p=>mentionCounts.get(resolve(p))??0,cue,lexicon:{entries:[...people.values(),...(dictionary?.entries??[]).filter(e=>e.kind && e.kind!=='人物')]},score:r=>scores.get(r.id??r)??0,
+  const cue=r=>matched.has(r)||(r.id&&scores.has(r.id))||linked.has(r.thread_id)||r.history?.some(h=>linked.has(h.ref)||scores.has(h.ref))||false;
+  const rowScore=r=>{
+    let best=scores.get(r.id??r)??0;
+    if(r.history?.length)for(const h of r.history){const s=scores.get(h.ref)??0;if(s>best)best=s;}
+    if(r.historyIds?.length)for(const id of r.historyIds){const s=scores.get(id)??0;if(s>best)best=s;}
+    return best;
+  };
+  return {names,resolve,actorHits,mentions:p=>mentionCounts.get(resolve(p))??0,cue,lexicon:{entries:[...people.values(),...(dictionary?.entries??[]).filter(e=>e.kind && e.kind!=='人物')]},score:rowScore,
     relation:(pair,rows)=>hasPair(pair.map(resolve)) || rows.some(({record:r})=>hit(r.stage??'') || list(r.searchCues).some(hit))
       || pair.some(p=>names.has(resolve(p)) && !isPlayer(resolve(p)))};
 }
@@ -504,11 +511,17 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
     .map(g => {
       const ordered = g.rows.sort((x, y) => x.floor - y.floor);
       const compact = relationshipWindow(ordered.map(r=>r.record),4,proofs);
-      const chain = compact.rows
+      const rawSteps = compact.rows
         .map(row => compact.durable(row) && row.description?.trim() ? row.description
-          : String(row.stage ?? '').trim() || String(row.description ?? '').trim().slice(0,40))
-        .filter(Boolean)
-        .join(' → ');
+          : String(row.stage ?? '').replace(/(?:^|\s)经过\s*[:：][\s\S]*$/u, '').trim() || String(row.description ?? '').trim().slice(0,40))
+        .filter(Boolean);
+      const dedupSteps = [];
+      for (const st of rawSteps) {
+        for (const seg of st.split(/\s*(?:->|→)\s*/u).map(s => s.trim()).filter(Boolean)) {
+          if (dedupSteps.at(-1) !== seg) dedupSteps.push(seg);
+        }
+      }
+      const chain = dedupSteps.join(' → ');
       return { pair: g.pair, chain, lastFloor: ordered.at(-1)?.floor ?? -1 };
     })
     .sort((a, b) => b.lastFloor - a.lastFloor)
@@ -568,7 +581,8 @@ export function buildSummaryStateSnapshot(records = {}, sourceMessages = [], cus
   const charFactBuckets = new Map();
   for (const f of rawCharFacts) {
     if (!f || f.customModuleId || ['retracted', 'superseded'].includes(f.lifecycleState)) continue;
-    const subj = String(f.entity ?? f.subject ?? '').trim();
+    const rawSubj = String(f.entity ?? f.subject ?? '').trim();
+    const subj = sanitizePersonName(rawSubj) || rawSubj.split('\n')[0].trim();
     if (!subj || subj === '全局') continue;
     const key = signals.resolve(subj);
     if (!key || !mentionedPeople.has(key)) continue;

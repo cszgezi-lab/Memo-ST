@@ -1,4 +1,4 @@
-import { normalizeChatResponse, stripThinking } from './provider-stream.js';
+import { normalizeChatResponse, stripThinking, checkSummaryEnvelope } from './provider-stream.js';
 import {SummaryResponseError,checkOutputEnvelope as checkMemo2Envelope,incompleteOutput as incompleteMemo2} from './errors.js';
 export const applySummaryArmor = payload => payload;
 const EXTERNAL_CARRIER_TOOLS = new Set([
@@ -44,7 +44,7 @@ export async function bufferMemo2Response(raw) {
   return { status: raw.status ?? raw.statusCode, body };
 }
 
-export function memo2ResponseContent(raw) {
+export function memo2ResponseContent(raw, { summary = false } = {}) {
   let value = raw;
   for (let level = 0; level < 8; level++) {
     if (typeof value === 'string') {
@@ -53,7 +53,7 @@ export function memo2ResponseContent(raw) {
       try { value = JSON.parse(trimmed); } catch { incompleteMemo2(); }
     }
     if (!value || typeof value !== 'object') incompleteMemo2();
-    checkMemo2Envelope(value);
+    checkSummaryEnvelope(value, summary);
     if (value.body != null) {
       if (value.ok === false || Number(value.status ?? value.statusCode) >= 400 || value.error) {
         throw new SummaryResponseError('provider_error', { stage: 'read_body', status: value.status ?? value.statusCode });
@@ -61,7 +61,7 @@ export function memo2ResponseContent(raw) {
       value = value.body;
       continue;
     }
-    if (value.output || value.choices || value.candidates || Array.isArray(value.content)) value = normalizeChatResponse(value);
+    if (value.output || value.choices || value.candidates || Array.isArray(value.content)) value = normalizeChatResponse(value, { summary });
     const choice = value.choices?.[0], candidate = value.candidates?.[0];
     const message = choice?.message ?? value.message;
     if (message?.tool_calls?.length) {
@@ -70,7 +70,7 @@ export function memo2ResponseContent(raw) {
       incompleteMemo2();
     }
     const content = message?.content ?? candidate?.content?.parts ?? choice?.text ?? value.output_text ?? value.content;
-    for (const part of [value, choice, candidate, message]) checkMemo2Envelope(part);
+    for (const part of [value, choice, candidate, message]) checkSummaryEnvelope(part, summary);
     if (Array.isArray(content)) for (const part of content) checkMemo2Envelope(part);
     if (value.ok === false || Number(value.status ?? value.statusCode) >= 400 || value.error) {
       throw new SummaryResponseError('provider_error', { stage: 'read_body', status: value.status ?? value.statusCode });

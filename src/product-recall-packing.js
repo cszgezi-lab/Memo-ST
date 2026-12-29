@@ -39,9 +39,14 @@ export function auxiliaryInjectionReason(payload){
 const HUD_KEY = /^(?:hp|mp|sp|xp|exp|lv|level|time|location|status|stamina|mana|时间|地点|位置|体力|灵力|状态|等级|生命|境界)\s*[:：=]\s*\S/iu;
 
 export function stripSceneHud(source) {
-  return String(source ?? '')
-    .replace(/<((?:[a-z0-9]+_)*hud)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, '\n')
-    .replace(/<(?:[a-z0-9]+_)*hud\b[^>]*>[\s\S]*$/iu, '')
+  let text = String(source ?? '')
+    .replace(/<((?:[a-z0-9]+[_-])*(?:hud|status|director|recap|check|plan|note|report|mind|options|quest|tone|typesetting_spec|physiology|weather|battle_[a-z0-9_]+|rpg_[a-z0-9_]+|b\d+_hit))\b[^>]*>[\s\S]*?<\/\1\s*>/giu, '\n')
+    .replace(/<(?:[a-z0-9]+[_-])*(?:hud|status|director|recap|check|plan|note|report|mind|options|quest|tone|typesetting_spec|physiology|weather|battle_[a-z0-9_]+|rpg_[a-z0-9_]+|b\d+_hit)\b[^>]*>[\s\S]*$/iu, '')
+    .replace(/<StatusPlaceHolderImpl\b[^>]*\/?>/giu, '\n');
+  if (/<\/(?:[a-z0-9]+[_-])*(?:hud|status|director|recap|check|plan|note|report|mind|options|quest|tone|typesetting_spec|physiology|weather|battle_[a-z0-9_]+|rpg_[a-z0-9_]+|b\d+_hit)\s*>/i.test(text)) {
+    text = text.replace(/^[\s\S]*?<\/(?:[a-z0-9]+[_-])*(?:hud|status|director|recap|check|plan|note|report|mind|options|quest|tone|typesetting_spec|physiology|weather|battle_[a-z0-9_]+|rpg_[a-z0-9_]+|b\d+_hit)\s*>/iu, '\n');
+  }
+  return text
     .split(/\r?\n/u).filter(line => {
       if (!/[|｜]/u.test(line) || /^\s*["'“「『〔]/u.test(line)) return true;
       const slots = line.split(/[|｜]/u).map(s => s.trim()).filter(Boolean);
@@ -82,7 +87,7 @@ export async function awaitRecallReady(app,pending=()=>false,limit=1500) {
 
 export function sceneBranches(value) {
   const [source,...branches] = String(value ?? '').split(SCENE_BRANCH);
-  const main = source.replace(/<parallel_line\b[^>]*>([\s\S]*?)(?:<\/parallel_line\s*>|$)/giu, (_,body) => {
+  const main = source.replace(/<((?:[a-z0-9]+_)?parallel(?:_line)?)\b[^>]*>([\s\S]*?)(?:<\/\1\s*>|$)/giu, (_,__,body) => {
     branches.push(body);
     return '\n';
   }).replace(/(?:^|\n)\s*【平行线[｜|][\s\S]*$/u, body => {
@@ -144,7 +149,8 @@ export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtracti
       clean(extractCleanNarrativeText(summary,settings)).slice(-500);
     const prose = clean(extractCleanNarrativeText(main,settings));
     const parts = branches.map(body=>clean(extractCleanNarrativeText(body,settings))).filter(Boolean);
-    return {summaryText,sceneContext:[prose.slice(-1400),...parts].join(SCENE_BRANCH),mainSceneProse:prose.slice(-1200)};
+    const windowedProse = prose.length > 2200 ? `${prose.slice(0, 700)}\n${prose.slice(-1500)}` : prose;
+    return {summaryText,sceneContext:[windowedProse,...parts].join(SCENE_BRANCH),mainSceneProse:prose.slice(-1200)};
   };
   if(!trusted&&!requestTurn){
     // Even when a preset wraps the user turn, recover sceneContext from the

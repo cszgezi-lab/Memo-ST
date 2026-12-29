@@ -12,8 +12,19 @@ function cleanName(value) {
 
 export function rosterData(raw = {}) {
   if (raw.version != null && raw.version !== 1) throw new Error('无法读取人物记录版本');
-  const directiveOverrides = { ...raw.directiveOverrides };
-  let castingOverrides = { ...raw.castingOverrides };
+  const directiveOverrides = {};
+  for (const [k, v] of Object.entries(raw.directiveOverrides ?? {})) {
+    const key = foldName(k);
+    if (!key) continue;
+    const list = [...new Set((Array.isArray(v) ? v : typeof v === 'string' ? v.split('\n') : []).map(s => String(s ?? '').trim()).filter(Boolean))];
+    if (list.length) directiveOverrides[key] = [...new Set([...(directiveOverrides[key] ?? []), ...list])];
+  }
+  let castingOverrides = {};
+  for (const [k, v] of Object.entries(raw.castingOverrides ?? {})) {
+    const key = foldName(k);
+    if (!key || !v) continue;
+    castingOverrides[key] = castingOverrides[key] ? applyPersonaCasting({ name: k, casting: v }, castingOverrides).casting : v;
+  }
   const people = [];
   for (const p of raw.people ?? raw.profiles ?? []) {
     if (!p?.name || p.deleted) continue;
@@ -141,7 +152,12 @@ export function createRosterStore(workspace, publish) {
       const key=foldName(cleanName(value));
       const list=[...new Set((Array.isArray(lines)?lines:String(lines).split('\n')).map(s=>String(s).trim()).filter(Boolean))];
       if (list.some(s=>s.length>400 || /<%|%>|<\/?script\b|\{\{(?!\s*(?:user|char)\s*\}\})|@@|\[\[.*_PERSONA:/i.test(s))) throw new Error('请用普通句子写下要求');
-      return update(data=>({...data,directiveOverrides:{...data.directiveOverrides,[key]:list}}));
+      return update(data=>{
+        const directiveOverrides={...data.directiveOverrides};
+        if (list.length) directiveOverrides[key]=list;
+        else delete directiveOverrides[key];
+        return {...data,directiveOverrides};
+      });
     },
     rename:(from,to,aliases)=>update(data=>renameRoster(data,from,to,aliases)),
     remove(value){

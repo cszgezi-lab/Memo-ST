@@ -143,24 +143,22 @@ export function packViews(atoms,render,target,burst,external='',reserved=0){
   }
   let text=emit();
   const ceiling=Math.max(1,target+burst-reserved);
-  if(estimateUnits(text)>ceiling){
-    let debt=estimateUnits(text)-ceiling+16;
-    for(let i=picked.length-1;i>=0 && debt>0;i--){
-      if(picked[i].key==='directives')continue;
-      const [x]=picked.splice(i,1);
-      debt-=x.units;
-      if(x.required)missing.push(x.id);
+  while (estimateUnits(text) > ceiling) {
+    let debt = estimateUnits(text) - ceiling + 16;
+    let popped = false;
+    for (const skipGuards of [true, false]) {
+      for (let i = picked.length - 1; i >= 0 && debt > 0; i--) {
+        if (picked[i].key === 'directives') continue;
+        if (skipGuards && picked[i].key === 'epistemicGuards') continue;
+        const [x] = picked.splice(i, 1);
+        debt -= Math.max(1, x.units);
+        if (x.required) missing.push(x.id);
+        popped = true;
+      }
+      if (popped) break;
     }
-    text=emit();
-  }
-  if(estimateUnits(text)>ceiling){
-    for(let i=picked.length-1;i>=0;i--){
-      const x=picked[i];
-      if(x.key==='directives')continue;
-      if(x.required)missing.push(x.id);
-      picked.splice(i,1);
-    }
-    text=emit();
+    if (!popped) break;
+    text = emit();
   }
   if(!picked.length&&estimateUnits(text)>ceiling)text='仅依当前对话。'.slice(0,ceiling);
   for(const x of picked)units[x.key]=(units[x.key]??0)+x.units;

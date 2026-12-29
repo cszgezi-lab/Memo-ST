@@ -212,7 +212,7 @@ function extractCandidateSniperTerms(cleanQuery, {
   // Gate 2 (DF Rarity Ceiling): count historical floor frequency & reject common/noisy terms!
   const searchableRows = getSearchableRows();
   const totalFloors = searchableRows.length;
-  const maxAllowedDf = Math.min(40, Math.floor(totalFloors * 0.05));
+  const maxAllowedDf = Math.max(1, Math.min(40, Math.floor(totalFloors * 0.05)));
 
   const scored = [];
   for (const cand of candidates.values()) {

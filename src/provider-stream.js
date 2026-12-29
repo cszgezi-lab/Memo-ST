@@ -97,14 +97,23 @@ function asChat(value,text,reason='stop',calls=[]){
   return {object:'chat.completion',...(value.model?{model:value.model}:{}),choices:[{index:0,message,finish_reason:calls.length?'tool_calls':reason}],...tokenUsage(value)};
 }
 
-export function normalizeChatResponse(value){
+const isTokenLimit=reason=>/^(?:length|max_tokens|max_output_tokens)$/i.test(String(reason??'').trim());
+export function checkSummaryEnvelope(value,summary){
+  if(!summary||!value||typeof value!=='object')return checkOutputEnvelope(value);
+  const copy={...value};
+  for(const k of ['finish_reason','finishReason','stop_reason','stopReason'])if(isTokenLimit(copy[k]))copy[k]=null;
+  if(copy.status==='incomplete'&&isTokenLimit(copy.incomplete_details?.reason)){copy.status=null;copy.incomplete_details=null;}
+  return checkOutputEnvelope(copy);
+}
+
+export function normalizeChatResponse(value,{summary=false}={}){
   if(typeof value==='string')return stripThinking(value);
   if(!value||typeof value!=='object')return value;
-  checkOutputEnvelope(value);
+  checkSummaryEnvelope(value,summary);
   if(value.error)upstream(value);
   if(Array.isArray(value.choices)&&value.choices.length){
     const choices=value.choices.map(choice=>{
-      checkOutputEnvelope(choice);
+      checkSummaryEnvelope(choice,summary);
       const m=choice?.message??(typeof choice?.text==='string'?{role:'assistant',content:choice.text}:null);
       if(!m||typeof m!=='object')return choice;
       checkOutputEnvelope(m);
@@ -116,36 +125,39 @@ export function normalizeChatResponse(value){
   if(Array.isArray(value.candidates)){
     if(value.candidates.length!==1)invalid();
     const candidate=value.candidates[0];
-    checkOutputEnvelope(candidate);
+    checkSummaryEnvelope(candidate,summary);
     checkOutputEnvelope(candidate?.content);
     const parts=candidate?.content?.parts??[];
     if(!Array.isArray(parts))invalid();
     const reason=candidate?.finishReason??candidate?.finish_reason;
-    if(reason&&!/^stop$/i.test(reason))incompleteOutput();
+    const truncated=summary&&isTokenLimit(reason);
+    if(reason&&!/^stop$/i.test(reason)&&!truncated)incompleteOutput();
     const calls=parts.filter(part=>!hidden(part)&&part?.functionCall).map(({functionCall:f},index)=>{
       if(!f.name||!f.args||typeof f.args!=='object'||Array.isArray(f.args))invalid();
       return {index,id:f.id??'gemini-call-'+index,type:'function',function:{name:f.name,arguments:JSON.stringify(f.args)}};
     });
-    return asChat(value,visible(parts),reason?'stop':null,calls);
+    return asChat(value,visible(parts),truncated?'length':reason?'stop':null,calls);
   }
   if(value.object==='response'||Array.isArray(value.output)||typeof value.output_text==='string'){
-    if(value.status&&value.status!=='completed')incompleteOutput();
+    const truncated=summary&&value.status==='incomplete'&&isTokenLimit(value.incomplete_details?.reason);
+    if(value.status&&value.status!=='completed'&&!truncated)incompleteOutput();
     const parts=(value.output??[]).map(item=>{
-      checkOutputEnvelope(item);
+      checkSummaryEnvelope(item,truncated);
       if(hidden(item))return '';
-      if(item?.status&&item.status!=='completed')incompleteOutput();
+      if(item?.status&&item.status!=='completed'&&!(truncated&&item.status==='incomplete'))incompleteOutput();
       return visible(item?.content??(item?.type==='output_text'?[item]:[]));
     }).join('');
     const top=typeof value.output_text==='string'?value.output_text:'';
     if(top&&parts&&stripThinking(top).trim()!==stripThinking(parts).trim())incompleteOutput();
-    return asChat(value,top||parts);
+    return asChat(value,top||parts,truncated?'length':'stop');
   }
   if(Array.isArray(value.content)||value.type==='message'||value.stop_reason!=null){
+    const truncated=summary&&isTokenLimit(value.stop_reason??value.stopReason);
     const calls=Array.isArray(value.content)?value.content.filter(p=>p?.type==='tool_use').map((p,index)=>{
       if(!p.name||!p.input||typeof p.input!=='object'||Array.isArray(p.input))invalid();
       return {index,id:p.id,type:'function',function:{name:p.name,arguments:JSON.stringify(p.input)}};
     }):[];
-    return asChat(value,visible(value.content),'stop',calls);
+    return asChat(value,visible(value.content),truncated?'length':'stop',calls);
   }
   if(typeof value.body==='string')return {...value,body:stripThinking(value.body)};
   if(typeof value.content==='string')return {...value,content:stripThinking(value.content)};
@@ -186,15 +198,28 @@ export function createChatEventStreamParser({allowUnmarkedJson=false,summary=fal
     if(!protocol)return false;
     if(chat||nativeStop||native&&native!==protocol)invalid();
     native=protocol;
-    checkOutputEnvelope(value.delta);
+    checkSummaryEnvelope(value.delta,summary);
     if(protocol==='responses'){
       const response=value.response;
-      checkOutputEnvelope(response);
+      checkSummaryEnvelope(response,summary);
       if(Array.isArray(value.item?.content))for(const part of value.item.content)checkOutputEnvelope(part);
       checkOutputEnvelope(value.item);
       checkOutputEnvelope(value.part);
       if(response?.error)upstream(response);
-      if(type==='response.incomplete'||type==='response.failed'||type==='response.cancelled')incompleteOutput();
+      if(type==='response.incomplete'){
+        if(summary&&isTokenLimit(response?.incomplete_details?.reason)){
+          const result=response?.output||response?.output_text?normalizeChatResponse({...response,object:'response'},{summary:true}):null;
+          const full=result?.choices?.[0]?.message?.content??'';
+          const seen=stripThinking([...responseParts.values()].join(''));
+          if(full||seen)content.push(full||seen);
+          usage=result?.usage??response?.usage??usage;
+          model=response?.model??model;
+          nativeStop=true;finish='length';
+          return true;
+        }
+        incompleteOutput();
+      }
+      if(type==='response.failed'||type==='response.cancelled')incompleteOutput();
       if(type.startsWith('response.refusal.'))incompleteOutput(true);
       const key=(value.output_index??0)+':'+(value.content_index??0);
       if(type==='response.output_text.delta'){
@@ -240,14 +265,18 @@ export function createChatEventStreamParser({allowUnmarkedJson=false,summary=fal
     }else if(type==='message_delta'){
       const reason=value.delta?.stop_reason;
       if(reason){
-        if(!['end_turn','stop_sequence','stop'].includes(reason)||blocks.size)invalid();
-        finish='stop';
+        if(summary&&isTokenLimit(reason)){
+          finish='length';
+        }else{
+          if(!['end_turn','stop_sequence','stop'].includes(reason)||blocks.size)invalid();
+          finish='stop';
+        }
       }
       if(value.usage)usage={...usage,...value.usage};
     }else if(type==='message_stop'){
-      if(blocks.size)dropped();
+      if(blocks.size&&finish!=='length')dropped();
       nativeStop=true;
-      finish='stop';
+      if(!finish)finish='stop';
     }
     return true;
   }

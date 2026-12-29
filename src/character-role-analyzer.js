@@ -20,6 +20,7 @@ import { foldName } from './persona-identity.js';
 import { PERSONA_ROLES, personaCasting, characterMemoryWeight } from './persona-casting.js';
 import { sourceFloors } from './product-narrative.js';
 import { explicitSubjectNames, factKey } from './product-person-profiles.js';
+import { sanitizePersonName } from './product-dictionary.js';
 import { consolidateEvolvingEvents } from './memo2-schema.js';
 
 const PRONOUN_NOISE_RE = /^(?:我|你|他|她|它|我们|你们|他们|她们|众人|全员|公开|所有人|大家|旁人|路人|未知|无|全局|user|assistant|system|narrator|旁白)$/iu;
@@ -60,7 +61,7 @@ function buildCanonicalResolver(dictionary = null) {
     }
   }
   return raw => {
-    const clean = String(raw ?? '').trim();
+    const clean = sanitizePersonName(String(raw ?? '').trim());
     if (!clean || PRONOUN_NOISE_RE.test(clean)) return '';
     return canonMap.get(foldName(clean)) ?? clean;
   };
@@ -78,7 +79,13 @@ export function analyzeCharacterAutoRoles(cardsOrRecords = [], {
   preparedEvents = null,
 } = {}) {
   const cleanPlayer = String(playerName ?? '').trim();
-  const ovSig = Object.entries(castingOverrides ?? {})
+  const normalizedOverrides = {};
+  for (const [k, v] of Object.entries(castingOverrides ?? {})) {
+    const fk = foldName(k);
+    if (!fk || !v) continue;
+    normalizedOverrides[fk] = v;
+  }
+  const ovSig = Object.entries(normalizedOverrides)
     .map(([k, v]) => `${k}:${v?.role ?? ''}:${v?.manual?.role ? 1 : 0}:${v?.playerControlled ? 1 : 0}`)
     .sort()
     .join('|');
@@ -87,7 +94,7 @@ export function analyzeCharacterAutoRoles(cardsOrRecords = [], {
 
   if (Array.isArray(cardsOrRecords)) {
     const hit = analysisMemo.get(cardsOrRecords);
-    if (hit && hit.sig === cacheSig) return hit.result;
+    if (hit && hit.sig === cacheSig && hit.dictionary === dictionary) return hit.result;
   }
 
   const cards = toFlatCards(cardsOrRecords).filter(c => c && !['retracted', 'superseded'].includes(c.lifecycleState));
@@ -258,7 +265,7 @@ function splitCleanActorNames(raw) {
   let autoCoreCount = 0;
 
   for (const item of scored) {
-    const savedRaw = castingOverrides?.[item.key];
+    const savedRaw = normalizedOverrides[item.key];
     const saved = savedRaw ? personaCasting(savedRaw) : null;
     const manualRoleLocked = Boolean(saved?.manual?.role && saved.role && saved.role !== 'unknown');
     const isPlayer = Boolean(
@@ -345,7 +352,7 @@ function splitCleanActorNames(raw) {
   }
 
   // Also preserve explicit manual overrides for characters created before any memory card exists
-  for (const [k, rawOv] of Object.entries(castingOverrides ?? {})) {
+  for (const [k, rawOv] of Object.entries(normalizedOverrides)) {
     if (result.has(k) || !rawOv) continue;
     const c = personaCasting(rawOv);
     if (c.role === 'unknown' && !c.playerControlled) continue;
@@ -365,7 +372,7 @@ function splitCleanActorNames(raw) {
   }
 
   if (Array.isArray(cardsOrRecords)) {
-    analysisMemo.set(cardsOrRecords, { sig: cacheSig, result });
+    analysisMemo.set(cardsOrRecords, { sig: cacheSig, dictionary, result });
   }
   return result;
 }

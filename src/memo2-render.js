@@ -69,7 +69,8 @@ function evidence(row) {
 function narrativePlan(text, options) {
   const spans = atoms(text);
   const base = evidence(options);
-  const terms = labels(options.matchedTerms);
+  const terms = [...new Set(labels(options.matchedTerms))].sort((a, b) => b.length - a.length);
+  const termsLower = terms.map(t => t.toLowerCase());
   const pin = Number.isInteger(options.pivot) ? options.pivot : options.pivot ? text.lastIndexOf(options.pivot) : -1;
   const beats = [];
   let cursor = 0;
@@ -90,11 +91,14 @@ function narrativePlan(text, options) {
     if (token) {
       while (beats[bi] && beats[bi].end <= lo) bi++;
       const beat = beats[bi]?.start < end ? beats[bi] : base;
+      const rawLower = raw.toLowerCase();
       const anchor = base.anchors.find(t => raw.includes(t)) ?? beat.anchors.find(t => raw.includes(t));
-      const term = terms.find(t => raw.includes(t));
+      const termIdx = termsLower.findIndex(t => rawLower.includes(t));
+      const term = termIdx >= 0 ? terms[termIdx] : '';
       const explicit = pin >= lo && pin < end;
-      const at = explicit ? pin - lo : anchor ? raw.indexOf(anchor) : term ? raw.indexOf(term) : -1;
-      const rank = (explicit ? 1024 : 0) + (anchor ? 512 : 0) + (term ? 256 : 0) +
+      const at = explicit ? pin - lo : anchor ? raw.indexOf(anchor) : termIdx >= 0 ? rawLower.indexOf(termsLower[termIdx]) : -1;
+      const termBonus = term ? (term.length >= 3 ? 384 : 256) : 0;
+      const rank = (explicit ? 1024 : 0) + (anchor ? 512 : 0) + termBonus +
         Number(beat.linked) * 128 + Number(beat.asymmetric) * 64 + Math.max(0, beat.weight - 2) * 8;
       const row = { i:rows.length, lo, end, at, rank, sentence, terminal, edge:first || terminal };
       if (seen.has(token)) {

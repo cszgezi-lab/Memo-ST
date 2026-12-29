@@ -100,21 +100,42 @@ export function quoteBacktrack(graph,ordered,stage,query,live,clock,canonical,ex
   if(!quoteIntent(query)||!live?.length)return null;
   const explicit=stage.explicit;
   if(stage.ambiguous.length&&!explicit.size)return null;
-  const prompt=query.replace(speech,'');
+  const rawQuotes=[...query.matchAll(speech)].map(x=>({full:x[0],text:x.slice(1).find(Boolean)??'',index:x.index}));
+  const isQuestionQuote=qObj=>{
+    if(quoteIntent(qObj.text)||/[?？]/.test(qObj.text))return true;
+    const before=query.slice(Math.max(0,qObj.index-24),qObj.index);
+    return /(?:我|自己).{0,16}(?:问|问道|说|说道|开口|追问|轻声|低声|叹道|笑道)[：:\s]*$/u.test(before)
+      &&!/(?:说过|讲过|提过|答应过|说过一句|那句|原话是|台词是)[：:\s]*$/u.test(before);
+  };
+  const literalSpans=rawQuotes.filter(qObj=>!isQuestionQuote(qObj));
+  let prompt=query;
+  for(const qObj of literalSpans)prompt=prompt.replace(qObj.full,'');
   const who=[...explicit].filter(p=>foldName(prompt).includes(p)||[...graph.aliases].some(([k,v])=>v.size===1&&v.has(p)&&foldName(prompt).includes(k)));
   if(!who.length)who.push(...explicit);
-  const self=stage.player&&/(?:我(?:跟|对|在|上|和|当|曾|前|说|的)|what did i\b|my (?:exact )?words)/iu.test(prompt);
+  const otherToMe=/(?:你|他|她|对方|人家).{0,10}(?:跟|对|向|朝)我(?:说|讲|提|答应|承诺|立下)/u.test(prompt);
+  const self=stage.player&&!otherToMe&&/(?:我(?:之前|上次|上回|当初|昨天|昨晚|前天|上周|以前|曾经|那次|那天)?(?:对.{0,8}|跟.{0,8}|向.{0,8})?说过|我(?:之前|上次|当初|昨天|上周)?(?:说的|讲的|答应的|承诺的|立下的|留下的)|what did i\b|my (?:exact )?words)/iu.test(prompt);
   const contextActors=who.slice();
-  if(self&&(/我(?:对|跟|在|上|曾|当|说|的)|what did i\b|my (?:exact )?words/iu.test(prompt)))who.splice(0,who.length,stage.player);
-  const date=dateKey(clock);
+  if(self)who.splice(0,who.length,stage.player);
+  let date=dateKey(clock);
+  if(date===null){
+    for(let i=live.length-1;i>=Math.max(0,live.length-8)&&date===null;i--){
+      if(visible(live[i]))date=dateKey(body(live[i]).slice(0,600));
+    }
+    if(date===null){
+      for(const row of ordered){
+        date=dateKey(row.n.c.temporal?.occurredAt??row.n.c.storyTime??row.n.c.time);
+        if(date!==null)break;
+      }
+    }
+  }
   const count=s=>Number(s)||({一:1,两:2,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10,one:1,two:2,three:3,four:4,five:5,six:6,seven:7})[s.toLowerCase()];
   const ago=prompt.match(/(\d+|[一两二三四五六七八九十]|one|two|three|four|five|six|seven)\s*(天前|周前|星期前|days? ago|weeks? ago)/iu);
   const offset=/前天|day before yesterday/i.test(prompt)?2:/昨晚|昨天|昨日|yesterday|last night/i.test(prompt)?1:ago?count(ago[1])*(/周|星期|week/i.test(ago[2])?7:1):null;
   const week=/上周|上星期|上个星期|last week/i.test(prompt);
-  if((week||offset!==null)&&date===null)return null;
-  const startOfWeek=date-((new Date(date).getUTCDay()+6)%7+7)*86400000;
-  const target=week?startOfWeek:offset===null?dateKey(prompt):date-offset*86400000;
-  const inRange=day=>target===null||day!==null&&day>=target&&day<target+(week?7:1)*86400000;
+  const startOfWeek=date===null?null:date-((new Date(date).getUTCDay()+6)%7+7)*86400000;
+  const target=date===null?dateKey(prompt):week?startOfWeek:offset===null?dateKey(prompt):date-offset*86400000;
+  let rangeRelaxed=false;
+  const inRange=day=>rangeRelaxed||target===null||day!==null&&day>=target&&day<target+(week?7:1)*86400000;
   const nth=prompt.match(/(?:倒数第|往前第|前)(\d+|[一两二三四五六七八九十])次|(\d+)(?:st|nd|rd|th)\s+(?:most recent|to last|last|previous)/iu);
   const ordinal=/上上次|上一次之前|前一次的前一次|time before last|second (?:most recent|to last)/iu.test(prompt)?2:nth?count(nth[1]??nth[2]):0;
   let allowed=null;
@@ -132,7 +153,7 @@ export function quoteBacktrack(graph,ordered,stage,query,live,clock,canonical,ex
     if(!interaction)return null;
     allowed=new Set(quoteFloors(interaction,live.length-1));
   }
-  const literal=[...query.matchAll(speech)].map(x=>x.slice(1).find(Boolean));
+  const literal=literalSpans.map(qObj=>qObj.text);
   const names=who.flatMap(p=>[p,...[...graph.aliases].filter(([,v])=>v.size===1&&v.has(p)).map(([k])=>k)]);
   const rows=new Map(), checked=new Set(),last=live.length-1;
   const custom=String(excludedTags).split(/[,，\s]+/u).filter(Boolean);
@@ -190,6 +211,18 @@ export function quoteBacktrack(graph,ordered,stage,query,live,clock,canonical,ex
     const n=graph.nodes.get(graph.dep.get(f)?.find(k=>k.startsWith('BEAT:')));
     const hit=inspect(f,n,false);if(hit)return hit;
   }
+  if(structured)return structured;
+  if(week&&who.length&&!rangeRelaxed){
+    rangeRelaxed=true;
+    for(const {n} of rowsByTime)if(graph.spans.has(n.ref))for(const f of quoteFloors(n,last)){
+      const hit=inspect(f,n,true);if(hit)return hit;
+    }
+    for(let f=last;f>=0;f--){
+      if(allowed&&!allowed.has(f))continue;
+      const n=graph.nodes.get(graph.dep.get(f)?.find(k=>k.startsWith('BEAT:')));
+      const hit=inspect(f,n,false);if(hit)return hit;
+    }
+  }
   return null;
 }
 export function lineage(g,selected){
@@ -216,7 +249,7 @@ export function liveChanges(live,scene,through,topics,settings){
   if(floor<=through||!visible(m)||m.is_user||m.role==='user')return;
   const raw=body(m);
   const suffix=scene.split('\u2029')[0].replace(/\s+/gu,' ');
-  const main = raw.split(/【平行线[｜|]/u)[0].replace(/<(parallel_line|summary|thinking|think|analysis|reasoning|thought|ooc|options|action_choices|pending_threads|UpdateVariable|JSONPatch|status_bar|mainline_status)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu,' ');
+  const main = raw.split(/【平行线[｜|]/u)[0].replace(/<((?:[a-z0-9]+[_-])?parallel(?:_line)?|summary|thinking|think|analysis|reasoning|thought|ooc|options|action_choices|pending_threads|UpdateVariable|JSONPatch|status_bar|mainline_status|(?:[a-z0-9]+[_-])+(?:hud|status|director|recap|check|plan|note|report|mind|options|quest|tone|typesetting_spec|physiology|weather|battle_[a-z0-9_]+|rpg_[a-z0-9_]+|b\d+_hit|think(?:ing)?))\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu,' ');
   const clauses=suffix.split(/(?<=[。！？；!?」”])\s*/u).map(s=>s.trim()).filter(s=>s.length>=8&&s.length<=180&&main.includes(s)&&!/[<>|｜]/.test(s));
   const transitions=/刚|仍|尚|只剩|已经|却|忽然|不再|正要|准备|刚才|与此同时|此时|正在|刚刚|还没|暂时|突然|还在|等着|停下|答应|决定|变化|发现|响起|靠近|抬起|移到|离开|打算|打开|收起|落在|刚好|此刻|正好|始终|突然间|还未|now |still |just |waiting|no longer/iu;
   const picked=[];

@@ -1,4 +1,4 @@
-import { addressStem, addressedSurnames, personLexicon } from './product-dictionary.js';
+import { addressStem, addressedSurnames, personLexicon, sanitizePersonName } from './product-dictionary.js';
 import { foldName } from './persona-identity.js';
 import { sourceFloors, FloorDependencies } from './product-narrative.js';
 
@@ -108,11 +108,13 @@ export function materialize(cards,events,beats,open,lexicon,canonical) {
     }
   }
   const resolvePerson = value => {
-    const key = norm(value);
+    const cleaned = typeof value === 'string' ? (sanitizePersonName(value) || value.split('\n')[0].trim()) : value;
+    const key = norm(cleaned);
+    if (!key) return '';
     if (aliasesByName.has(key)) return aliasesByName.get(key) ?? key;
-    const stem = addressStem(value);
+    const stem = addressStem(cleaned);
     if (stem !== key && surnames.get(stem)?.size === 1) return surnames.get(stem).values().next().value;
-    return aliasesByName.get(stem) ?? norm(canonical(value));
+    return aliasesByName.get(stem) ?? norm(canonical(cleaned));
   };
   const identities=new Map();
   const identify=v=>{
@@ -174,7 +176,8 @@ export function materialize(cards,events,beats,open,lexicon,canonical) {
   }
   for(const entry of resolved.entries??[])if(!entry.disabled&&entry.kind==='人物'){
     const name=norm(entry.name);
-    for(const a of [name,...list(entry.aliases),...list(entry.ambiguous),...(/^\p{Script=Han}{3,}$/u.test(name)?[name.slice(-2)]:String(entry.name).split(/[-_ ·・]/u))]){
+    const parts=/^\p{Script=Han}+$/u.test(name)?[]:String(entry.name).split(/[-_ ·・•]/u).filter(p=>p.length>=2&&!entry.ambiguous?.some(x=>norm(x)===norm(p)));
+    for(const a of [name,...list(entry.aliases),...parts]){
       const k=norm(a);if(k.length<2)continue;
       if(!aliases.has(k))aliases.set(k,new Set());
       aliases.get(k).add(name);
@@ -188,7 +191,7 @@ export function materialize(cards,events,beats,open,lexicon,canonical) {
   function indexBeat(b){
     const id=b.id;
     if(!roots.has(id)){
-      const root=b.timelineId??id;
+      const root=b.timelineId??b.eventKey??id;
       roots.set(id,root);push(members,root,id);link('BEAT:'+id,'MEMBER_OF','EVENT:'+root);
     }
     deltas.push(b);add('BEAT',id,b);
@@ -267,7 +270,7 @@ export function track(g,q,live,active,present,casual,player,now){
     let signals = cache.get(m);
     if (!signals || signals.source !== source) {
       const mentions = [];
-      const raw=source.split(/\u2029|【平行线[｜|]/u)[0].replace(/<(parallel_line|summary|status_bar|mainline_status|options|ooc|pending_threads|action_choices|UpdateVariable|JSONPatch|think|thinking|reasoning)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu,' ').replace(/<[^>]+>|“[^”]*”|「[^」]*」|"[^"]*"/gu,'');
+      const raw=source.split(/\u2029|【平行线[｜|]/u)[0].replace(/<((?:[a-z0-9]+[_-])?parallel(?:_line)?|summary|status_bar|mainline_status|options|ooc|pending_threads|action_choices|UpdateVariable|JSONPatch|think|thinking|reasoning|(?:[a-z0-9]+[_-])+(?:hud|status|director|recap|check|plan|note|report|mind|options|quest|tone|typesetting_spec|physiology|weather|battle_[a-z0-9_]+|rpg_[a-z0-9_]+|b\d+_hit|think(?:ing)?))\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu,' ').replace(/<[^>]+>|“[^”]*”|「[^」]*」|"[^"]*"/gu,'');
       const reset = /转场|场景切换|场景转换|scene break/i.test(raw);
       const line=norm(raw);
       for (const [{key,p},pos] of scanPeople(g,line)) {
@@ -419,7 +422,7 @@ function detectSceneEcho(graph, latestTurn, blocked, presentOnStage, player, liv
   }
   return echoed;
 }
-function sceneEvidence(graph, scene, blocked, actors, recentFloor) {
+function sceneEvidence(graph, scene, blocked, actors, recentFloor, nonPlayerStage = new Set()) {
   const anchors = new Map();
   const support = new Set();
   if (!scene) return support;
@@ -430,12 +433,15 @@ function sceneEvidence(graph, scene, blocked, actors, recentFloor) {
     if (!refs || refs.length > Math.ceil(Math.sqrt(graph.deltas.length))) continue;
     for (const ref of refs) push(anchors, ref, word);
   }
+  const hasStageCast = nonPlayerStage.size > 0;
   for (const [ref, hits] of anchors) {
     const node = graph.nodes.get(ref);
     if (!node || node.type !== 'BEAT') continue;
-    const shared = node.people.some(person => actors.has(person));
+    const shared = hasStageCast
+      ? node.part.some(person => nonPlayerStage.has(person))
+      : node.people.some(person => actors.has(person));
     const salient = hits.some(word => word.length > 2 || node.objects.includes(word) || node.objects.some(item => item.length > 2 && scene.includes(item)));
-    if ((shared || node.last >= recentFloor) && (salient || hits.length > 1)) support.add(node.id);
+    if ((shared || (!hasStageCast && node.last >= recentFloor)) && (salient || hits.length > 1)) support.add(node.id);
   }
   return support;
 }
@@ -456,7 +462,8 @@ export function plan(g,q,stage,active,expansion,starred) {
   const peers=new Set();
   for(const [a,owners] of g.aliases)if(a.length>=2&&owners.size===1&&scene.includes(a))peers.add([...owners][0]);
   const actorSet=new Set([...stage.explicit,...(stage.present??[])]);
-  const sceneSupport = sceneEvidence(g, scene, blocked, actorSet, expansion.hotCutoff);
+  const nonPlayerStage=new Set([...actorSet].filter(p=>p&&p!==stage.player));
+  const sceneSupport = sceneEvidence(g, scene, blocked, actorSet, expansion.hotCutoff, nonPlayerStage);
   const liveStart = Number.isFinite(expansion.liveVisibleStart) ? expansion.liveVisibleStart : Infinity;
   const hotCut = Number(expansion.hotCutoff) || 0;
   const latestTurn = norm(expansion.latestSceneTurn ?? '');
@@ -566,6 +573,7 @@ export function plan(g,q,stage,active,expansion,starred) {
   }
   for(const k of linked)vote('l'+k,'arc');
   const rows=[],references=[];
+  const rareObjLimit = Math.max(3, Math.ceil(Math.sqrt(Math.max(1, g.deltas.length))));
   for(const n of g.searchableNodes){
     if(n.type==='REFERENCE'&&n.body){
       const matches=objects.filter(o=>n.body.includes(o));
@@ -578,8 +586,14 @@ export function plan(g,q,stage,active,expansion,starred) {
     if (sceneSupport.has(n.id)) r.set('scene', 1);
     if (sceneEcho.has(n.id)) { r.set('scene', 2); r.set('echo', sceneEcho.get(n.id)); }
     if(n.c.pinned||n.c.starred||n.floors.some(f=>starred.has(f)))r.set('star',1);
-    const tier=r.has('echo')||r.has('pair')||r.has('comp')?0:r.has('object')||r.has('arc')||r.get('act')>1?1:r.size?2:3;
-    rows.push({n,r,tier,root:g.roots.get(n.id)??n.id});
+    const witnessCount = nonPlayerStage.size > 0 ? n.part.filter(p => nonPlayerStage.has(p)).length : 0;
+    const stageHit = witnessCount > 0 ? 2 : (nonPlayerStage.size > 0 && n.people.some(p => nonPlayerStage.has(p)) ? 1 : 0);
+    const rareHit = Number(n.objects.some(o => objects.includes(o) && (g.post.get('o' + o)?.length ?? 0) <= rareObjLimit));
+    const witnessTermHit = Number(witnessCount > 0 && grounded.some(k => n.body.includes(k)));
+    const strongComp = r.has('comp') && (!nonPlayerStage.size || stageHit >= 2 || rareHit > 0);
+    const strongPair = r.has('pair') && (!nonPlayerStage.size || stageHit >= 2);
+    const tier=r.has('echo')||strongPair||strongComp?0:r.has('object')||r.has('arc')||r.get('act')>1||r.has('comp')?1:r.size?2:3;
+    rows.push({n,r,tier,stageHit,witnessCount,witnessTermHit,rareHit,root:g.roots.get(n.id)??n.id});
   }
   const origins=new Set();
   const contexts=directDomains.length?directDomains:sceneDomains;
@@ -641,7 +655,7 @@ export function plan(g,q,stage,active,expansion,starred) {
     ranks.sort((a,b) => a-b);
     row.median = ranks[Math.floor(ranks.length / 2)];
   }
-  const order=(a,b)=>a.tier-b.tier||b.r.size-a.r.size||b.median-a.median||b.salience-a.salience||b.n.last-a.n.last||String(a.n.id).localeCompare(String(b.n.id));
+  const order=(a,b)=>a.tier-b.tier||(b.stageHit??0)-(a.stageHit??0)||(b.witnessTermHit??0)-(a.witnessTermHit??0)||(b.witnessCount??0)-(a.witnessCount??0)||b.r.size-a.r.size||b.median-a.median||b.salience-a.salience||b.n.last-a.n.last||String(a.n.id).localeCompare(String(b.n.id));
   rows.sort(order);
   references.sort((a,b)=>b.tagged-a.tagged||b.matches.length-a.matches.length||a.n.id.localeCompare(b.n.id));
   return {rows,references,sceneSupport,sceneEcho,origins,actions,intents:intentKeys(actions),wake,timeline,order,objects,topical,grounded,support,reunion};

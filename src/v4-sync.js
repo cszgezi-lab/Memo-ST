@@ -116,7 +116,7 @@ export function floorPatch(scope,chat,stamp,names,touched){
     const next=stamp(chat[i]);
     if(eq(old[i],next))return;
     if(i>=old.length){
-      const sid='s'+(++s.serial);s.ids[i]=sid;s.positions.set(sid,i);
+      const sid='s'+(++s.serial);s.ids[i]=sid;
     }else invalidateFloor(s,s.ids[i]);
     if(chat[i]&&typeof chat[i]==='object')s.byRow.set(chat[i],s.ids[i]);
     old[i]=next;changed.push(i);
