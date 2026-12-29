@@ -165,9 +165,19 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
   function paintHeaderAndFooter(s) {
     const scopeEl = $('[data-rpg-scope]');
     if (scopeEl) {
-      const floors = Number(s.core?.sourceCount ?? s.core?.messageCount ?? 0);
+      let lastIdx = Number.isInteger(s.automatic?.lastIndex) && s.automatic.lastIndex >= 0 ? s.automatic.lastIndex : null;
+      if (lastIdx === null) {
+        const srcCnt = Number(s.core?.sourceCount ?? s.core?.messageCount ?? 0);
+        if (Number.isInteger(srcCnt) && srcCnt > 0) lastIdx = srcCnt - 1;
+        else {
+          try {
+            const ctx = host?.SillyTavern?.getContext?.() ?? host?.getContext?.();
+            if (Array.isArray(ctx?.chat) && ctx.chat.length > 0) lastIdx = ctx.chat.length - 1;
+          } catch {}
+        }
+      }
       const title = s.core?.chatName || s.core?.characterName || (s.chatReady ? '当前对话' : '尚未打开聊天');
-      scopeEl.textContent = s.chatReady && floors > 0 ? `${title} 第 ${floors} 楼` : title;
+      scopeEl.textContent = s.chatReady && lastIdx !== null ? `${title} 第 ${lastIdx} 楼` : title;
     }
     const budget = Number(s.settings?.retrievalBudgetUnits) || 10000;
     const used = Number(s.actual?.usedUnits ?? 0);
@@ -206,7 +216,7 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
     if (['dialogue', 'diary'].includes(page)) return 'people';
     if (['current', 'dictionary', 'retrieval', 'injection'].includes(page)) return 'recall';
     if (['recording', 'summary', 'batches', 'tasks', 'manual'].includes(page)) return 'home';
-    if (['api', 'extraction', 'settings', 'world', 'compatibility', 'presets', 'automatic'].includes(page)) return 'modules';
+    if (['api', 'rerank-api', 'extraction', 'settings', 'world', 'compatibility', 'presets', 'automatic'].includes(page)) return 'modules';
     return 'people';
   }
 
@@ -224,6 +234,7 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
       view.hidden = view.dataset.rpgView !== next;
     }
     if (raw === 'api') settingsView.openApi('summary');
+    if (raw === 'rerank-api') settingsView.openApi('rerank');
     if (raw === 'manual') homeView.openDrawer('manual');
     if (raw === 'batches') homeView.openDrawer('batches');
     if (next === 'log') logView.refresh();

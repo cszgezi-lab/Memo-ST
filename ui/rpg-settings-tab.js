@@ -3,8 +3,40 @@ import { missingRecommendations } from '../src/product-settings-ui.js';
 import { getNarrativeConfig, defaultNarrativeRegexConfig, parseXmlTagNames, buildXmlTagRegex, extractXmlRuleTags, normalizeNarrativeConfig } from '../src/narrative-extraction.js';
 import { defaultSummaryPreset, readSummaryPresets, validateSummaryPreset, summaryPresetPreview } from '../src/summary-presets.js';
 import { MEMO2_SUMMARY_SYSTEM_PROMPT } from '../src/memo2-summary.js';
+import { resolveProviderEndpoint } from '../src/provider.js';
+import { credentialOrigin } from '../src/product-credentials.js';
+import { failureText } from '../src/product-feedback.js';
 import { clone } from '../src/utils.js';
 import { esc, foldCardHTML, clipText } from './rpg-ui-helpers.js';
+
+function resolvedTargetPreview(kind, st, d) {
+  const prefix = kind === 'summary' ? 'provider' : 'rerank';
+  const endpoint = String((Object.hasOwn(d, `${prefix}Endpoint`) ? d[`${prefix}Endpoint`] : st[`${prefix}Endpoint`]) ?? '').trim();
+  if (!endpoint) return '';
+  const endpointMode = (Object.hasOwn(d, `${prefix}EndpointMode`) ? d[`${prefix}EndpointMode`] : st[`${prefix}EndpointMode`]) || 'base';
+  const model = String((Object.hasOwn(d, `${prefix}Model`) ? d[`${prefix}Model`] : st[`${prefix}Model`]) ?? '').trim();
+  try {
+    return resolveProviderEndpoint({ endpoint, endpointMode, model }, kind === 'rerank' ? 'rerank' : 'chat');
+  } catch {
+    return '';
+  }
+}
+
+function diagnoseApiTestError(kind, error, targetUrl) {
+  const status = Number(error?.details?.status ?? error?.status ?? error?.statusCode ?? 0);
+  const transport = error?.details?.transport || '';
+  const baseMsg = failureText(error);
+  if (status === 401 || status === 403) {
+    return `HTTP ${status} 认证失败，请核对 Key 或展开「连接参数」切换鉴权方式`;
+  }
+  if (status === 404) {
+    return `HTTP 404 地址不存在${targetUrl ? `（实际请求 ${targetUrl}）` : ''}，请检查是否漏填 /v1，或展开「连接参数」改为完整地址`;
+  }
+  if (kind === 'rerank' && (error?.code === 'network.request_failed' || transport === 'browser_direct' && !status && error?.code !== 'MODEL_UNAVAILABLE' && error?.code !== 'PROVIDER_PROFILE_INVALID')) {
+    return `${baseMsg} 重排走浏览器直连，需要接口支持跨域 CORS（如硅基流动 https://api.siliconflow.cn/v1）；若填了自建反代请确认已开启 CORS${targetUrl ? `（目标 ${targetUrl}）` : ''}`;
+  }
+  return targetUrl && status ? `HTTP ${status}：${baseMsg}` : baseMsg;
+}
 
 function safeNarrativeConfig(raw) {
   try { return getNarrativeConfig(raw); }
@@ -24,6 +56,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     folds: { 'set-api': false, 'set-tags': false, 'set-archive': false, 'set-backup': false, 'set-preset': false },
     apiCard: 'summary', // 'summary' | 'rerank'
     apiDraft: { summary: {}, rerank: {} },
+    apiTestResult: { summary: null, rerank: null },
     apiConnOpen: {},
     modelsList: { summary: [], rerank: [] },
     presetsApi: [],
@@ -62,6 +95,18 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     const connOpen = Boolean(ui.apiConnOpen[k]);
     const reqMode = st.summaryRequestMode || (st.summaryStreaming === false ? 'chat-buffered' : 'chat-stream');
     const fetchedModels = ui.modelsList[k] || [];
+    const epField = isSummary ? 'providerEndpoint' : 'rerankEndpoint';
+    const curEp = String(val(epField, '')).trim();
+    const savedEp = String(st[epField] ?? '').trim();
+    const originChanged = Boolean(s.credentialPresent?.[k] && curEp && savedEp && credentialOrigin(curEp) !== credentialOrigin(savedEp) && !(d._key || '').trim());
+    const keyStatusText = originChanged ? '地址已变，请重填 Key' : (s.credentialPresent?.[k] ? '已保存' : '未填');
+    const keyStatusColor = originChanged ? '#f3c870' : (s.credentialPresent?.[k] ? '#98eec6' : '#8ea5be');
+    const targetPreview = resolvedTargetPreview(k, st, d);
+    const testRes = ui.apiTestResult[k];
+    const testBanner = testRes ? `
+      <div class="bubble-card" style="margin-top:8px;border-color:${testRes.ok ? 'rgba(126,226,184,.48)' : 'rgba(242,156,168,.55)'};background:${testRes.ok ? 'rgba(30,72,62,.36)' : 'rgba(92,28,42,.38)'}">
+        <p style="font-size:11.5px;color:${testRes.ok ? '#a8f2d4' : '#ffb8c4'};line-height:1.5">${esc(testRes.text)}</p>
+      </div>` : '';
 
     const connFold = `
       <div class="mini-fold ${connOpen ? 'open' : ''}">
@@ -114,7 +159,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
           <button type="button" class="rpg-btn sm" data-api-preset-save>保存预设</button>
         </div>
         <div class="field-row"><label>反代 / URL</label><input class="rpg-input" data-api-f="providerEndpoint" value="${esc(val('providerEndpoint', ''))}" placeholder="https://api.example.com/v1" /></div>
-        <div class="field-row"><label>API Key <span style="font-size:10.5px;color:${s.credentialPresent?.summary ? '#98eec6' : '#8ea5be'}">${s.credentialPresent?.summary ? '已保存' : '未填'}</span></label><input class="rpg-input" type="password" data-api-key="summary" value="${esc(d._key || '')}" placeholder="${s.credentialPresent?.summary ? '留空保持已保存 Key' : '输入 API Key'}" /></div>
+        <div class="field-row"><label>API Key <span style="font-size:10.5px;color:${keyStatusColor}">${keyStatusText}</span></label><input class="rpg-input" type="password" data-api-key="summary" value="${esc(d._key || '')}" placeholder="${s.credentialPresent?.summary && !originChanged ? '留空保持已保存 Key' : '输入 API Key'}" /></div>
         <div class="field-row">
           <label>模型 <button type="button" class="head-act" data-api-models="summary">拉取模型</button></label>
           <input class="rpg-input" data-api-f="providerModel" value="${esc(val('providerModel', ''))}" placeholder="输入模型名称" />
@@ -132,11 +177,16 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
           <button type="button" class="rpg-btn" data-api-test="summary">测试</button>
           <button type="button" class="rpg-btn sm" data-api-forget="summary">清除 Key</button>
         </div>
+        ${testBanner}
         ${connFold}` : `
-        <div class="field-row"><label>重排 URL</label><input class="rpg-input" data-api-f="rerankEndpoint" value="${esc(val('rerankEndpoint', ''))}" placeholder="https://api.siliconflow.cn/v1" /></div>
-        <div class="field-row"><label>API Key <span style="font-size:10.5px;color:${s.credentialPresent?.rerank ? '#98eec6' : '#8ea5be'}">${s.credentialPresent?.rerank ? '已保存' : '未填'}</span></label><input class="rpg-input" type="password" data-api-key="rerank" value="${esc(d._key || '')}" placeholder="${s.credentialPresent?.rerank ? '留空保持已保存 Key' : '输入重排 Key'}" /></div>
         <div class="field-row">
-          <label>模型 <span style="display:flex;gap:4px"><button type="button" class="head-act" data-api-models="rerank">拉取</button><button type="button" class="head-act" data-api-recommend="rerank">推荐值</button></span></label>
+          <label>重排 URL <button type="button" class="head-act" data-api-recommend="rerank">填硅基推荐</button></label>
+          <input class="rpg-input" data-api-f="rerankEndpoint" value="${esc(val('rerankEndpoint', ''))}" placeholder="https://api.siliconflow.cn/v1" />
+          ${targetPreview ? `<div style="font-size:10.5px;color:#7fa2c2;margin-top:3px;word-break:break-all">请求地址：${esc(targetPreview)}</div>` : ''}
+        </div>
+        <div class="field-row"><label>API Key <span style="font-size:10.5px;color:${keyStatusColor}">${keyStatusText}</span></label><input class="rpg-input" type="password" data-api-key="rerank" value="${esc(d._key || '')}" placeholder="${s.credentialPresent?.rerank && !originChanged ? '留空保持已保存 Key' : '输入重排 Key'}" /></div>
+        <div class="field-row">
+          <label>模型 <button type="button" class="head-act" data-api-models="rerank">拉取</button></label>
           <input class="rpg-input" data-api-f="rerankModel" value="${esc(val('rerankModel', ''))}" placeholder="BAAI/bge-reranker-v2-m3" />
           ${fetchedModels.length ? `<select class="rpg-select" style="margin-top:5px" data-api-model-pick="rerankModel"><option value="">从已拉取列表选择（${fetchedModels.length}）</option>${fetchedModels.map(m => `<option value="${esc(m)}" ${m === val('rerankModel', '') ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>` : ''}
         </div>
@@ -145,6 +195,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
           <button type="button" class="rpg-btn" data-api-test="rerank">测试</button>
           <button type="button" class="rpg-btn sm" data-api-forget="rerank">清除 Key</button>
         </div>
+        ${testBanner}
         ${connFold}`}`;
   }
 
@@ -329,7 +380,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     const st = s.settings ?? {};
     const rulesCount = rulesFromConfig(safeNarrativeConfig(st.narrativeExtraction)).length;
     const trashCount = ((s.batches ?? []).filter(b => b.status === 'deleted').length) + ((s.deletedRecords ?? []).length);
-    const sig = `${JSON.stringify(ui.folds)}|${ui.apiCard}|${JSON.stringify(ui.apiConnOpen)}|${ui.modelsList[ui.apiCard].length}|${ui.presetsApi.length}|${ui.selectedApiPreset}|${JSON.stringify(ui.tagEdit)}|${Boolean(ui.tagPreviewOut)}|${ui.archiveStatus}|${ui.presetOpen}|${ui.presetSelected}|${Boolean(ui.presetPreviewText)}|${ui.compatOpen}|${st.providerModel}|${st.rerankModel}|${st.summaryRequestMode}|${st.autoStripRpgBlocks}|${st.stripBilingual}|${st.starButtonEnabled}|${st.personaEnabled}|${rulesCount}|${trashCount}|${s.credentialPresent?.summary}|${s.credentialPresent?.rerank}`;
+    const sig = `${JSON.stringify(ui.folds)}|${ui.apiCard}|${JSON.stringify(ui.apiConnOpen)}|${JSON.stringify(ui.apiTestResult[ui.apiCard])}|${ui.modelsList[ui.apiCard].length}|${ui.presetsApi.length}|${ui.selectedApiPreset}|${JSON.stringify(ui.tagEdit)}|${Boolean(ui.tagPreviewOut)}|${ui.archiveStatus}|${ui.presetOpen}|${ui.presetSelected}|${Boolean(ui.presetPreviewText)}|${ui.compatOpen}|${st.providerModel}|${st.rerankModel}|${st.summaryRequestMode}|${st.autoStripRpgBlocks}|${st.stripBilingual}|${st.starButtonEnabled}|${st.personaEnabled}|${rulesCount}|${trashCount}|${s.credentialPresent?.summary}|${s.credentialPresent?.rerank}`;
     if (!force && sig === lastSig) return;
     lastSig = sig;
 
@@ -346,6 +397,10 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
   function collectApiFields(kind) {
     const prefix = kind === 'summary' ? 'provider' : 'rerank';
     const patch = {};
+    // Preserve edits made inside collapsed 连接参数 (e.g. rerankEndpointMode / rerankAuthMode)
+    for (const [k, v] of Object.entries(ui.apiDraft[kind] || {})) {
+      if (k.startsWith(prefix) && typeof v === 'string') patch[k] = v.trim();
+    }
     for (const el of root.querySelectorAll('[data-api-f]')) {
       const k = el.dataset.apiF;
       if (k && k.startsWith(prefix)) patch[k] = el.value.trim();
@@ -355,9 +410,25 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
 
   root.addEventListener('input', event => {
     const apiF = event.target.closest?.('[data-api-f]');
-    if (apiF) { ui.apiDraft[ui.apiCard][apiF.dataset.apiF] = apiF.value; return; }
+    if (apiF) {
+      const k = ui.apiCard;
+      ui.apiDraft[k][apiF.dataset.apiF] = apiF.value;
+      ui.apiTestResult[k] = null;
+      const draftKey = (ui.apiDraft[k]._key || '').trim();
+      if (draftKey && (apiF.dataset.apiF === 'providerEndpoint' || apiF.dataset.apiF === 'rerankEndpoint')) {
+        try { app.setKey(k, draftKey, apiF.value.trim()); } catch {}
+      }
+      return;
+    }
     const apiK = event.target.closest?.('[data-api-key]');
-    if (apiK) { ui.apiDraft[apiK.dataset.apiKey]._key = apiK.value; return; }
+    if (apiK) {
+      const k = apiK.dataset.apiKey;
+      ui.apiDraft[k]._key = apiK.value;
+      ui.apiTestResult[k] = null;
+      const ep = collectApiFields(k)[k === 'summary' ? 'providerEndpoint' : 'rerankEndpoint'] || readViewState(app).settings?.[k === 'summary' ? 'providerEndpoint' : 'rerankEndpoint'] || '';
+      try { app.setKey(k, apiK.value.trim(), ep); } catch {}
+      return;
+    }
     const tagNames = event.target.closest?.('[data-tag-names]');
     if (tagNames && ui.tagEdit) {
       ui.tagEdit.tags = tagNames.value;
@@ -452,11 +523,13 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     if (t.dataset.apiSave) {
       const kind = t.dataset.apiSave;
       const patch = collectApiFields(kind);
-      const keyVal = (root.querySelector(`[data-api-key="${kind}"]`)?.value || '').trim();
+      const keyVal = ((root.querySelector(`[data-api-key="${kind}"]`)?.value ?? ui.apiDraft[kind]._key) || '').trim();
       void run(async () => {
         if (keyVal) app.setKey(kind, keyVal, patch[kind === 'summary' ? 'providerEndpoint' : 'rerankEndpoint']);
         await app.saveApi(kind, patch, { keyValue: keyVal });
         ui.apiDraft[kind] = {};
+        ui.apiTestResult[kind] = null;
+        paint(readViewState(app), true);
         toast('API 设置已保存');
       }, { name: `save-api-${kind}`, button: t });
       return;
@@ -465,11 +538,21 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     if (t.dataset.apiTest) {
       const kind = t.dataset.apiTest;
       const patch = collectApiFields(kind);
-      const keyVal = (root.querySelector(`[data-api-key="${kind}"]`)?.value || '').trim();
+      const keyVal = ((root.querySelector(`[data-api-key="${kind}"]`)?.value ?? ui.apiDraft[kind]._key) || '').trim();
+      const targetUrl = resolvedTargetPreview(kind, readViewState(app).settings ?? {}, { ...ui.apiDraft[kind], ...patch });
       void run(async () => {
         if (keyVal) app.setKey(kind, keyVal, patch[kind === 'summary' ? 'providerEndpoint' : 'rerankEndpoint']);
-        const res = await app.testConnection(kind, patch);
-        toast(res?.message || '连接测试完成');
+        try {
+          const res = await app.testConnection(kind, patch);
+          const msg = res?.message || '连接测试成功';
+          ui.apiTestResult[kind] = { ok: true, text: targetUrl ? `${msg}（${targetUrl}）` : msg };
+          paint(readViewState(app), true);
+          toast(msg);
+        } catch (err) {
+          ui.apiTestResult[kind] = { ok: false, text: diagnoseApiTestError(kind, err, targetUrl) };
+          paint(readViewState(app), true);
+          throw err;
+        }
       }, { name: `test-${kind}`, button: t });
       return;
     }
@@ -477,7 +560,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     if (t.dataset.apiModels) {
       const kind = t.dataset.apiModels;
       const patch = collectApiFields(kind);
-      const keyVal = (root.querySelector(`[data-api-key="${kind}"]`)?.value || '').trim();
+      const keyVal = ((root.querySelector(`[data-api-key="${kind}"]`)?.value ?? ui.apiDraft[kind]._key) || '').trim();
       void run(async () => {
         if (keyVal) app.setKey(kind, keyVal, patch[kind === 'summary' ? 'providerEndpoint' : 'rerankEndpoint']);
         const models = await app.listModels(kind, { patch });
@@ -490,13 +573,20 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
 
     if (t.dataset.apiRecommend) {
       const kind = t.dataset.apiRecommend;
-      const patch = missingRecommendations(collectApiFields(kind), kind);
+      const cur = collectApiFields(kind);
+      const patch = { ...missingRecommendations(cur, kind) };
+      if (kind === 'rerank') {
+        if (!cur.rerankEndpoint) patch.rerankEndpoint = 'https://api.siliconflow.cn/v1';
+        if (!cur.rerankModel) patch.rerankModel = 'BAAI/bge-reranker-v2-m3';
+      }
       for (const [k, v] of Object.entries(patch)) {
         const el = root.querySelector(`[data-api-f="${k}"]`);
         if (el) el.value = v;
         ui.apiDraft[kind][k] = v;
       }
-      toast(Object.keys(patch).length ? '已补齐推荐值，点保存生效' : '已有配置保持不变');
+      ui.apiTestResult[kind] = null;
+      paint(readViewState(app), true);
+      toast(Object.keys(patch).length ? '已填入硅基流动推荐配置，填好 Key 点保存或测试' : '已有配置保持不变');
       return;
     }
 

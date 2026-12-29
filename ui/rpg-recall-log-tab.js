@@ -57,13 +57,14 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
     const st = s.settings ?? {};
     const injOn = st.injectionEnabled !== false;
     const rerankOn = Boolean(st.rerankEnabled);
+    const rerankReady = Boolean(String(st.rerankEndpoint ?? '').trim() && String(st.rerankModel ?? '').trim());
     const budget = Number(st.retrievalBudgetUnits) || 10000;
     const worldMode = st.worldEvolutionMode || 'opportunistic';
     const actual = s.actual;
     const injLogs = s.injectionLog ?? [];
     const dictCount = (s.dictionary?.entries ?? []).filter(e => !e.deleted).length;
 
-    const sig = `${injOn}|${rerankOn}|${budget}|${worldMode}|${actual?.usedUnits ?? ''}|${actual?.cards?.length ?? 0}|${s.preview?.usedUnits ?? ''}|${s.preview?.text?.length ?? 0}|${injLogs.length}|${dictCount}|${st.aliases ?? ''}|${ui.showYaml}|${JSON.stringify(ui.folds)}|${ui.openInjIdx}|${JSON.stringify(ui.dictEdit)}`;
+    const sig = `${injOn}|${rerankOn}|${rerankReady}|${budget}|${worldMode}|${actual?.usedUnits ?? ''}|${actual?.cards?.length ?? 0}|${s.preview?.usedUnits ?? ''}|${s.preview?.text?.length ?? 0}|${injLogs.length}|${dictCount}|${st.aliases ?? ''}|${ui.showYaml}|${JSON.stringify(ui.folds)}|${ui.openInjIdx}|${JSON.stringify(ui.dictEdit)}`;
     if (!force && sig === lastSig) return;
     lastSig = sig;
 
@@ -131,7 +132,10 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
           <button type="button" class="sw ${injOn ? '' : 'off'}" data-rec-toggle="injectionEnabled"></button>
         </div>
         <div class="sw-row">
-          <strong>重排</strong>
+          <div style="display:flex;align-items:center;gap:6px">
+            <strong>重排</strong>
+            ${!rerankReady ? `<button type="button" class="head-act" data-rpg-jump="rerank-api" style="font-size:10.5px">未配置</button>` : ''}
+          </div>
           <button type="button" class="sw ${rerankOn ? '' : 'off'}" data-rec-toggle="rerankEnabled"></button>
         </div>
       </div>

@@ -1,9 +1,19 @@
 import { readViewState } from '../src/product-view-scheduling.js';
-import { autoSummaryPlan, summaryCoverage } from '../src/product-auto-summary.js';
 import { summarySelection, pendingSummaryRows, numberedSummaryBatches } from '../src/product-batches.js';
 import { esc, dialTileHTML, pagerHTML, clipText } from './rpg-ui-helpers.js';
 
 const BATCH_PAGE_SIZE = 15;
+
+function liveChatLastIndex(s, host) {
+  if (Number.isInteger(s.automatic?.lastIndex) && s.automatic.lastIndex >= 0) return s.automatic.lastIndex;
+  const count = Number(s.core?.sourceCount ?? s.core?.messageCount ?? 0);
+  if (Number.isInteger(count) && count > 0) return count - 1;
+  try {
+    const ctx = host?.SillyTavern?.getContext?.() ?? host?.getContext?.();
+    if (Array.isArray(ctx?.chat) && ctx.chat.length > 0) return ctx.chat.length - 1;
+  } catch {}
+  return null;
+}
 
 export function mountRpgHomeTab({ root, app, run, toast, host }) {
   const ui = {
@@ -27,11 +37,12 @@ export function mountRpgHomeTab({ root, app, run, toast, host }) {
 
   let lastSig = '';
   let lastScope = '';
+  let inspectedScope = '';
 
   function syncDefaultsFromState(s) {
     const scopeKey = JSON.stringify(s.core?.scope ?? null);
     const st = s.settings ?? {};
-    const totalFloors = Number(s.core?.sourceCount ?? s.core?.messageCount ?? 0);
+    const lastIndex = liveChatLastIndex(s, host);
     if (scopeKey !== lastScope) {
       lastScope = scopeKey;
       ui.autoDirty = false;
@@ -41,15 +52,15 @@ export function mountRpgHomeTab({ root, app, run, toast, host }) {
       ui.batchPage = 1;
       ui.manualCount = Number(st.messageCount) || Number(st.summaryBatchSize) || 10;
       ui.manualBatch = Number(st.summaryBatchSize) || 10;
-      const maxFloor = totalFloors > 0 ? totalFloors - 1 : Math.max(0, Number(s.savedThrough) || 10);
+      const maxFloor = lastIndex !== null ? lastIndex : Math.max(0, Number(s.savedThrough) || 10);
       ui.manualTo = maxFloor;
-      ui.manualFrom = Math.max(0, Math.min(ui.manualTo, Number.isFinite(Number(s.savedThrough)) ? Number(s.savedThrough) + 1 : 0));
+      ui.manualFrom = Math.max(0, Math.min(ui.manualTo, Number.isFinite(Number(s.savedThrough)) && Number(s.savedThrough) >= 0 ? Number(s.savedThrough) + 1 : 0));
     }
     if (!ui.autoDirty) {
       ui.autoEvery = Number(st.autoSummaryEvery) || 10;
       ui.autoKeep = Number(st.autoKeepRecent ?? 5);
-      const startFloor = Number(s.automatic?.startFloor ?? st.autoStartFloor ?? 0);
-      ui.autoStart = Number.isFinite(startFloor) && startFloor >= 0 ? startFloor : 0;
+      const startFloor = Number(s.automatic?.startFloor ?? st.autoStartFloor ?? 1);
+      ui.autoStart = Number.isFinite(startFloor) && startFloor >= 0 ? startFloor : 1;
     }
   }
 
@@ -188,17 +199,34 @@ export function mountRpgHomeTab({ root, app, run, toast, host }) {
   function paint(s, force = false) {
     if (!root) return;
     syncDefaultsFromState(s);
+    const scopeKey = JSON.stringify(s.core?.scope ?? null);
+    if (s.chatReady && s.automatic?.lastIndex == null && inspectedScope !== scopeKey && typeof app.inspectAutomaticProgress === 'function') {
+      inspectedScope = scopeKey;
+      void Promise.resolve(app.inspectAutomaticProgress()).catch(() => {});
+    }
     const batches = visibleBatches(s);
     const incomplete = pendingSummaryRows(s.batches ?? []);
     const running = Boolean(s.busy || s.autoRunning);
     const autoOn = Boolean(s.settings?.autoSummaryEnabled);
-    const totalFloors = Number(s.core?.sourceCount ?? s.core?.messageCount ?? 0);
-    const savedThrough = Number(s.savedThrough ?? 0);
-    const plan = (() => { try { return autoSummaryPlan(s); } catch { return null; } })();
-    const cov = (() => { try { return summaryCoverage(s); } catch { return null; } })();
-    const pct = totalFloors > 0 ? Math.min(100, Math.round((Math.max(0, savedThrough) / totalFloors) * 100)) : 0;
+    const plan = s.automatic ?? null;
+    const lastIndex = liveChatLastIndex(s, host);
+    const totalFloors = lastIndex !== null ? lastIndex + 1 : 0;
+    const startFloor = Number.isInteger(plan?.startFloor) ? plan.startFloor : ui.autoStart;
+    const coveredThrough = Number.isInteger(plan?.coveredThrough) && plan.coveredThrough >= startFloor
+      ? plan.coveredThrough
+      : (Number.isInteger(s.savedThrough) && s.savedThrough >= 0 ? s.savedThrough : -1);
+    const nextStart = Number.isInteger(plan?.nextStart) ? plan.nextStart : (coveredThrough >= 0 ? coveredThrough + 1 : startFloor);
+    const batchSize = Number.isInteger(plan?.batchSize) ? plan.batchSize : ui.autoEvery;
+    const nextEnd = Number.isInteger(plan?.nextEnd) ? plan.nextEnd : (nextStart + batchSize - 1);
+    const keepRecent = Number.isInteger(plan?.keepRecent) ? plan.keepRecent : ui.autoKeep;
+    const triggerFloor = nextEnd + keepRecent;
+    const floorsLeft = lastIndex !== null ? Math.max(0, triggerFloor - lastIndex) : null;
+    const readyBatches = Number.isInteger(plan?.pendingBatches) && plan.pendingBatches > 0
+      ? plan.pendingBatches
+      : (floorsLeft === 0 ? 1 : 0);
+    const pct = totalFloors > 0 && coveredThrough >= 0 ? Math.min(100, Math.round(((coveredThrough + 1) / totalFloors) * 100)) : 0;
 
-    const sig = `${s.batchRevision ?? 0}|${s.cardRevision ?? 0}|${running}|${autoOn}|${savedThrough}|${totalFloors}|${batches.length}|${incomplete.length}|${ui.drawer}|${ui.manualMode}|${ui.manualCount}|${ui.manualBatch}|${ui.manualFrom}|${ui.manualTo}|${ui.autoEvery}|${ui.autoKeep}|${ui.autoStart}|${ui.multiSelect}|${ui.selectedIds.size}|${ui.openBatchId}|${ui.batchPage}|${ui.batchRecordsCache.size}|${s.chatReady}`;
+    const sig = `${s.batchRevision ?? 0}|${s.cardRevision ?? 0}|${running}|${autoOn}|${coveredThrough}|${lastIndex}|${nextStart}|${nextEnd}|${keepRecent}|${readyBatches}|${batches.length}|${incomplete.length}|${ui.drawer}|${ui.manualMode}|${ui.manualCount}|${ui.manualBatch}|${ui.manualFrom}|${ui.manualTo}|${ui.autoEvery}|${ui.autoKeep}|${ui.autoStart}|${ui.multiSelect}|${ui.selectedIds.size}|${ui.openBatchId}|${ui.batchPage}|${ui.batchRecordsCache.size}|${s.chatReady}`;
     if (!force && sig === lastSig) return;
     lastSig = sig;
 
@@ -211,11 +239,17 @@ export function mountRpgHomeTab({ root, app, run, toast, host }) {
           : `<span class="clue-tag mint">已就绪</span>`;
 
     const primaryLabel = incomplete.length ? '继续整理' : '同步下一批';
-    const nextHint = plan?.nextBatch
-      ? `下批 ${plan.nextBatch.startIndex}–${plan.nextBatch.endIndex} 楼`
-      : totalFloors > savedThrough
-        ? `待整理 ${totalFloors - savedThrough} 楼`
-        : (cov?.text || `已归档 ${batches.length} 批`);
+    let countdownHTML = '';
+    if (floorsLeft !== null) {
+      countdownHTML = floorsLeft === 0
+        ? `<span style="color:#8ee6f8;font-weight:600">已够触发（待总结 ${readyBatches} 批）</span>`
+        : `<span style="color:#8ee6f8;font-weight:600">距下次总结还差 ${floorsLeft} 楼</span>`;
+    } else {
+      countdownHTML = `<span>下批 ${nextStart}–${nextEnd} 楼</span>`;
+    }
+    const progressLeft = coveredThrough >= startFloor
+      ? `已处理 <b>${startFloor}–${coveredThrough} 楼</b>${lastIndex !== null ? ` / 当前第 ${lastIndex} 楼` : ''}`
+      : `尚未整理${lastIndex !== null ? ` / 当前第 ${lastIndex} 楼` : ''}`;
 
     root.innerHTML = `
       <div class="wb-card">
@@ -230,11 +264,11 @@ export function mountRpgHomeTab({ root, app, run, toast, host }) {
           </div>
         </div>
         <div class="wb-meta">
-          <span>${savedThrough > 0 ? `已处理 <b>1–${savedThrough} 楼</b>` : '尚未整理'}${totalFloors > 0 ? ` / 共 ${totalFloors} 楼` : ''}</span>
-          <span>${esc(nextHint)}</span>
+          <span>${progressLeft}</span>
+          ${countdownHTML}
         </div>
         <div class="wb-bar"><i style="width:${pct}%"></i></div>
-        <div class="wb-sub">每 ${ui.autoEvery} 楼一批 / 留最近 ${ui.autoKeep} 楼原文</div>
+        <div class="wb-sub">下批 ${nextStart}–${nextEnd} 楼 / 每 ${ui.autoEvery} 楼一批 / 留最近 ${ui.autoKeep} 楼${autoOn ? '' : '（自动已关）'}</div>
         <div class="action-strip" style="margin-top:0">
           <button type="button" class="rpg-btn primary" data-home-primary ${!s.chatReady || running ? 'disabled' : ''}>${primaryLabel}</button>
           <button type="button" class="rpg-btn ${ui.drawer === 'manual' ? 'active' : ''}" data-home-drawer="manual">手动总结</button>
