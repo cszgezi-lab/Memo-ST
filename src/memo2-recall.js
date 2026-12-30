@@ -376,6 +376,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     return !matches(node.body).some(term => !sceneText.includes(term));
   }
   const usedNotes = new Set();
+  const preHotCoveredPartners = new Set();
   const choose=(x,mandatory=false)=>{
     const c=x.n.c;
     const rootKey = JSON.stringify([inv.roots.get(c.id) ?? c.eventKey ?? c.id, audienceKey(c)]);
@@ -408,6 +409,9 @@ export async function recallMemoryMemo2(cards, query, settings, {
       return;
     }
     seen.add(c.id);selected.push(x);
+    if (c.last < hotCutoff) {
+      for (const p of x.n.part) preHotCoveredPartners.add(p);
+    }
     const hot=c.last>=hotCutoff,active=c.last>=warmCutoff;
     const key=hot?'hotMicros':'coldItems';
     const beat = projectBeat(c,c.pinned ? 1200 : 650,{expansion, matchedTerms: hitTerms});
@@ -471,6 +475,50 @@ export async function recallMemoryMemo2(cards, query, settings, {
       break;
     }
   }
+  const playerPlaceholder = /^(?:玩家|用户|我|主角|旁白|user|player|narrator)$/iu;
+  const genericKnownRe = /^(?:公开|全员|众人|在场众人|所有人|大家)$/u;
+  const personKnows = (rec, pk) => {
+    const known = Array.isArray(rec?.knownBy) ? rec.knownBy.filter(x => typeof x === 'string' && x.trim()) : [];
+    if (!known.length || known.some(x => genericKnownRe.test(x.trim()))) return true;
+    return known.some(x => {
+      const resolved = x.trim() === '玩家' && stage.player ? stage.player : inv.resolvePerson(x.trim());
+      return resolved === pk || foldName(canonical(x)) === pk;
+    });
+  };
+  const hasNamedPlayer = Boolean(stage.player && !playerPlaceholder.test(stage.player));
+  const presentNonPlayerActors = new Set(
+    [...presentPeople].filter(p => p && p !== stage.player && !playerPlaceholder.test(p) && !casualPeople.has(p))
+  );
+  const onStageCast = new Set([
+    ...presentNonPlayerActors,
+    ...(hasNamedPlayer ? [stage.player] : []),
+  ]);
+  const nonPlayerStageSet = new Set([...presentPeople, ...stage.explicit].filter(p => p && p !== stage.player && !playerPlaceholder.test(p)));
+  const focusCast = new Set([...onStageCast, ...stage.explicit]);
+  const offStageMajorCount = node => node.part.filter(p =>
+    p && !focusCast.has(p) && !playerPlaceholder.test(p) && !casualPeople.has(p) && state.roleWeightOf(p) >= 2
+  ).length;
+  const focusCastCount = node => node.part.filter(p => focusCast.has(p)).length;
+  const hasQuerySubstance = request.topical.length > 0 || request.actions.length > 0 || directRecall;
+  const immediateHotCutoff = Math.max(hotCutoff, expansion.anchorFloor - Math.min(20, expansion.hotSpan));
+  if (hasQuerySubstance) {
+    const onStageKnows = node => !onStageCast.size || [...onStageCast].some(p => personKnows(node.c, p));
+    const hotSceneMatches = ordered
+      .filter(row => {
+        const node = row.n;
+        if (node.last < immediateHotCutoff || visibleEcho(node) || !onStageKnows(node)) return false;
+        if (presentNonPlayerActors.size > 0) {
+          const onCount = node.part.filter(p => onStageCast.has(p)).length;
+          return node.part.some(p => presentNonPlayerActors.has(p)) && onCount > offStageMajorCount(node);
+        }
+        if (hasNamedPlayer && !stage.explicit.size) {
+          return node.part.includes(stage.player) && offStageMajorCount(node) === 0;
+        }
+        return false;
+      })
+      .sort((a, b) => b.n.last - a.n.last || (b.stageHit ?? 0) - (a.stageHit ?? 0) || b.salience - a.salience);
+    if (hotSceneMatches[0]) choose(hotSceneMatches[0]);
+  }
   const sceneTerms = expansion.sceneTopics.filter(term => term.length >= 2 && cleanedScene.includes(term));
   const sceneActor = node => node.people.some(person => person !== stage.player && (presentPeople.has(person) || primary.has(person)));
   const sceneLink = node => sceneActor(node) && (node.actions.some(action => request.actions.includes(action))
@@ -484,7 +532,6 @@ export async function recallMemoryMemo2(cards, query, settings, {
   for (const row of ordered) {
     const node = row.n;
     if (!isPreWindow(node) || !continuityCast(node) || !continuityBeat(node)) continue;
-    if (node.c.continuity?.length && sceneActor(node)) choose(row);
     for (const actor of node.people) {
       if (actor === stage.player || (!primary.has(actor) && !presentPeople.has(actor) &&
           !(unnamedPartner(node) && /^(?:她|他|对方|she|he|they)$/iu.test(actor)))) continue;
@@ -497,8 +544,6 @@ export async function recallMemoryMemo2(cards, query, settings, {
       }
     }
   }
-  for (const {row} of continuityByActor.values()) choose(row,true);
-  const nonPlayerStageSet = new Set([...presentPeople, ...stage.explicit].filter(p => p && p !== stage.player));
   const rareTermLimit = Math.max(3, Math.ceil(Math.sqrt(Math.max(1, inv.deltas.length))));
   const strictRareLimit = Math.min(6, Math.max(2, Math.ceil(Math.sqrt(Math.max(1, inv.deltas.length)) / 2)));
   const termDfCache = new Map();
@@ -525,13 +570,47 @@ export async function recallMemoryMemo2(cards, query, settings, {
     return Boolean(objRefs?.length && objRefs.length <= 2 && df <= 2);
   };
   const hasRareTermMatch = node => matches(node.body).some(isRareTerm);
+  const lowDfMatches = node => matches(node.body).filter(t => termBodyDf(t) <= rareTermLimit);
+  const coldGrounded = x =>
+    Boolean(x.n.c.pinned)
+    || x.r.has('star')
+    || x.discovered
+    || x.r.has('arc')
+    || x.r.has('echo')
+    || x.rareHit > 0
+    || hasRareTermMatch(x.n)
+    || (x.r.has('object') && lowDfMatches(x.n).length >= 1)
+    || lowDfMatches(x.n).length >= 2
+    || (directRecall && (matches(x.n.body).length >= 1 || x.r.has('object') || x.r.has('comp') || x.r.has('origin') || x.r.has('act')));
+  const canAdmitPreHotCushion = x => {
+    if (x.n.last >= hotCutoff || coldGrounded(x)) return true;
+    if (!nonPlayerStageSet.size) return !hasNamedPlayer;
+    const uncovered = x.n.part.some(p => nonPlayerStageSet.has(p) && !preHotCoveredPartners.has(p));
+    if (!uncovered) return false;
+    return focusCastCount(x.n) >= offStageMajorCount(x.n);
+  };
+  const soloRelevant = x =>
+    !hasNamedPlayer
+    || offStageMajorCount(x.n) === 0
+    || directRecall
+    || x.r.has('arc')
+    || x.r.has('echo')
+    || x.r.has('star')
+    || x.discovered
+    || Boolean(x.n.c.pinned)
+    || x.rareHit > 0
+    || hasRareTermMatch(x.n)
+    || (x.r.has('object') && lowDfMatches(x.n).length >= 1)
+    || lowDfMatches(x.n).length >= 2;
   const confirmed=x=>x.r.has('scene')||x.discovered||x.r.has('discovery')||x.r.has('star')||x.r.has('arc')||matches(x.n.body).length||
     sceneLink(x.n)||(x.r.has('act') || x.r.has('intent')) && (sceneActor(x.n) || !stage.explicit.size && !presentPeople.size && x.n.actions.length);
-  const stageRelevant = x => !nonPlayerStageSet.size || x.stageHit >= 2 || (x.stageHit >= 1 && x.n.people.some(p => stage.explicit.has(p) && p !== stage.player)) || x.r.has('arc') || x.r.has('echo') || x.discovered || x.n.c.pinned || x.rareHit > 0 || hasRareTermMatch(x.n);
+  const stageRelevant = x => !nonPlayerStageSet.size
+    ? soloRelevant(x)
+    : (x.stageHit >= 2 || (x.stageHit >= 1 && x.n.people.some(p => stage.explicit.has(p) && p !== stage.player)) || x.r.has('arc') || x.r.has('echo') || x.discovered || x.n.c.pinned || x.rareHit > 0 || hasRareTermMatch(x.n));
   const candidates=ordered.filter(x=>(confirmed(x)||x.r.has('comp')||x.r.has('pair')&&sceneLink(x.n))&&stageRelevant(x)&&(!x.n.people.some(p=>casualPeople.has(p))||x.r.has('object')||x.r.has('arc')||x.r.has('scene')));
-  for(const x of ordered)if(request.origins.has(x.n.id))choose(x);
+  for(const x of ordered)if(request.origins.has(x.n.id)&&canAdmitPreHotCushion(x))choose(x);
   const top=candidates[0];
-  if(top)choose(top,top.tier===0||top.discovered||top.r.has('object'));
+  if(top&&canAdmitPreHotCushion(top))choose(top,(top.n.last>=hotCutoff||coldGrounded(top))&&(top.tier===0||top.discovered||top.r.has('object')));
   const semantic=candidates.find(x=>x.discovered);
   if(semantic)choose(semantic,true);
   if(settings.knowledgeEnabled!==false)for(const {n,matches} of request.references.slice(0,budgets.coldRecallLimit)){
@@ -558,7 +637,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       if (row.r.has('scene') || (sceneActor(node) && (continuing || connected))) choose(row);
     }
   }
-  for(const x of candidates.slice(0,budgets.coldRecallLimit))choose(x);
+  for(const x of candidates.slice(0,budgets.coldRecallLimit))if(canAdmitPreHotCushion(x))choose(x);
   for(const x of lineage(inv,selected.slice())){
     const seed=byId.get(x.seed),pivot=byId.get(x.pivot),current=byId.get(x.payoff);
     if(!seed||!pivot||!current||current.n.last-seed.n.last<warmSpan||!confirmed(byId.get(x.trigger)))continue;
@@ -583,9 +662,12 @@ export async function recallMemoryMemo2(cards, query, settings, {
       .sort((a, b) => (request.sceneEcho.get(b.n.id) ?? 0) - (request.sceneEcho.get(a.n.id) ?? 0) || b.salience - a.salience || b.n.last - a.n.last);
     for (const row of echoedRows.slice(0, 2)) choose(row);
   }
+  for (const { row, direct } of continuityByActor.values()) {
+    if (canAdmitPreHotCushion(row)) choose(row, direct && (row.n.last >= hotCutoff || coldGrounded(row)));
+  }
   for(const {pair,beats} of request.timeline)if(pair.some(p=>primary.has(p)&&p!==stage.player)){
     const newest=beats.map(k=>byId.get(k)).filter(Boolean).at(-1);
-    if(newest && (historyIntent || confirmed(newest)))choose(newest);
+    if(newest && (historyIntent || confirmed(newest)) && canAdmitPreHotCushion(newest))choose(newest);
   }
   if (request.reunion?.size) {
     let addedReunionBeats = 0;
@@ -596,35 +678,33 @@ export async function recallMemoryMemo2(cards, query, settings, {
         x.n.last >= 0 && x.n.last < hotCutoff && x.n.part.includes(rp) && !visibleEcho(x.n) && canStageKnow(x.n)
       );
       const sharedWithStage = candidatesForActor
-        .filter(x => x.n.part.some(p => p !== rp && onStagePartners.has(p)))
+        .filter(x => x.n.part.some(p => p !== rp && onStagePartners.has(p)) && focusCastCount(x.n) >= offStageMajorCount(x.n))
         .sort((a, b) => b.n.last - a.n.last || b.salience - a.salience);
       const pick = sharedWithStage[0]
+        ?? candidatesForActor.filter(x => focusCastCount(x.n) >= offStageMajorCount(x.n)).sort((a, b) => b.n.last - a.n.last || b.salience - a.salience)[0]
         ?? candidatesForActor.slice().sort((a, b) => b.n.last - a.n.last || b.salience - a.salience)[0];
-      if (pick) {
+      if (pick && canAdmitPreHotCushion(pick)) {
         if (!seen.has(pick.n.c.id)) addedReunionBeats++;
         choose(pick);
       }
     }
   }
-  for(const x of candidates.slice(budgets.coldRecallLimit))if(x.r.has('comp')&&matches(x.n.body).length>1)choose(x);
+  for (const rp of presentNonPlayerActors) {
+    if (preHotCoveredPartners.has(rp) || selected.some(s => s.n.part.includes(rp))) continue;
+    const cushion = ordered
+      .filter(x => x.n.last >= 0 && x.n.last < hotCutoff && x.n.part.includes(rp) && !visibleEcho(x.n) && canStageKnow(x.n) && focusCastCount(x.n) >= offStageMajorCount(x.n))
+      .sort((a, b) => Number(b.n.part.some(p => p !== rp && onStagePartners.has(p))) - Number(a.n.part.some(p => p !== rp && onStagePartners.has(p))) || b.n.last - a.n.last || b.salience - a.salience)[0];
+    if (cushion) choose(cushion);
+  }
+  for(const x of candidates.slice(budgets.coldRecallLimit))if(x.r.has('comp')&&lowDfMatches(x.n).length>1&&canAdmitPreHotCushion(x))choose(x);
 
   // Rolling Character Chronicles (weight-scaled soft caps + elastic burst + parallel-line isolation + 0-API fallback)
-  const playerPlaceholder = /^(?:玩家|用户|我|主角|旁白|user|player|narrator)$/iu;
   const partnerDisplay = cleanPlayer && !playerPlaceholder.test(cleanPlayer) ? canonical(cleanPlayer) : '玩家';
   const parallelPeople = new Set(
     (sceneSignals.secondaryPeople ?? [])
       .map(n => foldName(canonical(n)))
       .filter(k => k && k !== stage.player && !playerPlaceholder.test(k) && !presentPeople.has(k) && !casualPeople.has(k))
   );
-  const genericKnownRe = /^(?:公开|全员|众人|在场众人|所有人|大家)$/u;
-  const personKnows = (rec, pk) => {
-    const known = Array.isArray(rec?.knownBy) ? rec.knownBy.filter(x => typeof x === 'string' && x.trim()) : [];
-    if (!known.length || known.some(x => genericKnownRe.test(x.trim()))) return true;
-    return known.some(x => {
-      const resolved = x.trim() === '玩家' && stage.player ? stage.player : inv.resolvePerson(x.trim());
-      return resolved === pk || foldName(canonical(x)) === pk;
-    });
-  };
   const actors = new Set([...presentPeople,...stage.explicit,...parallelPeople,...remote]);
   const seenDirectives = new Set();
   let directiveSeq = 0;
@@ -871,8 +951,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
   if (evoMode !== 'off' && expansion.anchorFloor >= 20) {
     const recentTextRaw = `${latestSceneTurn}\n${cleanedFocusQuery}`;
     const highTension = /厮杀|激战|交锋|搏命|追杀|逃命|濒死|重伤昏迷|枪口|刀锋|剑气|爆炸|坍塌|窒息|吻住|拥吻|衣衫|喘息|滚烫|相拥而眠/u.test(recentTextRaw);
-    const transitionWindow = /转场|次日|第二天|隔天|清晨|天亮|傍晚|入夜|夜幕|午后|散步|走在|街上|街头|巷口|回到|推门|茶馆|酒馆|车站|月台|闲聊|歇息|忙完|告一段落|等待|空档|良久|沉默片刻/u.test(recentTextRaw)
-      || cleanedFocusQuery.length <= 18;
+    const transitionWindow = /转场|次日|第二天|隔天|清晨|天亮|傍晚|入夜|夜幕|午后|散步|走在|街上|街头|巷口|回到|推门|茶馆|酒馆|车站|月台|闲聊|歇息|忙完|告一段落|等待|空档|良久|沉默片刻/u.test(recentTextRaw);
     const sceneCheckFold = foldName(`${cleanedScene} ${cleanedFocusQuery}`);
     const timeCheckFold = foldName(`${sceneTime || ''} ${latestSceneTurn.slice(0, 260)} ${cleanedFocusQuery}`);
     const timeTokens = ['周末','周六','周日','月底','月初','除夕','中秋','春天','夏日','夏天','秋天','秋日','冬天','冬日','入夜','深夜','午夜','黎明','清晨','傍晚','雨天','下雨','雪天','三天后','七天后'];
@@ -989,23 +1068,30 @@ export async function recallMemoryMemo2(cards, query, settings, {
   }
   if(cleanedFocusQuery.length<24||stage.ambiguous.length){
     for(const c of recent.slice(5,8)){
-      if(!byId.has(c.id)||visibleEcho(byId.get(c.id).n)||!sceneLink(byId.get(c.id).n)||seen.has(c.id)||!c.title||!c.knownBy?.length)continue;
+      const row = byId.get(c.id);
+      if(!row||visibleEcho(row.n)||!sceneLink(row.n)||seen.has(c.id)||!c.title||!c.knownBy?.length||!canAdmitPreHotCushion(row))continue;
       const step=c.evolutionSteps?.find(s=>typeof s==='string'&&s.length>=6);
       const item = {id:c.id, card:c, title:c.title, knownBy:c.knownBy, infoGap:beatInfoGap(c), time:c.temporal?.occurredAt||c.storyTime||'', cardIds:[c.id]};
       item.summary = [item.title,step].filter(Boolean).join(' · ');
       add('warmMacros', c.id, item);
       seen.add(c.id);
+      if (c.last < hotCutoff) {
+        for (const p of row.n.part) preHotCoveredPartners.add(p);
+      }
     }
   }
-  const directoryRows=directoryBudget&&(historyIntent||Object.keys(directoryOverrides??{}).length||settings.directoryInjectionEnabled===true)?
+  const fullDirectoryMode = Boolean(directRecall || Object.keys(directoryOverrides ?? {}).length);
+  const effectiveDirectoryBudget = fullDirectoryMode ? directoryBudget : Math.min(directoryBudget, 240);
+  const effectiveDirectoryMaxLines = fullDirectoryMode ? 45 : 2;
+  const directoryRows=effectiveDirectoryBudget&&(fullDirectoryMode||settings.directoryInjectionEnabled===true)?
     buildEventDirectory(activeCards,{starredFloors,overrides:directoryOverrides,deltaEvents:deltas}):[];
-  const coldDirectory=selectColdDirectoryForRecall(directoryRows,{warmCutoff,excludedCardIds:seen,priorityActors:new Set([...presentPeople,...stage.explicit]),budgetUnits:directoryBudget});
+  const coldDirectory=selectColdDirectoryForRecall(directoryRows,{warmCutoff,excludedCardIds:seen,priorityActors:new Set([...presentPeople,...stage.explicit]),budgetUnits:effectiveDirectoryBudget,maxLines:effectiveDirectoryMaxLines});
   for(const [i,line] of coldDirectory.lines.entries())add('coldDirectoryLines','dir:'+i,line);
-  if (!selected.length && !quote && !rawEvidence.size) {
-    const continuity = ordered.find(row => !visibleEcho(row.n) && sceneActor(row.n) && row.n.last >= warmCutoff)
-      ?? (!nonPlayerStageSet.size ? ordered.find(row => !visibleEcho(row.n) && row.n.last >= hotCutoff && !row.n.people.some(person => casualPeople.has(person))) : null);
+  if (!selected.length && !quote && !rawEvidence.size && (!hasNamedPlayer || hasQuerySubstance)) {
+    const continuity = ordered.find(row => !visibleEcho(row.n) && sceneActor(row.n) && row.n.last >= warmCutoff && canAdmitPreHotCushion(row))
+      ?? (!nonPlayerStageSet.size && !hasNamedPlayer ? ordered.find(row => !visibleEcho(row.n) && row.n.last >= hotCutoff && !row.n.people.some(person => casualPeople.has(person))) : null);
     if (continuity) choose(continuity);
-    else if (!nonPlayerStageSet.size) {
+    else if (!nonPlayerStageSet.size && !hasNamedPlayer) {
       const lastBeat = ordered.find(row => !visibleEcho(row.n) && !row.n.people.some(person => casualPeople.has(person)));
       if (lastBeat) choose(lastBeat);
     }

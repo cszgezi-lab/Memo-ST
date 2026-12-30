@@ -4,7 +4,7 @@ import {sourceFloors} from './product-narrative.js';
 import {explicitSubjectNames} from './product-person-profiles.js';
 import {storyTimeRange} from './temporal.js';
 
-export const memoryHistoryIntent=query=>/(?:当初|以前|过去|当时|曾经|最初|起初|先前|之前|历史|历程|哪一楼|第几楼)|(?:关系|态度|性格|口吻|人设|约定|承诺).{0,8}(?:发展|变化|改变|过程)|为什么.{0,12}(?:改变|变化|变成)/u.test(String(query??''));
+export const memoryHistoryIntent=query=>/(?:当初|当年|早年|最早|以前|过去|当时|曾经|最初|起初|先前|之前|往事|回忆|回想|历史|历程|哪一楼|第几楼)|(?:关系|态度|性格|口吻|人设|约定|承诺).{0,8}(?:发展|变化|改变|过程)|为什么.{0,12}(?:改变|变化|变成)/u.test(String(query??''));
 const kinds=new Set(['relationshipChanges','commitmentChanges']);
 const floor=r=>Math.max(-1,...sourceFloors(r));
 const body=r=>r.description??r.content??r.text;
