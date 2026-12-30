@@ -220,6 +220,17 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
 
   function renderTagsBody(s) {
     const st = s.settings ?? {};
+    if (!renderTagsBody.bound) {
+      root.addEventListener('change', event => {
+        if (!event.target.matches?.('[data-parallel-markers]')) return;
+        const parallelMarkers = event.target.value;
+        void run(async () => {
+          await app.saveSettings({ parallelMarkers });
+          toast?.('平行线标记已保存');
+        }, { name: 'save-settings' });
+      });
+      renderTagsBody.bound = true;
+    }
     const cfg = safeNarrativeConfig(st.narrativeExtraction);
     const rules = rulesFromConfig(cfg);
     const ed = ui.tagEdit;
@@ -256,6 +267,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
           <button type="button" class="sw ${st.stripBilingual !== false ? '' : 'off'}" data-set-toggle="stripBilingual"></button>
         </div>
       </div>
+      <div class="field-row"><label>平行线标记</label><input class="rpg-input" data-parallel-markers maxlength="1000" value="${esc(st.parallelMarkers ?? '')}" placeholder="逗号分隔标签名或行首标记，留空则不切分平行线" /></div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap">
         <button type="button" class="rpg-btn sm primary" data-tag-add>新增标签</button>
         <div style="display:flex;align-items:center;gap:6px">

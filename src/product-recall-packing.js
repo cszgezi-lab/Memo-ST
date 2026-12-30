@@ -1,11 +1,11 @@
 import { stableStringify, throwIfAborted, sha256 } from './utils.js';
-import { tokenizeChinese } from './retrieval.js';
+import { tokenizeChinese } from './tokenizer.js';
 import { dictionaryQuery, isScenePerson, validTerm } from './product-dictionary.js';
 import { foldName } from './persona-identity.js';
 import { nameMentionAt } from './name-fold.js';
 import { sceneClockFromMessages } from './temporal.js';
-import { narrativeEvidence, withoutPrivateSpeech } from './memory-evidence.js';
-import { extractCleanNarrativeText } from './memo2-summary.js';
+import { stripNonStoryRpgBlocks as narrativeEvidence, withoutPrivateSpeech, extractCleanNarrativeText, sceneBranches, SCENE_BRANCH, stripSceneHud, visibleTranscript, finalizedVisible } from './transcript.js';
+export { sceneBranches, SCENE_BRANCH, stripSceneHud } from './transcript.js';
 
 // Wall time includes time in background or with the process suspended. It is
 // not CPU time. Older logs without this probe cannot recover that distinction.
@@ -36,28 +36,6 @@ export function auxiliaryInjectionReason(payload){
     ?'variable_update':null;
 }
 
-const HUD_KEY = /^(?:hp|mp|sp|xp|exp|lv|level|time|location|status|stamina|mana|时间|地点|位置|体力|灵力|状态|等级|生命|境界)\s*[:：=]\s*\S/iu;
-
-export function stripSceneHud(source) {
-  let text = String(source ?? '')
-    .replace(/<((?:[a-z0-9]+[_-])*(?:hud|status|director|recap|check|plan|note|report|mind|options|quest|tone|typesetting_spec|physiology|weather|battle_[a-z0-9_]+|rpg_[a-z0-9_]+|b\d+_hit))\b[^>]*>[\s\S]*?<\/\1\s*>/giu, '\n')
-    .replace(/<(?:[a-z0-9]+[_-])*(?:hud|status|director|recap|check|plan|note|report|mind|options|quest|tone|typesetting_spec|physiology|weather|battle_[a-z0-9_]+|rpg_[a-z0-9_]+|b\d+_hit)\b[^>]*>[\s\S]*$/iu, '')
-    .replace(/<StatusPlaceHolderImpl\b[^>]*\/?>/giu, '\n');
-  if (/<\/(?:[a-z0-9]+[_-])*(?:hud|status|director|recap|check|plan|note|report|mind|options|quest|tone|typesetting_spec|physiology|weather|battle_[a-z0-9_]+|rpg_[a-z0-9_]+|b\d+_hit)\s*>/i.test(text)) {
-    text = text.replace(/^[\s\S]*?<\/(?:[a-z0-9]+[_-])*(?:hud|status|director|recap|check|plan|note|report|mind|options|quest|tone|typesetting_spec|physiology|weather|battle_[a-z0-9_]+|rpg_[a-z0-9_]+|b\d+_hit)\s*>/iu, '\n');
-  }
-  return text
-    .split(/\r?\n/u).filter(line => {
-      if (!/[|｜]/u.test(line) || /^\s*["'“「『〔]/u.test(line)) return true;
-      const slots = line.split(/[|｜]/u).map(s => s.trim()).filter(Boolean);
-      if (HUD_KEY.test(slots[0]) && slots.filter(s => HUD_KEY.test(s)).length >= 2) return false;
-      return !(slots.length >= 8 && slots.filter(s => /^\d+\s*\/\s*\d+$/u.test(s)).length >= 2 &&
-        slots.some(s => /^(?:S\d+N\d+|\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2})$/iu.test(s)));
-    }).join('\n');
-}
-
-export const SCENE_BRANCH = '\n\u2029\n';
-
 const recallOpenings=new WeakMap();
 
 export function beginRecallOpen(state) {
@@ -85,19 +63,7 @@ export async function awaitRecallReady(app,pending=()=>false,limit=1500) {
   return !app.disposed && (id ? current()===id : app.epoch===epoch) && (!scope || stableStringify(scope)===stableStringify(app.boundScope??null));
 }
 
-export function sceneBranches(value) {
-  const [source,...branches] = String(value ?? '').split(SCENE_BRANCH);
-  const main = source.replace(/<((?:[a-z0-9]+_)?parallel(?:_line)?)\b[^>]*>([\s\S]*?)(?:<\/\1\s*>|$)/giu, (_,__,body) => {
-    branches.push(body);
-    return '\n';
-  }).replace(/(?:^|\n)\s*【平行线[｜|][\s\S]*$/u, body => {
-    branches.push(body);
-    return '';
-  });
-  return [main,...branches];
-}
-
-export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtraction='',excludedTags=[],autoStripRpgBlocks=true,stripBilingual=true,rewriting=false,rewriteDraftAt=null}={}) {
+export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtraction='',excludedTags=[],parallelMarkers,autoStripRpgBlocks=true,stripBilingual=true,rewriting=false,rewriteDraftAt=null}={}) {
   if (rewriting) {
     if (Number.isInteger(rewriteDraftAt) && rewriteDraftAt >= 0 && rewriteDraftAt < messages.length) {
       messages = messages.slice(0, rewriteDraftAt);
@@ -141,14 +107,14 @@ export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtracti
   const playerSpeaker=rawSpeaker&&rawSpeaker.length<=48&&!/^(?:user|assistant|system|玩家|用户|我|主角|narrator|旁白)$/iu.test(rawSpeaker)?rawSpeaker:'';
   const extractPriorScene = prior => {
     const raw = String(prior?.text ?? prior?.mes ?? '');
-    const settings = {narrativeExtraction, excludedTags, autoStripRpgBlocks, stripBilingual};
-    const [main,...branches] = sceneBranches(raw);
-    const clean = text => withoutPrivateSpeech(text).replace(/<[^>]+>/gu, ' ').replace(/\s+/gu,' ').trim();
-    const summary = [...main.matchAll(/<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/giu)].at(-1)?.[1];
+    const settings = {narrativeExtraction, excludedTags, autoStripRpgBlocks, stripBilingual, parallelMarkers};
+    const {text:main,branches} = visibleTranscript(raw,settings,true);
+    const clean = text => text.replace(/<[^>]+>/gu, ' ').replace(/\s+/gu,' ').trim();
+    const summary = sceneBranches(withoutPrivateSpeech(raw),parallelMarkers)[0].matchAll(/<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/giu);
     const summaryText = narrativeExtraction || /(?:^|[,，\s])summary(?:$|[,，\s])/i.test(String(excludedTags)) ? '' :
-      clean(extractCleanNarrativeText(summary,settings)).slice(-500);
-    const prose = clean(extractCleanNarrativeText(main,settings));
-    const parts = branches.map(body=>clean(extractCleanNarrativeText(body,settings))).filter(Boolean);
+      clean(extractCleanNarrativeText([...summary].at(-1)?.[1],settings)).slice(-500);
+    const prose = clean(main);
+    const parts = branches.map(clean).filter(Boolean);
     const windowedProse = prose.length > 2200 ? `${prose.slice(0, 700)}\n${prose.slice(-1500)}` : prose;
     return {summaryText,sceneContext:[windowedProse,...parts].join(SCENE_BRANCH),mainSceneProse:prose.slice(-1200)};
   };
@@ -170,11 +136,11 @@ export function sceneRecallQuery(messages=[],sceneMessages=[],{narrativeExtracti
         return rawHead.length>0&&rawHead.length<12&&body.trim()===rawHead;
       });
     };
-    const livePrior=!staleAnchor?sceneMessages.filter(m=>m?.role==='assistant'&&typeof m.text==='string'&&m.text.trim()).findLast(matchesLiveAssistant):null;
+    const livePrior=!staleAnchor?sceneMessages.filter(m=>finalizedVisible(m)&&m.role==='assistant'&&typeof m.text==='string'&&m.text.trim()).findLast(matchesLiveAssistant):null;
     const priorInfo=livePrior?extractPriorScene(livePrior):{sceneContext:'',mainSceneProse:''};
     return {intent,context:'',characterContext:'',sceneContext:priorInfo.sceneContext,mainSceneProse:priorInfo.mainSceneProse,playerSpeaker,source,realUserIndex:-1};
   }
-  const prior=(latest?.role==='assistant'&&!trusted?sceneMessages:sceneMessages.slice(0,-1)).filter(m=>m?.role==='assistant').at(-1);
+  const prior=(latest?.role==='assistant'&&!trusted?sceneMessages:sceneMessages.slice(0,-1)).filter(m=>finalizedVisible(m)&&m.role==='assistant').at(-1);
   const continuation=/昨天|前天|上次|刚才|之前|那(?:个|些|两)|这(?:个|些)|继续|接着|帮忙|委托|答应|约定/u.test(intent);
   const {summaryText,sceneContext,mainSceneProse}=extractPriorScene(prior);
   const context=continuation?summaryText:'';
@@ -492,8 +458,8 @@ export function resolveInjectionIndex(messages=[],position='before_last',{anchor
 
 const QUOTED_SPEECH_RE=/\u201c[^\u201d]*\u201d|\u300c[^\u300d]*\u300d|\u300e[^\u300f]*\u300f|"[^"]*"|\u2018[^\u2019]*\u2019|(?<!\p{L})'[^'\n]+'(?!\p{L})/gu;
 
-export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=[],focusQuery=''){
-  const [primary,...secondary]=sceneBranches(sceneContext).map(s=>stripSceneHud(s).trim());
+export function extractSceneSignals(sceneContext='',dictionary={},dossierPeople=[],focusQuery='',parallelMarkers){
+  const [primary,...secondary]=sceneBranches(sceneContext,parallelMarkers).map(s=>stripSceneHud(s).trim());
   const text = primary;
   const entries=(dictionary.entries??[]).filter(e=>!e.disabled);
   const people=entries.filter(isScenePerson);

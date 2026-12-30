@@ -1,6 +1,6 @@
 import { sha256,sha256Async } from './utils.js';
 import {narrativeReading,narrativeReadingText} from './narrative-reading.js';
-import { stripNonStoryRpgBlocks } from './memo2-summary.js';
+import { stripNonStoryRpgBlocks } from './transcript.js';
 
 const readingCache=new WeakMap(),projectionCache=new WeakMap(),verifiedText=new WeakMap(),recallProjections=new WeakSet();
 

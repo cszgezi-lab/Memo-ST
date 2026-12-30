@@ -16,7 +16,7 @@ import { normalizeTags } from '../product-dictionary.js';
 import { factSubject, factKey, factValue } from '../product-person-profiles.js';
 import { STARRED_FLOORS_STORE_KEY, normalizeStarredFloor, normalizeStarredFloorList, extractStarFloorSnapshot } from '../product-starred-floors.js';
 import { DIRECTORY_OVERRIDES_STORE_KEY, normalizeDirectoryOverrides } from '../memo2-directory.js';
-import { extractCleanNarrativeText } from '../memo2-summary.js';
+import { extractCleanNarrativeText } from '../transcript.js';
 
 /** memory orchestration. Dependencies are limited by service-contracts.js. */
 export function createMemoryService(appScope) {

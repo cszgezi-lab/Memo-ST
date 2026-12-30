@@ -1681,6 +1681,7 @@ export function projectCharacterFacts(factCards, { query = '', limit = 6, asOf, 
         || (tracked && (prev.source_ref !== source_ref || prev.holder !== holder)))));
     const candidate = {
       bucket, owner, family, label, subKind, key, value, ...(nodes ? {chronicleNodes:nodes} : {}), floor, live, queried, keepsake, rev: card.rev, remove, expires,
+      ...(projection && Array.isArray(card.knownBy) && card.knownBy.length ? {knownBy:card.knownBy} : {}),
       hardExpiry, referenced, milestone, ...proof, ...(milestone ? { value_exact: rawValue } : {}),
       source_ref, item_id: card.item_id, kind, entity, holder: custody ? entity : holder, tracked, custody, thread_ref: card.thread_ref,
       importance: card.importanceLevel ?? 3, active: live && card.active_lock && now < hardExpiry, conflict,

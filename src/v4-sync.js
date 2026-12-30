@@ -1,10 +1,39 @@
 import { FloorDependencies } from './product-narrative.js';
 import { normalizeHostMessage } from './product-host-adapters.js';
 import { sourceKey } from './product-sources.js';
-import { sourceFloors } from './product-narrative.js';
+import { fullSearchText, sourceFloors } from './product-narrative.js';
 
 const sessions=new WeakMap();
-const eq=(x,y)=>x&&y&&Object.keys(x).every(k=>x[k]===y[k]);
+const ticks=['tick','observed_tick','origin_tick','originTick','observedTick','floor','first','last'];
+const nested=['mutable_progress','immutable_anchor','temporal','history','custody_changes','continuity','awareness','followUps','relatedEvents','beats','keyDialogues','focusDialogues'];
+function coordinates(row,visit){
+  if(!row || typeof row!=='object')return;
+  if(Array.isArray(row)){
+    for(const item of row)coordinates(item,visit);
+    return;
+  }
+  for(const f of sourceFloors(row))visit(f);
+  for(const k of ticks)if(Number.isSafeInteger(row[k]))visit(row[k]);
+  for(const k of nested)if(row[k])coordinates(row[k],visit);
+}
+
+function remap(row,moved){
+  const map=f=>moved.get(f)??f;
+  if(!row || typeof row!=='object')return row;
+  if(Array.isArray(row))return row.map(item=>remap(item,moved));
+  const copy={...row};
+  const floors=sourceFloors(row);
+  if(floors.length){
+    copy.sourceFloors=floors.map(map);
+    copy.sourceOrderResolved=true;
+    if(row.floorSpans)copy.floorSpans=row.floorSpans.map(sp=>sp.map(map));
+    if(row.floorRange)copy.floorRange=row.floorRange.map(map);
+  }
+  for(const k of [...ticks,'floorIndex'])if(moved.has(row[k]))copy[k]=map(row[k]);
+  for(const k of nested)if(row[k])copy[k]=remap(row[k],moved);
+  return copy;
+}
+const eq=(x,y)=>x===y||x&&y&&typeof x==='object'&&Object.keys(x).every(k=>x[k]===y[k]);
 const add=(map,k,v)=>{if(!map.has(k))map.set(k,new Set());map.get(k).add(v)};
 const hostId=m=>m?.id??m?.messageId??m?.uuid??m?.sourceId;
 export function floorMount(scope,chat,cards,stamp,{cold=false,onDone}={}){
@@ -25,7 +54,7 @@ export function floorMount(scope,chat,cards,stamp,{cold=false,onDone}={}){
   const mountedFloors = new Map(ids.map((id,index)=>[id,index]));
   for(const c of cards){
     if (c.floorRange) rangeIndex.index(c,c.id,[]);
-    for(const f of sourceFloors(c))if(ids[f])add(dependencies,ids[f],c.id);
+    coordinates(c,f=>{if(ids[f])add(dependencies,ids[f],c.id)});
     for(const ref of c.sourceRefs??[]){
       if(String(ref.sourceId).startsWith('user-note_'))continue;
       const f=host.get(ref.sourceId)??Number(/^message:(\d+):/.exec(ref.sourceId)?.[1]);
@@ -93,6 +122,18 @@ export function floorPatch(scope,chat,stamp,names,touched){
     s.dependencies.delete(sid);s.positions.delete(sid);s.ids.splice(i,1);old.splice(i,1);
     s.shiftFrom=Math.min(i,s.shiftFrom??Infinity);
   };
+  if(delta>0 && old.length){
+    const last=old.length-1;
+    if(s.byRow.get(chat[last])!==s.ids[last]){
+      let cut=0;
+      while(cut<old.length && same(cut) && (s.byRow.get(chat[cut])??s.ids[cut])===s.ids[cut])cut++;
+      if(cut<old.length){
+        for(let i=cut;i<old.length;i++)invalidateFloor(s,s.ids[i]);
+        s.ids.length=old.length=cut;
+        s.shiftFrom=Math.min(cut,s.shiftFrom??Infinity);
+      }
+    }
+  }
   if(delta<0){
     const matches=(i,j)=>i<0||!!chat[i]&&(s.byRow.get(chat[i])??s.ids[j])===s.ids[j]&&eq(old[j],stamp(chat[i]));
     const known=t.length===1&&delta===-1&&t[0]<=chat.length&&matches(t[0]-1,t[0]-1)&&(t[0]===chat.length||matches(t[0],t[0]+1));
@@ -135,10 +176,27 @@ export function asOf(cards,floor){
   if(!Number.isSafeInteger(floor)||floor<0)return cards;
   let out=null;
   for(let i=0;i<cards.length;i++){
-    const c=cards[i],end=c.floorRange?.[1]??-1;
-    if(end>floor||(sourceFloors(c).at(-1)??-1)>floor){
+    const c=cards[i];
+    if((sourceFloors(c).at(-1)??-1)>floor || c.floorRange?.[1]>floor || c.observed_tick>floor || c.tick>floor){
       out??=cards.slice(0,i);
-    }else if(out)out.push(c);
+      continue;
+    }
+    let row=c;
+    for(const key of ['awareness','followUps','relatedEvents','beats']){
+      if(!Array.isArray(c[key]) || !c[key].length)continue;
+      const filtered=asOf(c[key],floor);
+      if(filtered===c[key])continue;
+      if(row===c)row={...c};
+      row[key]=filtered;
+    }
+    if(row!==c){
+      out??=cards.slice(0,i);
+      if(row.relatedEvents!==c.relatedEvents){
+        row.text=row.searchText=[fullSearchText(row,row.description),...row.relatedEvents.map(e=>fullSearchText(e,''))].join('\n');
+        if(row.localSearchText)row.localSearchText=row.searchText;
+      }
+    }
+    if(out)out.push(row);
   }
   return out??cards;
 }
@@ -152,10 +210,16 @@ export function sourceView(scope,cards){
       s.moved=new Map();
       for(const [sid,f] of s.positions)if(s.order.get(sid)!==f)s.moved.set(f,s.order.get(sid));
     }
-    const map=f=>s.moved.get(f)??f;
-    result=cards.map(c=>{
-      const floors=sourceFloors(c);
-      return floors.some(f=>s.moved.has(f))?{...c,sourceFloors:floors.map(map),floorSpans:c.floorSpans?.map(sp=>sp.map(map)),floorRange:c.floorRange?.map(map),floorIndex:map(c.floorIndex),sourceOrderResolved:true}:c;
+    result=cards.flatMap(c=>{
+      if(s.dirty.has(c.id)||s.unknown.has(c.id))return [];
+      let shifted=false,missing=false;
+      coordinates(c,f=>{
+        if(!s.moved.has(f))return;
+        shifted=true;
+        if(s.moved.get(f)==null)missing=true;
+      });
+      if(missing)return [];
+      return shifted?[{...remap(c,s.moved),sourceOrderResolved:true}]:[c];
     });
   }
   if(s.dirty.size||s.unknown.size)result=result.filter(c=>!s.dirty.has(c.id)&&!s.unknown.has(c.id));

@@ -1,4 +1,4 @@
-import { LocalBM25Index, tokenizeChinese } from './retrieval.js';
+import { tokenizeChinese } from './tokenizer.js';
 import { estimateUnits, clone, stableStringify, throwIfAborted, yieldLocalWork } from './utils.js';
 import { enrichRetrievalMetadata } from './product-dictionary.js';
 import { fullSearchText, narrativeText, recordTitle, sourceFloors, sourceLabel, stateLabel, awarenessLabel, viaLabel, relationLabel, epistemicLabel, fieldLabel,scopeLabel,compactAwarenessText } from './product-narrative.js';
@@ -11,6 +11,8 @@ import { originalSourceText, projectSourceForRecall } from './source-recall-evid
 import { innerLifeText, markDiaryHistory } from './character-journal.js';
 import { extractLatestPointTime } from './memo2-schema.js';
 import { recallMemoryMemo2 } from './memo2-recall.js';
+import { parseModuleField } from './product-custom-modules.js';
+import { asOf } from './v4-sync.js';
 
 export const CATEGORY_LABELS = Object.freeze({ events: '事件', awarenessChanges: '知情', entityFactChanges: '人物与事实', relationshipChanges: '关系', personaChanges: '人设变化', commitmentChanges: '约定', performanceHints: '演绎参考', summaryView: '楼层摘要', conflicts: '冲突与疑点', knowledge: '资料' });
 /** Short names for the compact category tiles only. At 390px the full labels
@@ -96,14 +98,18 @@ export async function memoryCardsAsync(records={},options={},{check=()=>{}}={}){
   check();return next.value;
 }
 
-function* memoryCardSteps(records = {}, { hidden = [], knowledge = [], includeAwareness = false } = {}) {
+function* memoryCardSteps(records = {}, { hidden = [], knowledge = [], includeAwareness = false, throughFloor = null } = {}) {
+  if(Number.isSafeInteger(throughFloor) && throughFloor>=0){
+    records=Object.fromEntries(Object.keys(CATEGORY_LABELS).map(k=>[k,asOf(records[k]??[],throughFloor)]));
+    knowledge=asOf(knowledge,throughFloor);
+  }
   const ignored = new Set(hidden);
   const cards = [];
-  const visible=r=>!ignored.has(r.id)&&!['retracted','superseded'].includes(r.lifecycleState);
+  const visible=r=>!ignored.has(r.id) && !r.hidden && !r.is_hidden&&!['retracted','superseded'].includes(r.lifecycleState);
   const links=r=>[r.eventRef,r.eventId,r.sourceEventId,r.recordRef,...(r.eventRefs??[]),...(r.eventIds??[])].filter(Boolean);
-  const events=(records.events??[]).filter(visible),eventById=new Map(events.map(e=>[e.id,e]));
+  const events=(records.events??[]).filter(r=>visible(r)&&!r.disabled),eventById=new Map(events.map(e=>[e.id,e]));
   const sourcedFloorDetails=new Map();
-  for(const floor of records.summaryView??[])if(visible(floor))for(const id of links(floor)){
+  for(const floor of records.summaryView??[])if(visible(floor)&&!floor.disabled)for(const id of links(floor)){
     const event=eventById.get(id);
     if(!event||!sharesSource(floor,event))continue;
     const detail=recordDescription({...floor,category:'summaryView'});
@@ -112,10 +118,10 @@ function* memoryCardSteps(records = {}, { hidden = [], knowledge = [], includeAw
     sourcedFloorDetails.get(id).push(detail);
   }
   const eventsBySource=dependencyIndex(events,e=>(e.sourceRefs??[]).map(r=>r.sourceId));
-  const knowledgeRows=(records.awarenessChanges??[]).filter(r=>visible(r)&&r.knowledgeReview?.status!=='pending');
+  const knowledgeRows=(records.awarenessChanges??[]).filter(r=>visible(r)&&!r.disabled&&r.knowledgeReview?.status!=='pending');
   const awarenessFor = dependencyIndex(knowledgeRows,links);
   const unlinkedBySource=dependencyIndex(knowledgeRows.filter(a=>!links(a).length),a=>(a.sourceRefs??[]).map(r=>r.sourceId));
-  const commitments=markMemoryStates((records.commitmentChanges??[]).filter(visible).map(r=>({...r,category:'commitmentChanges'})));
+  const commitments=markMemoryStates((records.commitmentChanges??[]).filter(r=>visible(r)&&!r.disabled).map(r=>({...r,category:'commitmentChanges'})));
   const commitmentById=new Map(commitments.map(r=>[r.id,r]));
   const rawCommitmentById=new Map((records.commitmentChanges??[]).map(r=>[r.id,r]));
   const followUpLinks=a=>[a.eventRef,a.completionOf,a.correctionOf,a.supersedes,...(a.eventRefs??[])];
@@ -124,7 +130,7 @@ function* memoryCardSteps(records = {}, { hidden = [], knowledge = [], includeAw
     if (category==='knowledge'||category==='awarenessChanges'&&!includeAwareness)continue;
     for (const record of records[category] ?? []) {
       if(record.journalOnly&&!record.innerLife?.text)continue;
-      if (ignored.has(record.id) || ['retracted', 'superseded'].includes(record.lifecycleState)) continue;
+      if (!visible(record)) continue;
       const refIds = new Set([record.id,...links(record)].filter(Boolean));
       // A knowledge row describes this actor's knowledge, not every other actor
       // linked to the same event. Shared event IDs don't make claims interchangeable.
@@ -163,7 +169,7 @@ function* memoryCardSteps(records = {}, { hidden = [], knowledge = [], includeAw
         // disappear. Attach only to its exact frozen floor, never invent an
         // event relationship or spread this actor's claim to participants.
         if(category==='summaryView')card.awareness=[...awarenessFor([record.id]),...unlinkedBySource((record.sourceRefs??[]).map(r=>r.sourceId)).filter(a=>sharesSource(a,record))].filter(notLater);
-        card.relatedEvents=[...new Map(related.map(e=>[e.id,e])).values()].map(e=>({id:e.id,title:recordTitle(e),participants:clone(e.participants??[]),location:clone(e.location??null),temporal:clone(e.temporal??e.storyTime??e.time??null),awareness:category==='summaryView'?clone(awarenessFor([e.id]).filter(a=>notLater(a)&&awarenessAssociationSupported(a,e))):[]}));
+        card.relatedEvents=[...new Map(related.map(e=>[e.id,e])).values()].map(e=>({id:e.id,sourceFloors:sourceFloors(e),title:recordTitle(e),participants:clone(e.participants??[]),location:clone(e.location??null),temporal:clone(e.temporal??e.storyTime??e.time??null),awareness:category==='summaryView'?clone(awarenessFor([e.id]).filter(a=>notLater(a)&&awarenessAssociationSupported(a,e))):[]}));
       }
       card.text=card.searchText=fullSearchText(card,description);
       if(card.relatedEvents?.length)card.text=card.searchText+='\n'+card.relatedEvents.map(e=>fullSearchText(e,'')).join('\n');
@@ -405,11 +411,56 @@ export function relevantPassage(body,brief,query){
   // not silently stripped. Never truncate inside a sentence.
   return sentences.slice(Math.max(0,n-1),n+2).join('');
 }
-export function selectRecallCards(cards, settings, {includeAwareness=false,projectSource=true}={}) {
-  cards=cards.filter(c=>!(c.category==='commitmentChanges'&&c.state==='unknown'));
-  cards=cards.filter(c=>c.knowledgeReview?.status!=='pending');
-  cards=cards.filter(c=>!c.journalOnly||(settings.journalEnabled!==false&&c.innerLife?.text&&!c.innerLife.disabled));
-  return cards.filter(c => c.customInject !== false && (includeAwareness||c.category !== 'awarenessChanges'||c.standaloneRecall===true) && !['retracted', 'superseded'].includes(c.lifecycleState) && (c.category !== 'conflicts'||c.sourceRefs?.length>0) && (settings.personaEnabled || !['entityFactChanges','personaChanges','relationshipChanges','awarenessChanges'].includes(c.category)) && (settings.performanceEnabled || c.category !== 'performanceHints') && (settings.knowledgeEnabled || c.category !== 'knowledge')).map(c=>projectSource?projectSourceForRecall(c,settings.narrativeExtraction??''):c);
+export function recallCardsAsOf(cards,throughFloor,records){
+  const past=asOf(cards,throughFloor);
+  if(past===cards || !records)return past;
+  const allowed=new Set(past.map(c=>c.id));
+  const subset={};
+  for(const key of Object.keys(CATEGORY_LABELS)){
+    subset[key]=(records[key]??[]).filter(r=>allowed.has(r.id));
+  }
+  const joined=memoryCards(subset,{includeAwareness:true,throughFloor});
+  const byId=new Map(joined.map(c=>[c.id,c]));
+  return past.map(c=>c.customModuleId || c.mergedParts || c.sourceOrderResolved ? c : byId.get(c.id)??c);
+}
+
+export function selectRecallCards(cards, settings, {includeAwareness=false,projectSource=true,customModules=[],excludeCardIds=null}={}) {
+  const excluded=excludeCardIds instanceof Set ? excludeCardIds : new Set(excludeCardIds??[]);
+  function eligible(c){
+    if(!c || c.hidden || c.is_hidden || c.disabled===true || excluded.has(c.id) ||
+      ['retracted','superseded'].includes(c.lifecycleState) || c.knowledgeReview?.status==='pending')return false;
+    if(c.category==='commitmentChanges' && c.state==='unknown')return false;
+    if(c.journalOnly && (settings.journalEnabled===false || !c.innerLife?.text || c.innerLife.disabled))return false;
+    if(c.category==='conflicts' && !c.sourceRefs?.length)return false;
+    if(c.category==='awarenessChanges' && !includeAwareness && c.standaloneRecall!==true)return false;
+    if(c.category==='performanceHints' && settings.performanceEnabled===false)return false;
+    if(c.category==='knowledge' && settings.knowledgeEnabled===false)return false;
+    const tag=parseModuleField(factKey(c));
+    if(tag || c.customModuleId){
+      const mod=customModules.find(m=>m.id===(tag?.moduleId??c.customModuleId));
+      return mod?.enabled===true && !mod.disabled && !mod.archived &&
+        mod.fields?.some(f=>f.id===(tag?.fieldId??c.fieldId) && !f.disabled) &&
+        (mod.inject || mod.recallMode==='always' || mod.recallMode==='search' || mod.recallMode==null);
+    }
+    return c.customInject!==false && (settings.personaEnabled!==false ||
+      !['entityFactChanges','personaChanges','relationshipChanges','awarenessChanges'].includes(c.category));
+  }
+  function project(card){
+    let row=card;
+    for(const key of ['keyDialogues','focusDialogues','beats','awareness','followUps','relatedEvents']){
+      if(!Array.isArray(card[key]) || !card[key].length)continue;
+      const dialogue=key==='keyDialogues'||key==='focusDialogues';
+      const values=dialogue ? (settings.dialogueEnabled===false?[]:card[key].filter(q=>!q?.disabled))
+        : card[key].filter(eligible).map(project);
+      if(values.length!==card[key].length || values.some((v,i)=>v!==card[key][i]))row={...row,[key]:values};
+    }
+    if(row!==card && (card.searchText || card.localSearchText)){
+      row.text=row.searchText=fullSearchText(row,row.description);
+      delete row.localSearchText;
+    }
+    return projectSource?projectSourceForRecall(row,settings.narrativeExtraction??''):row;
+  }
+  return cards.filter(eligible).map(project);
 }
 export async function selectRecallCardsAsync(cards,settings,{signal,...options}={}){
   throwIfAborted(signal);
@@ -420,28 +471,31 @@ export async function selectRecallCardsAsync(cards,settings,{signal,...options}=
   }
   return selected;
 }
-export async function prepareRecallIndex(cache, cards, settings, { scopeKey, revision, signal } = {}) {
-  if (revision === undefined) throw new Error('recall cache requires a snapshot revision');
-  const selected=await selectRecallCardsAsync(cards,settings,{signal});
-  return cache.prepare(selected, { scopeKey, revision: { snapshot: revision, persona: settings.personaEnabled, performance: settings.performanceEnabled, knowledge: settings.knowledgeEnabled,journal:settings.journalEnabled,reading:settings.narrativeExtraction??'' }, k1: settings.bm25K1, b: settings.bm25B, signal });
+function assertRecallIds(cards){
+  const ids=new Set();
+  for(const card of cards){
+    if(typeof card.id!=='string' || !card.id.trim() || ids.has(card.id))throw new Error('recall snapshot contains missing or duplicate IDs');
+    ids.add(card.id);
+  }
 }
 
-export async function recallMemory(cards, query, settings, { reranker = null, signal, indexCache = null, scopeKey, revision, dictionary = null, focusQuery = query, sceneContext = '', dossierPeople = [], playerName = '', playerSpeaker = '', castingOverrides = {}, directiveOverrides = {}, customModules = [], starredFloors = [], directoryOverrides = {}, excludeCardIds = null, includeDirectory = true, liveChat = null, deliveredState = null, triggeredCast = [], triggeredPairs = [], triggeredTopics = [] } = {}) {
+export async function prepareRecallIndex(cache, cards, settings, { scopeKey, revision, signal } = {}) {
+  throwIfAborted(signal);
+  if(typeof scopeKey!=='string' || !scopeKey || revision===undefined)throw new Error('recall cache requires scope and snapshot revision');
+  return {index:null,stats:{status:'skipped',size:0,added:0,reindexed:0,metadata:0,removed:0}};
+}
+
+export async function recallMemory(cards, query, settings, { reranker = null, signal, indexCache = null, scopeKey, revision, dictionary = null, focusQuery = query, sceneContext = '', dossierPeople = [], playerName = '', playerSpeaker = '', castingOverrides = {}, directiveOverrides = {}, customModules = [], starredFloors = [], directoryOverrides = {}, excludeCardIds = null, includeDirectory = true, liveChat = null, throughFloor = null, records = null, deliveredState = null, triggeredCast = [], triggeredPairs = [], triggeredTopics = [] } = {}) {
   if (settings.sceneClock) settings = { ...settings, storyDate: settings.sceneClock.status === 'known' ? settings.sceneClock.date ?? '' : '' };
   throwIfAborted(signal);
-  let index = null;
-  if (indexCache && !reranker) {
-    if (typeof scopeKey !== 'string' || !scopeKey || revision === undefined) throw new Error('recall cache requires scope and snapshot revision');
-    const ids = new Set();
-    for (const card of selectRecallCards(cards, settings, { projectSource: false })) {
-      if (typeof card.id !== 'string' || !card.id || ids.has(card.id)) throw new Error('recall snapshot contains missing or duplicate IDs');
-      ids.add(card.id);
-    }
-  }
+  if(settings.retrievalBudgetUnits===0)return recallMemoryMemo2([],query,settings,{focusQuery,includeDirectory,revision});
+  if(indexCache && !reranker && (typeof scopeKey !== 'string' || !scopeKey || revision === undefined))
+    throw new Error('recall cache requires scope and snapshot revision');
+  cards=selectRecallCards(recallCardsAsOf(cards,throughFloor,records),settings,{customModules,excludeCardIds});
+  assertRecallIds(cards);
   return recallMemoryMemo2(cards, query, settings, {
     reranker,
     signal,
-    index,
     indexCache,
     revision,
     dictionary,
@@ -456,10 +510,9 @@ export async function recallMemory(cards, query, settings, { reranker = null, si
     customModules,
     starredFloors,
     directoryOverrides,
-    excludeCardIds,
     includeDirectory,
     sceneTime: currentSceneTime(settings),
-    liveChat,
+    liveChat:Number.isSafeInteger(throughFloor)&&throughFloor>=0?liveChat?.slice(0,throughFloor+1):liveChat,
     deliveredState,
     scopeKey,
   });

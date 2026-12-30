@@ -1,14 +1,14 @@
 
 
 import { directTerms } from './memo2-context.js';
-import { tokenizeChinese } from './retrieval.js';
+import { tokenizeChinese } from './tokenizer.js';
 import { addressStem, dictionaryQuery } from './product-dictionary.js';
 import { sourceFloors, narrativeText } from './product-narrative.js';
 import { extractSceneSignals, classifyPersonIntent, sceneBranches, SCENE_BRANCH } from './product-recall-packing.js';
 import { characterRecordSubjects } from './product-person-profiles.js';
 import { foldName } from './persona-identity.js';
 import { memoryHistoryIntent } from './memory-current-state.js';
-import { stripNonStoryRpgBlocks } from './memo2-summary.js';
+import { stripNonStoryRpgBlocks } from './transcript.js';
 
 export const BOOK_TITLE_RE = /《([^《》]{2,24})》/gu;
 const POSSESSIVE_CONCEPT_RE = /([一-鿿]{2,8})(?:的|之|里|那边的?)([一-鿿]{2,8})/gu;
@@ -346,10 +346,10 @@ export function prepareSceneAndQueryExpansion({
   }
   const canonical = name => canonMap.get(foldName(name)) ?? canonMap.get(addressStem(name)) ?? name;
 
-  const parts = sceneBranches(sceneContext).map(part=>stripNonStoryRpgBlocks(part, { stripBilingual: settings.stripBilingual, autoStripRpgBlocks: settings.autoStripRpgBlocks, extraExcludedTags: settings.excludedTags }));
+  const parts = sceneBranches(sceneContext,settings.parallelMarkers).map(part=>stripNonStoryRpgBlocks(part,settings));
   const cleanedFocusQuery = stripNonStoryRpgBlocks(focusQuery, { stripBilingual: settings.stripBilingual, autoStripRpgBlocks: settings.autoStripRpgBlocks, extraExcludedTags: settings.excludedTags });
   const cleanedScene = parts[0];
-  const sceneSignals = extractSceneSignals(parts.join(SCENE_BRANCH), lexicon, dossierPeople, cleanedFocusQuery);
+  const sceneSignals = extractSceneSignals(parts.join(SCENE_BRANCH), lexicon, dossierPeople, cleanedFocusQuery, settings.parallelMarkers);
   const historyIntent = memoryHistoryIntent(cleanedFocusQuery) ||
     /\b(?:history of|back then|in the past|used to|what (?:was|were|happened)|previously|how did .+ change)\b/iu.test(cleanedFocusQuery);
   const pendingCast = new Set(sceneSignals.pendingPeople.map(n=>foldName(canonical(n))));

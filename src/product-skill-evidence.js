@@ -1,5 +1,5 @@
 import { estimateUnits } from './utils.js';
-import { tokenizeChinese } from './retrieval.js';
+import { tokenizeChinese } from './tokenizer.js';
 import { foldName } from './name-fold.js';
 import { explicitSubjectNames, factSubject, factValue } from './product-person-profiles.js';
 

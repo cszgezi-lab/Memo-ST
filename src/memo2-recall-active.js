@@ -1,23 +1,12 @@
 import { analyzeCharacterAutoRoles } from './character-role-analyzer.js';
 import { PERSONA_ROLES } from './persona-casting.js';
-/**
- * Memo 3.0 Recall Stage 2: Epistemic Guards, Truth Resolution & Five-Lane Active State Packing.
- */
-
 import {
-  eventGap,standingGuard,
-  transientGuard,
-  pairGuardClues,
-  scopedGap,
   readLiveState,
   retainEvidence,
   relationshipWindow,
-  claimContent,
-  epistemicTargets,
   verifiedLiveThread,
-  guardText,
 } from './memo2-context.js';
-import { estimateUnits } from './utils.js';
+import { stableStringify } from './utils.js';
 import { isScenePerson } from './product-dictionary.js';
 import { narrativeText, recordTitle } from './product-narrative.js';
 import { characterRecordSubjects, factValue } from './product-person-profiles.js';
@@ -28,7 +17,7 @@ import {
   projectCharacterFacts,
   foldThreads,
   renderThreadParts,
-  extractInfoGap,extractKnownBy,
+  extractInfoGap, extractKnownBy,
   extractLatestPointTime,
   isTerminalThreadState,
   threadStateLabel,
@@ -224,7 +213,7 @@ export function buildActiveThreads(cards, activePeopleSet, queryTerms, canonical
 }
 
 function buildDiyRecallItems(cards, customModules, activePeopleSet, queryTerms, canonical) {
-  const mods = activeModules(customModules ?? []).filter(m => m.inject || m.recallMode === 'always' || m.recallMode === 'search');
+  const mods = activeModules(customModules ?? []).filter(m => m.enabled === true && !m.disabled && (m.inject || m.recallMode === 'always' || m.recallMode === 'search' || m.recallMode == null));
   if (!mods.length) return [];
   const modMap = new Map(mods.map(m => [m.id, m]));
   const grouped = new Map();
@@ -248,7 +237,15 @@ function buildDiyRecallItems(cards, customModules, activePeopleSet, queryTerms, 
     const personActive = isGlobal || activePeopleSet.has(foldName(g.subject));
     const ordered = g.rows.sort((a, b) => cardMaxFloor(a) - cardMaxFloor(b));
     const updateMode = g.fieldDef.updateMode ?? g.mod.updateMode ?? 'overwrite';
-    const values = ordered.map(r => narrativeText(factValue(r)).trim()).filter(Boolean);
+    const values = [];
+    for (const row of ordered) {
+      const value = factValue(row);
+      if (value === null || row.op === 'CLEAR') values.length = 0;
+      else {
+        const text = narrativeText(value).trim();
+        if (text) values.push(text);
+      }
+    }
     if (!values.length) continue;
 
     let renderedVal;
@@ -267,7 +264,7 @@ function buildDiyRecallItems(cards, customModules, activePeopleSet, queryTerms, 
 
     out.push({
       id: ordered.at(-1).id,
-      subject: g.subject,
+      subject: g.subject, recallMode,
       label: `${g.mod.name}·${g.fieldDef.label}`,
       value: renderedVal,
       latestValue: values.at(-1),
@@ -282,7 +279,6 @@ function buildDiyRecallItems(cards, customModules, activePeopleSet, queryTerms, 
 
 export function packActiveStateLanes({
   activeCards,
-  deltas,
   recent,
   openThreads,
   folded,
@@ -310,7 +306,6 @@ export function packActiveStateLanes({
   warmSpan,
   warmCutoff,
   hotCutoff,
-  activeStateBudget,
   live,
   liveChat,
   deliveredState,
@@ -322,282 +317,10 @@ export function packActiveStateLanes({
     playerName,
   });
   const roleWeightOf = keyOrName => roleAnalysis.get(foldName(canonical(keyOrName)))?.weight ?? 2;
-  const targets = epistemicTargets(cleanedFocusQuery, lexicon.entries ?? [], canonical, presentPeople, casualPeople);
-  const eventById = new Map();
-  const eventByClaim = new Map();
-  for (const e of deltas) {
-    eventById.set(e.id, e);
-    if (e.claim_id) eventByClaim.set(e.claim_id, eventByClaim.has(e.claim_id) ? null : e);
-  }
-  const parentOf = c => c.category === 'events' ? c : c.eventRef ? eventById.get(c.eventRef)
-    : c.eventRefs?.length === 1 ? eventById.get(c.eventRefs[0]) : eventByClaim.get(c.claim_id);
-  const laterKnownByPerson = new Map();
-  for (const c of activeCards) {
-    if (c.hidden || c.is_hidden || c.category !== 'awarenessChanges' || String(c.status ?? c.knowledgeStatus).toLowerCase() !== 'known') continue;
-    const k = foldName(canonical(c.person ?? c.subject ?? ''));
-    if (!k || !eligible.has(k)) continue;
-    if (!laterKnownByPerson.has(k)) laterKnownByPerson.set(k, []);
-    laterKnownByPerson.get(k).push({card:c,floor:cardMaxFloor(c)});
-  }
-  const personLexicon = (lexicon.entries ?? []).filter(e => !e.disabled && e.kind === '人物' && e.name);
-  const knownPersonKeys = new Set();
-  const activePersonForms = new Set([...activePeople]);
-  const personFormsList = personLexicon.map(e => {
-    const key = foldName(e.name);
-    const forms = [e.name, ...(e.aliases ?? [])].map(foldName).filter(s => s.length >= 2);
-    for (const f of forms) {
-      knownPersonKeys.add(f);
-      if (activePeople.has(key) || eligible.has(key)) activePersonForms.add(f);
-    }
-    return { key, forms };
-  }).filter(p => p.key.length >= 2);
-  const nonPersonEntityTerms = (lexicon.entries ?? [])
-    .filter(e => !e.disabled && e.kind !== '人物' && e.name)
-    .flatMap(e => [e.name, ...(e.aliases ?? [])].map(foldName))
-    .filter(s => s.length >= 3);
-  const laterRelsByPerson = new Map();
-  for (const c of activeCards) {
-    if (c.disabled || c.hidden || c.is_hidden || ['retracted','superseded'].includes(c.lifecycleState) || c.category !== 'relationshipChanges') continue;
-    const aKey = foldName(canonical(String(c.from ?? c.subject ?? '').trim()));
-    const bKey = foldName(canonical(String(c.to ?? c.object ?? '').trim()));
-    if (!aKey || !bKey) continue;
-    const f = cardMaxFloor(c);
-    const blob = foldName([c.stage, c.description].filter(Boolean).join(' '));
-    for (const [self, peer] of [[aKey, bKey], [bKey, aKey]]) {
-      if (!eligible.has(self)) continue;
-      if (!laterRelsByPerson.has(self)) laterRelsByPerson.set(self, []);
-      laterRelsByPerson.get(self).push({ floor: f, peer, blob, card: c });
-    }
-  }
-  const laterCoPresenceByPerson = new Map();
-  for (const ev of deltas) {
-    if (ev.hidden || ev.is_hidden || ev.ambiguous || ev.last < 0) continue;
-    const pSet = new Set((ev.participants ?? []).map(p => foldName(canonical(p))).filter(Boolean));
-    const kSet = new Set(extractKnownBy(ev).map(p => foldName(canonical(p))).filter(Boolean));
-    for (const who of eligible) {
-      if (!pSet.has(who) || (kSet.size && !kSet.has(who))) continue;
-      if (!laterCoPresenceByPerson.has(who)) laterCoPresenceByPerson.set(who, []);
-      laterCoPresenceByPerson.get(who).push({ floor: ev.last, participants: pSet, knownBy: kSet, event: ev });
-    }
-  }
-  const peopleInText = (textFold, excludeKey = '') => personFormsList
-    .filter(p => p.key !== excludeKey && p.forms.some(f => textFold.includes(f)))
-    .map(p => p.key);
-  const isContradictedLater = (whoKey, floor, factFold, ref) => {
-    const fFold = foldName(factFold);
-    const claimId = typeof ref === 'object' ? ref?.claim_id ?? ref?.gap?.claim : ref;
-    const knowns = laterKnownByPerson.get(whoKey) ?? [];
-    const rels = laterRelsByPerson.get(whoKey) ?? [];
-    const coEvents = laterCoPresenceByPerson.get(whoKey) ?? [];
-    const claim = claimContent(fFold,whoKey);
-    const fields=[/约定|条款|协议|约法|契约|条件|承诺|pact|promise/i,/行程|车票|出行|动身|旅行|出发|上车|接应|乘车|乘火车|旅游|行踪|trip|travel/i,/能力|觉醒|异能|施展|力量|awakening/i,/死亡|遇难|死讯|假死|活着|生还|死亡通知|survival/i];
-    const domain=fields.find(re=>re.test(fFold));
-    if(domain){
-      const peers=peopleInText(fFold,whoKey);
-      for(const e of coEvents){
-        if(e.floor<=floor||!e.knownBy.has(whoKey)||!targets.compatible(e.event,ref))continue;
-        const text=e.text??=foldName([e.event.title,e.event.description,...(e.event.searchCues??[])].join(' '));
-        if(!domain.test(text)||!peers.every(k=>e.participants.has(k)||text.includes(k)))continue;
-        if(/未告知|不知|没说|误以为|推测|猜测|隐瞒|以为他死/.test(text))continue;
-        const evidence=claim.replace(/[\s，。；:、]/gu,'');
-        const overlap=new Set();
-        for(let i=0;i<evidence.length-1;i++){
-          const k=evidence.slice(i,i+2);
-          if(text.includes(k)&&!activePersonForms.has(k)&&![whoKey,...peers].some(p=>p.includes(k)))overlap.add(k);
-        }
-        if(overlap.size>=2&&/告知|说明|坦白|确认|说出|见到|亲眼|得知|抵达|乘坐|出发|兑现|公开|揭穿|承认|揭示|讨论|told|revealed|arrived/i.test(text))return true;
-      }
-    }
-    const exactMatch = knowns.some(row => {
-      const c = row.card;
-      if (row.floor <= floor && c.via !== 'user_confirmed' && c.epistemicStatus !== 'user_asserted') return false;
-      if (!targets.compatible(c,ref)) return false;
-      if (claimId && c.claim_id) return claimId === c.claim_id;
-      const event = parentOf(ref);
-      if (event && (c.eventRef === event.id || c.eventRefs?.includes(event.id))) return true;
-      row.claim ??= claimContent(narrativeText(c.knowledge ?? c.fact ?? c.content ?? c.description),whoKey);
-      row.blob ??= foldName(narrativeText(c.knowledge ?? c.fact ?? c.content ?? c.description));
-      return !!claim && !!row.claim && claim === row.claim;
-    });
-    if (exactMatch) return true;
-    if (floor < 0) return false;
-    const laterKnownBlobs = () => knowns
-      .filter(r => r.floor > floor && targets.compatible(r.card, ref))
-      .map(r => (r.blob ??= foldName(narrativeText(r.card.knowledge ?? r.card.fact ?? r.card.content ?? r.card.description))));
-    const laterRels = rels.filter(r => r.floor > floor && targets.compatible(r.card, ref));
-    const laterCo = coEvents.filter(e => e.floor > floor && targets.compatible(e.event, ref));
-
-    // 1. Fake-death / survival contradiction: resolved once whoKey meets Y alive later
-    if (/(?:以为|误以为|认定|深信|确信|坚信|相信).*?(?:已死|身亡|殉职|死于|丧生|遇难)|(?:不知|未知|并不清楚).*?(?:活着|未死|生还|没死|并未死|尚在人世|假死)/u.test(fFold)) {
-      const mentionedPeople = peopleInText(fFold, whoKey);
-      if (mentionedPeople.some(y =>
-        laterCo.some(e => e.participants.has(y) && (!e.knownBy.size || e.knownBy.has(y))) ||
-        laterRels.some(r => r.peer === y && !/(?:遗物|死讯|悼念|祭奠|墓)/u.test(r.blob))
-      )) return true;
-    }
-    // 1b. Basic name / girlfriend / adoptive-parent identity superseded by later shared history
-    if (/(?:不知|未知)(?:道)?.{1,16}?的(?:姓名|名字|真名)/u.test(fFold)) {
-      const mentionedPeople = peopleInText(fFold, whoKey);
-      if (mentionedPeople.some(y => laterRels.some(r => r.peer === y) || laterCo.some(e => e.participants.has(y)))) return true;
-    }
-    if (/(?:女友|女朋友|未婚妻|恋人)(?:正是|是|系)/u.test(fFold)) {
-      const others = peopleInText(fFold, whoKey);
-      if (others.length >= 2 && others.every(y =>
-        laterRels.some(r => r.peer === y || (personFormsList.find(p => p.key === y)?.forms ?? [y]).some(f => r.blob.includes(f)))
-      )) return true;
-    }
-    if (/(?:养父|养母|师父|师门|保守派高层)/u.test(fFold)) {
-      const others = peopleInText(fFold, whoKey);
-      if (others.length >= 2) {
-        const blobs = laterKnownBlobs();
-        const allSeenTogether = blobs.some(b => others.every(y =>
-          (personFormsList.find(p => p.key === y)?.forms ?? [y]).some(f => b.includes(f)))) ||
-          laterCo.some(e => others.every(y => e.participants.has(y)));
-        if (allSeenTogether) return true;
-      }
-    }
-    // 2. Existence / acquaintance contradiction ("不知X的存在")
-    const existMatch = fFold.match(/(?:不知|未知)(?:道)?(.{2,24}?)的存在/u);
-    if (existMatch) {
-      const seg = existMatch[1];
-      const segPeople = peopleInText(seg, whoKey);
-      const segOrgs = nonPersonEntityTerms.filter(t => seg.includes(t));
-      if (segPeople.length && segPeople.every(y =>
-        laterRels.some(r => r.peer === y) || laterCo.some(e => e.participants.has(y)) ||
-        laterKnownBlobs().some(b => personFormsList.find(p => p.key === y)?.forms.some(f => b.includes(f)))
-      )) return true;
-      if (!segPeople.length && segOrgs.length && segOrgs.every(org =>
-        laterRels.some(r => r.blob.includes(org)) || laterKnownBlobs().some(b => b.includes(org))
-      )) return true;
-    }
-    if (/(?:不知|未知|未识破|未认出|以为|误以为).*?(?:实为|易容|顶替|假扮|伪装|化名|真名|真实身份|王牌正是)/u.test(fFold)) {
-      const mentionedPeople = peopleInText(fFold, whoKey);
-      const revealRe = /(?:真名|真实身份|识破|坦白|亮明|暴露易容|揭开伪装|获准直呼|自报身份|表明身份|戳穿假身份|认出真身|当面承认身份)/u;
-      if (mentionedPeople.some(y => {
-        const forms = personFormsList.find(p => p.key === y)?.forms ?? [y];
-        return laterRels.some(r => r.peer === y && revealRe.test(r.blob)) ||
-          laterKnownBlobs().some(b => forms.some(f => b.includes(f)) && revealRe.test(b));
-      })) return true;
-    }
-    if (/(?:把.{1,12}?(?:的存在|的事|关系)?告诉了?|向.{1,12}?坦白了?)/u.test(fFold)) {
-      const others = peopleInText(fFold, whoKey);
-      if (others.length >= 2) {
-        const mutualRe = /(?:情敌|未婚妻|女友|亲密|同床|恋情|过往|共侍|坦白)/u;
-        for (const z of others) {
-          const rest = others.filter(x => x !== z);
-          if (laterRels.some(r => r.peer === z && mutualRe.test(r.blob) &&
-            rest.some(x => (personFormsList.find(p => p.key === x)?.forms ?? [x]).some(f => r.blob.includes(f))))) return true;
-        }
-      }
-    }
-    if (/(?:不知|未知).*?(?:潜伏|卧底)/u.test(fFold)) {
-      const others = peopleInText(fFold, whoKey);
-      const undercoverRe = /(?:亮明.{0,12}潜伏|坦白.{0,12}潜伏|向.{1,10}报备身份)/u;
-      if (others.some(y => laterRels.some(r => r.peer === y && undercoverRe.test(r.blob)) ||
-        laterKnownBlobs().some(b => undercoverRe.test(b)))) return true;
-    }
-    return false;
-  };
-
-  const epistemicGuards = [];
-  const seenGuardKeys = new Set();
-  const guardCandidates = activeCards.filter(c => c.category === 'awarenessChanges'
-    && ((c.status ?? c.knowledgeStatus) !== 'known' || c.via === 'user_confirmed' || c.epistemicStatus === 'user_asserted'));
-  if (targets.terms.size || remote.size) {
-    const observers = new Set([...presentPeople,...remote]);
-    const typed = new Set();
-    for (const g of guardCandidates) {
-      const parent = parentOf(g);
-      if (parent) typed.add(parent.id+'|'+targets.keyOf(g.person ?? g.subject));
-    }
-    for (const event of deltas) {
-      if (!event.infoGap || event.gap?.resolved || event.hidden || event.is_hidden || event.ambiguous) continue;
-      const gap = foldName(event.infoGap);
-      for (const who of observers) {
-        if (!gap.includes(who) || typed.has(event.id+'|'+who)) continue;
-        const person = canonical(who);
-        const fact = scopedGap(event.infoGap,person);
-        if (!fact || (!remote.has(who) && !targets.match(who,fact,event)?.direct)) continue;
-        guardCandidates.push({ ...event, category:'awarenessChanges', eventRef:event.id, id:'gap:'+event.id+'|'+who,
-          person, knowledge:fact, status:'explicitly_unaware', derived:true });
-      }
-    }
-  }
-  const retainsGuard=(who,clause,card,event=card)=>{
-    const isTransient = transientGuard(clause,card,event);
-    const matched = targets.match(who,clause,event,card);
-    if (matched && !isTransient) return true;
-    const ids=card.category==='awarenessChanges' && !card.derived ? [card.thread_id,...(card.thread_ids??[])].filter(Boolean) : [];
-    if (ids.length && openThreads.some(t=>ids.includes(t.thread_id??t.id) && targets.compatible(t,card))) return true;
-    const text=foldName(clause);
-    if (event?.provenance?.linked && openThreads.some(t=>event.provenance.threads.includes(t.thread_id??t.id) &&
-        targets.compatible(t,card) && (t.claim_id && t.claim_id===card.claim_id || foldName(t.content).includes(text)))) return true;
-    if (isTransient) return false;
-    return [...expansion.direct,...expansion.explicitTitleRoots].some(t=>t!==who && !activePeople.has(t) && !knownPersonKeys.has(t) && !commonTerms.has(t) && text.includes(t));
-  };
-  let expiredGuards=0;
-  const positiveGuardQuery = foldName(expansion.cleanQuery).replace(/(?:\b(?:do\s+not|don't|never)\s+mention\b|\b(?:ignore|exclude|except|not|without)\b|别提|不提|不要提|不是|无关)/giu, ' ');
-  const positiveGuardTerms = expansion.rareQueryTerms.filter(t => !activePersonForms.has(t) && !commonTerms.has(t)
-    && (!/(?:^|\b)(?:do|not|don't|don|never|mention|ignore|exclude|except|without)(?:\b|$)|^(?:别提|不提|不要提|不是|无关)$/iu.test(t) || positiveGuardQuery.includes(t)));
-  const guardFloors = new Map(guardCandidates.map(c=>[c,cardMaxFloor(c)]));
-  for (const c of guardCandidates.sort((a,b)=>guardFloors.get(b)-guardFloors.get(a))) {
-    const status = String(c.status ?? c.knowledgeStatus ?? '').toLowerCase();
-    if (c.hidden || c.is_hidden || c.ambiguous) continue;
-    const isUserConfirmedKnown = status === 'known' && (c.via === 'user_confirmed' || c.epistemicStatus === 'user_asserted');
-    if (!['explicitly_unaware', 'mistaken'].includes(status) && !isUserConfirmedKnown) continue;
-    const who = canonical(String(c.person ?? c.subject ?? '').trim());
-    const whoKey = foldName(who);
-    if (!who || !eligible.has(whoKey)) continue;
-    const rawFact = narrativeText(c.knowledge ?? c.fact ?? c.content ?? c.description).trim();
-    const event = parentOf(c);
-    const floor = cardMaxFloor(c);
-    if(!isUserConfirmedKnown&&floor<hotCutoff&&!/知情|知道什么|不知|误会|知晓|知不知道|knows?|aware/i.test(cleanedFocusQuery)&&
-      !expansion.awakeEvents.has(event?.id)&&!expansion.topical.some(k=>foldName(rawFact).includes(k))&&!targets.match(whoKey,rawFact,event,c)?.direct)continue;
-    const scoped=c.derived?rawFact:guardText(c,c.person||c.subject||who,rawFact);
-    const uncertain=!scoped&&rawFact&&!isUserConfirmedKnown&&event&&!event.gap?.resolved&&!c.resolved;
-    const boundary=uncertain?'仅限本人已确认的见闻，禁止推定其掌握该事件的其他细节（'+floor+'）':scoped;
-    const fact = boundary.split('\uff1b')
-      .map(part => {
-        if (isUserConfirmedKnown) return part;
-        if (isContradictedLater(whoKey,floor,part,c)) return '';
-        if (floor>=warmCutoff || !transientGuard(part,c,event) || retainsGuard(whoKey,part,c,event)) return part;
-        expiredGuards++;
-        const stable=standingGuard(part);
-        return stable && !isContradictedLater(whoKey,floor,stable,c) ? stable : '';
-      }).filter(Boolean).join('\uff1b');
-    if (!fact || c.resolved) continue;
-    const factFold = foldName(fact);
-    if (!isUserConfirmedKnown && event && (event.gap?.resolved || !targets.compatible(event,c))) continue;
-    const proof = !isUserConfirmedKnown && targets.match(whoKey,fact,event,c);
-    const contentHit = positiveGuardTerms.some(t => factFold.includes(t)
-      && (!expansion.words.has(t) || [...t].length >= 3 || floor >= warmCutoff || expansion.direct.includes(t) || expansion.dictEntityTerms.includes(t)))
-      || expansion.associatedTitles.some(t => factFold.includes(t));
-    const topicHit = proof && event?.searchCues?.some(cue=>expansion.rareQueryTerms.some(t=>
-      !targets.terms.has(t) && !targets.terms.get(proof.target).some(n=>n.includes(t)) && foldName(cue).includes(t)));
-    const importance = c.importanceLevel ?? (isUserConfirmedKnown ? 4 : 3);
-    if (!isUserConfirmedKnown && (floor < 0 || (!presentPeople.has(whoKey) && !remote.has(whoKey) && !expansion.queriedActors?.has(whoKey) && !contentHit))) continue;
-    const dedupe = `${whoKey}|${status}|${factFold}`;
-    if (seenGuardKeys.has(dedupe)) continue;
-    seenGuardKeys.add(dedupe);
-    const timeBound = !isUserConfirmedKnown && timeSpecific(fact);
-    const tag = timeBound ? '当时的知情范围，不能据此判断现状' : c.derived ? '信息差' : status === 'mistaken' ? '误以为' : isUserConfirmedKnown ? '已知' : '明确不知情';
-    epistemicGuards.push({
-      uncertain:!!uncertain,
-      sourceClaim: fact,
-      id: c.id,
-      card: c,
-      text: `${who}（${tag}）：${timeBound ? asPast(fact) : fact}`,
-      floor,
-      isUserConfirmed: isUserConfirmedKnown,
-      whoKey, event, target:proof?.target, direct:!!proof?.direct, topicHit:!!topicHit, contentHit:!!contentHit,
-      queryHit: Number(!!proof || contentHit) + Number(isUserConfirmedKnown),
-      importance,
-    });
-  }
-  epistemicGuards.sort((a, b) => Number(b.isUserConfirmed) - Number(a.isUserConfirmed) || Number(b.direct) - Number(a.direct)
-    || Number(!!b.target) - Number(!!a.target) || Number(b.topicHit) - Number(a.topicHit)
-    || b.queryHit - a.queryHit || Number(remote.has(b.whoKey) && !!b.event?.provenance?.linked)-Number(remote.has(a.whoKey) && !!a.event?.provenance?.linked) || b.floor - a.floor || b.importance - a.importance);
-  const retainedIds = retainEvidence(activeCards,[...openThreads,...epistemicGuards.filter(g=>g.topicHit||g.isUserConfirmed||g.contentHit).map(g=>g.card)]);
+  const knownPersonKeys = new Set((lexicon.entries ?? [])
+    .filter(e => !e.disabled && e.kind === '人物' && e.name)
+    .flatMap(e => [e.name, ...(e.aliases ?? [])].map(foldName)));
+  const retainedIds = retainEvidence(activeCards,openThreads);
   expansion.player = foldName(canonical(cleanPlayer));
   const sceneFold = foldName(cleanedScene);
   const mentioned = (text,k) => {
@@ -642,7 +365,7 @@ export function packActiveStateLanes({
   const factCardsByPerson = new Map();
   const casualDeferredDecisions = [];
   for (const c of activeCards) {
-    if (c.category !== 'entityFactChanges' || c.customModuleId) continue;
+    if (c.category !== 'entityFactChanges' || c.customModuleId || parseModuleField(c.fieldKey ?? c.field ?? c.key)) continue;
     for (const subj of characterRecordSubjects(c)) {
       const canon = canonical(subj);
       const key = foldName(canon);
@@ -676,7 +399,7 @@ export function packActiveStateLanes({
   }
   const GENERIC_LOC_BIGRAMS = new Set(['学校','高中','中学','大学','木屋','本宅','宅邸','公寓','单间','平房','别墅','一楼','二楼','三楼','客厅','卧室','书房','厨房','浴室','房间','教室','医院','车站','街头','巷口','走廊','院子','半年','租约','日间','晚间','就读','旁听','居住','常驻','斜对','对门','校外','原有','附近','一带','外围','地下','基地','仓库']);
   const allCharFacts = [];
-  const delivered = live.tick !== null && deliveredState === readLiveState(liveChat?.[live.tick]);
+  const delivered = live.tick !== null && deliveredState != null && stableStringify(deliveredState) === stableStringify(readLiveState(liveChat?.[live.tick]));
   for (const f of live.facts) {
     const name = canonical(f.entity);
     if (!factCardsByPerson.has(name)) factCardsByPerson.set(name, []);
@@ -689,7 +412,7 @@ export function packActiveStateLanes({
     if (rWeight <= 1 && !remote.has(key) && !pendingCast.has(key) && !presentPeople.has(key) && !explicitlyQueried && !live.facts.some(f=>canonical(f.entity) === subject)) continue;
     const factLimit = Infinity;
     const liveFacts = live.facts.filter(f => foldName(canonical(f.entity)) === key);
-    const cleaned = projectCharacterFacts(fCards, { projection: true, query: cleanedFocusQuery, limit: factLimit, asOf: live.asOf, liveFacts, excludeLive: delivered, includeHistorical: explicitlyQueried && historyIntent, retainedIds });
+    const cleaned = projectCharacterFacts(fCards, { projection: true, query: cleanedFocusQuery, limit: factLimit, asOf: liveChat?.length ? live.asOf : undefined, liveFacts, excludeLive: delivered, includeHistorical: explicitlyQueried && historyIntent, retainedIds });
     const recentLocs = recentLocByPerson.get(key) ?? [];
     if (recentLocs.length >= 3) {
       const stateBlob = cleaned.filter(f => !f.historical && f.key === 'K_STATE').map(f => foldName(f.value)).join(' ');
@@ -751,29 +474,7 @@ export function packActiveStateLanes({
     });
   }
   factRows.sort((a,b)=>a.rank-b.rank || a.index-b.index || Number(b.triggered)-Number(a.triggered));
-  const guardRows=[],perActor=new Map(),passiveGuardCap=Math.max(4,Math.min(6,presentPeople.size+2));
-  const guardPassiveBudget=Math.max(280,Math.floor(activeStateBudget/4));
-  let passiveUsed=0;
-  const inquiry=/知情|知道什么|不知|误会|知晓|知不知道|knows?|aware/i.test(cleanedFocusQuery);
-  for(const g of epistemicGuards){
-    const targeted=inquiry&&expansion.queriedActors.has(g.whoKey);
-    const coldCoactorOnly=g.floor<warmCutoff&&!g.topicHit&&!g.contentHit&&!targeted;
-    const hit=expansion.topical.some(k=>foldName(g.text).includes(k))&&(g.direct||g.contentHit||g.floor>=hotCutoff);
-    const linked=g.event&&expansion.awakeEvents.has(g.event.id)&&(g.direct||g.topicHit||presentPeople.has(g.whoKey));
-    g.required=g.isUserConfirmed||targeted||hit||linked||g.topicHit&&g.direct;
-    if(!g.required){
-      const count=perActor.get(g.whoKey)??0,cost=estimateUnits(g.text)+6;
-      if(coldCoactorOnly||!presentPeople.has(g.whoKey)||g.floor<hotCutoff||count>=1||(!g.target&&g.floor<recent.at(1)?.first)||
-        guardRows.length>=passiveGuardCap||passiveUsed+cost>guardPassiveBudget)continue;
-      passiveUsed+=cost;perActor.set(g.whoKey,count+1);
-    }
-    guardRows.push(g);
-  }
-  pairGuardClues(guardRows.filter(g=>!g.uncertain),allActiveThreads,settings.personaEnabled===false?[]:allCharFacts,deltas,activeCards,canonical,lexicon,view,r=>renderThreadParts(r,260));
-  const pairedFacts = new Set(guardRows.filter(g=>g.clue?.kind==='fact').map(g=>g.clue.id));
-  if (pairedFacts.size) factRows.sort((a,b)=>Number(pairedFacts.has(b.facts[0].source_ref))-Number(pairedFacts.has(a.facts[0].source_ref)));
-
-  const past=pastRows.filter(r=>r.retrospective||r.topicMatched||pairedFacts.has(r.facts[0].source_ref));
+  const past=pastRows.filter(r=>r.retrospective||r.topicMatched);
   const facts=new Map();
   for(const r of [...factRows,...past]){
     if(!facts.has(r.subject))facts.set(r.subject,{...r,facts:[]});
@@ -783,23 +484,16 @@ export function packActiveStateLanes({
     const info = roleAnalysis.get(foldName(canonical(keyOrName)));
     return info?.role && info.role !== 'unknown' ? (PERSONA_ROLES[info.role] ?? '') : '';
   };
-  return {roleWeightOf,roleLabelOf,targets,isContradictedLater,retainsGuard,expiredGuards,retainedIds,loops,delivered,casualDeferredDecisions,
-    guards:guardRows,threads:allActiveThreads,relations:allRelChains,diy:allDiyItems,facts:settings.personaEnabled===false?[]:[...facts.values()]};
+  return {roleWeightOf,roleLabelOf,retainedIds,loops,delivered,casualDeferredDecisions,
+    threads:allActiveThreads,relations:allRelChains,diy:allDiyItems,facts:settings.personaEnabled===false?[]:[...facts.values()]};
 }
 
-function timeSpecific(fact) {
-  return /正在|暂时|此时|在场|仍在|还在|正(?:住|留|等|睡|赶|前往)|明早|今晚|今夜|即将|马上|currently|tonight|waiting/i.test(fact);
+export function beatInfoGap(c) {
+  const gap = c.gap?.resolved ? '' : extractInfoGap(c);
+  return /^(?:无|没有|暂无|none|null|n\/a)[。.]?$/iu.test(gap) ? '' : gap;
 }
 
-function asPast(fact) {
-  return fact.replace(/正(?=在|住|留|等|睡|赶|前往)/gu, '当时');
-}
-
-export function projectBeat(c,cap,{chosenGuards,eligible,canonical,warmCutoff,isContradictedLater,retainsGuard,expansion,matchedTerms}){
-  const infoGap=eventGap({card:c,infoGap:extractInfoGap(c),participants:c.participants,knownBy:extractKnownBy(c)},
-    eligible,canonical,warmCutoff,cardMaxFloor,isContradictedLater,retainsGuard).split('；').filter(part=>part&&
-    !chosenGuards.some(g=>g.required && (g.sourceClaim ?? g.text).includes(part)&&(!g.event||g.event.id===c.id||g.floor===cardMaxFloor(c))))
-    .map(part => timeSpecific(part) ? '当时的情况：' + asPast(part) : part).join('；');
+export function projectBeat(c,cap,{expansion,matchedTerms}){
     const excerptTerms = matchedTerms?.length ? matchedTerms : expansion.rareQueryTerms;
     const excerpt = eventExcerpt(c, cap, excerptTerms, Math.floor(cap/2), Infinity);
     const rawSteps = Array.isArray(c.evolutionSteps) ? c.evolutionSteps : compactEvolutionSteps(c.evolutionSteps);
@@ -809,6 +503,7 @@ export function projectBeat(c,cap,{chosenGuards,eligible,canonical,warmCutoff,is
       location:String(c.location ?? '').trim(), participants:c.participants ?? [], subjects:c.subjects,
       evolutionSteps:novelEvolutionSteps(rawSteps, excerpt.body),
       ...excerpt,
-      knownBy: Array.isArray(c.knownBy) ? c.knownBy : extractKnownBy(c), infoGap,
+      infoGap:beatInfoGap(c),
+      knownBy: Array.isArray(c.knownBy) ? c.knownBy : extractKnownBy(c),
     };
 }

@@ -1,4 +1,4 @@
-/* Memo 3.0.18 Dark-Silver Glass RPG UI */
+/* Memo 3.0.19 Dark-Silver Glass RPG UI */
 
 /* ===== Floating Layer & Host Surfaces ===== */
 #memo-floating-layer{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;pointer-events:none;z-index:2147483000;overflow:visible;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;color:#eef4fc}

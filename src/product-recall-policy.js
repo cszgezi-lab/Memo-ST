@@ -1,4 +1,4 @@
-import {tokenizeChinese} from './retrieval.js';
+import {tokenizeChinese} from './tokenizer.js';
 
 // This is a reranker feature view ONLY; indexed/stored/injected evidence is
 // never cropped here. Long legacy records receive the same bounded treatment.

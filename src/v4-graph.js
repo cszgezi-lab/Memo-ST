@@ -1,3 +1,4 @@
+import { visibleTranscript, finalizedVisible } from './transcript.js';
 import { addressStem, addressedSurnames, personLexicon, sanitizePersonName } from './product-dictionary.js';
 import { foldName } from './persona-identity.js';
 import { sourceFloors, FloorDependencies } from './product-narrative.js';
@@ -238,7 +239,7 @@ export function scanPeople(graph,text) {
   return match(text);
 }
 
-export function track(g,q,live,active,present,casual,player,now){
+export function track(g,q,live,active,present,casual,player,now,settings={}){
   if (player) player = g.resolvePerson?.(player) ?? norm(player);
   const text=norm(quoteIntent(q)?q.replace(/“[^”]*”|「[^」]*」/gu,''):q), explicit=new Set(), ambiguous=[], soft=[], runs=[], last=new Map(), prior=new Map();
   const history=(live??[]).slice(-65,-1);
@@ -264,13 +265,13 @@ export function track(g,q,live,active,present,casual,player,now){
     }
   }
   for(let i=0;i<history.length;i++){
-    const m=history[i];if(!m||m.is_system||m.is_hidden||m.hidden||m.role==='system')continue;
-    const source = String(m.mes ?? m.text ?? m.content ?? '');
+    const m=history[i];if(!finalizedVisible(m))continue;
+    const source = visibleTranscript(m,settings).text;
     const cache = g.presence ??= new WeakMap();
     let signals = cache.get(m);
     if (!signals || signals.source !== source) {
       const mentions = [];
-      const raw=source.split(/\u2029|【平行线[｜|]/u)[0].replace(/<((?:[a-z0-9]+[_-])?parallel(?:_line)?|summary|status_bar|mainline_status|options|ooc|pending_threads|action_choices|UpdateVariable|JSONPatch|think|thinking|reasoning|(?:[a-z0-9]+[_-])+(?:hud|status|director|recap|check|plan|note|report|mind|options|quest|tone|typesetting_spec|physiology|weather|battle_[a-z0-9_]+|rpg_[a-z0-9_]+|b\d+_hit|think(?:ing)?))\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu,' ').replace(/<[^>]+>|“[^”]*”|「[^」]*」|"[^"]*"/gu,'');
+      const raw=source.replace(/<[^>]+>|“[^”]*”|「[^」]*」|"[^"]*"/gu,'');
       const reset = /转场|场景切换|场景转换|scene break/i.test(raw);
       const line=norm(raw);
       for (const [{key,p},pos] of scanPeople(g,line)) {

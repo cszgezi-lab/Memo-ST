@@ -6,7 +6,7 @@
 
 import { sha256 } from './utils.js';
 import { mvuContext } from './product-custom-modules.js';
-import { extractCleanNarrativeText } from './memo2-summary.js';
+import { extractCleanNarrativeText } from './transcript.js';
 import { sourceFloors } from './product-narrative.js';
 
 export const STARRED_FLOORS_STORE_KEY = 'starred-floors-v1';

@@ -2,37 +2,8 @@ import { ShiyiError } from './errors.js';
 import { sourceRecallExcerpt, sourceQuote, sourceEvidenceQuery } from './source-recall-evidence.js';
 import { abortError, clone, estimateUnits, normalizeText, stableStringify, throwIfAborted, yieldLocalWork } from './utils.js';
 
-const CJK_RE = /[\u3400-鿿\u3040-\u30ff\uac00-\ud7af]/u;
-const WORD_RE = /[\p{L}\p{N}_-]+/gu;
-
-export function tokenizeChinese(value) {
-  return [...chineseTokens(value)];
-}
-
-// Large summary queries can consume the same tokens without allocating an
-// intermediate array of every unigram, bigram and trigram occurrence.
-export function* iterateChineseTokens(value) { yield* chineseTokens(value); }
-
-function* chineseTokens(value) {
-  const text = normalizeText(value).toLocaleLowerCase();
-  const words = text.match(WORD_RE) ?? [];
-  for (const word of words) {
-    if ([...word].some((ch) => CJK_RE.test(ch))) {
-      // Keep numbers/Latin identifiers atomic inside Chinese prose: floor 50
-      // is not floor 500. CJK n-grams still handle unknown names without a
-      // heavyweight segmenter or a model request.
-      for(const part of word.match(/[\u3400-鿿\u3040-\u30ff\uac00-\ud7af]+|[^\u3400-鿿\u3040-\u30ff\uac00-\ud7af]+/gu)??[]){
-        if(!CJK_RE.test(part)){yield part;continue;}
-        const chars = [...part];
-        yield* chars;
-        for(let i=0;i<chars.length-1;i++)yield chars[i]+chars[i+1];
-        for(let i=0;i<chars.length-2;i++)yield chars[i]+chars[i+1]+chars[i+2];
-      }
-    } else {
-      yield word;
-    }
-  }
-}
+import { CJK_RE, tokenizeChinese, iterateChineseTokens as chineseTokens } from './tokenizer.js';
+export { tokenizeChinese, iterateChineseTokens } from './tokenizer.js';
 
 function textOf(record) {
   if (!record) return '';
@@ -336,7 +307,7 @@ export class LocalBM25Index {
 const DEFAULT_RERANK_TIMEOUT_MS = 4000;
 const monotonicNow = () => globalThis.performance?.now?.() ?? Date.now();
 
-async function invokeWithDeadline(fn, args, {
+export async function invokeWithDeadline(fn, args, {
   signal,
   timeoutMs,
   label,
@@ -458,6 +429,7 @@ async function invokeReranker(reranker, query, candidates, options, signal) {
     }
     return { candidates: kept, cutoffCandidates: cutoff, status: 'passed', attempted: true, scores: ranks, scale: gate.scale, maxNorm: gate.maxNorm };
   } catch (error) {
+    throwIfAborted(signal);
     return { candidates, status: 'fallback', attempted: true, reason: classifyOnlineRecallError(error) };
   }
 }

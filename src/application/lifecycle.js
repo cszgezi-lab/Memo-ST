@@ -204,7 +204,7 @@ function bindGenerationLifecycle(){
       if(rewrite && !sourceMessages.some(m=>m.role==='user'&&m.text?.trim())){
         sourceMessages=rewrite.chat.slice(0,rewrite.endExclusive).map((m,index)=>({index,role:m.is_system?'system':m.is_user?'user':'assistant',speaker:m.name,text:m.mes}));
       }
-      const recallQuery=sceneRecallQuery(payload.messages,sourceMessages,{autoStripRpgBlocks:appScope.core.settings.autoStripRpgBlocks,stripBilingual:appScope.core.settings.stripBilingual,rewriting:Boolean(rewrite),rewriteDraftAt:rewrite?.draftAt,narrativeExtraction:appScope.core.settings.narrativeExtraction,excludedTags:appScope.core.settings.excludedTags});
+      const recallQuery=sceneRecallQuery(payload.messages,sourceMessages,{parallelMarkers:appScope.core.settings.parallelMarkers,autoStripRpgBlocks:appScope.core.settings.autoStripRpgBlocks,stripBilingual:appScope.core.settings.stripBilingual,rewriting:Boolean(rewrite),rewriteDraftAt:rewrite?.draftAt,narrativeExtraction:appScope.core.settings.narrativeExtraction,excludedTags:appScope.core.settings.excludedTags});
       if(rewrite&&recallQuery.source!=='chat_source'){
         void appScope.runtimeLog.record({task:'recall',phase:'skipped',level:'warning',details:{stage:'prepare',reason:'rewrite_unanchored',querySource:recallQuery.source}});
         if(appScope.core.settings.injectionLogEnabled)appScope.injectionLog?.append({status:'unavailable',querySource:recallQuery.source});

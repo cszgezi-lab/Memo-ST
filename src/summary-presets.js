@@ -1,5 +1,5 @@
 import { clone, isPlainObject } from './utils.js';
-import { MEMO2_SUMMARY_SYSTEM_PROMPT } from './memo2-summary.js';
+import { MEMO2_SUMMARY_SYSTEM_PROMPT } from './memo2-summary-prompt.js';
 
 export const SUMMARY_MODULE_NAMES = Object.freeze({
   events: '事件',

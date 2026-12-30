@@ -1,5 +1,5 @@
 import { clone, estimateUnits, stableStringify, yieldLocalWork, throwIfAborted } from './utils.js';
-import { iterateChineseTokens } from './retrieval.js';
+import { iterateChineseTokens } from './tokenizer.js';
 import { sourceTimeline } from './source-consistency.js';
 import {markMemoryStates} from './memory-current-state.js';
 import {explicitSubjectNames,numericFactProjection,currentAttributeRecords} from './product-person-profiles.js';

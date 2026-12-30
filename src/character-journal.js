@@ -1,7 +1,7 @@
 import { clone, stableStringify, sha256, estimateUnits } from './utils.js';
 import { sourceFloors, narrativeText,awarenessLabel,viaLabel,compactAwarenessText } from './product-narrative.js';
 import { dictionaryQuery } from './product-dictionary.js';
-import { tokenizeChinese } from './retrieval.js';
+import { tokenizeChinese } from './tokenizer.js';
 import { hasStoryTime } from './temporal.js';
 import { narrativeEvidence,evidenceWithoutPlanning } from './memory-evidence.js';
 

@@ -1,85 +1,9 @@
-import { tokenizeChinese } from './retrieval.js';
-
-export function stripNonStoryRpgBlocks(value, { extraExcludedTags = [], autoStripRpgBlocks = true, stripBilingual = true } = {}) {
-  const tags = String(extraExcludedTags).split(/[,，\s]+/u).filter(tag => /^[\p{L}_][\p{L}\d_:.~-]{0,63}$/u.test(tag));
-  const privateTags = ['think','thinking','analysis','reasoning','thought'];
-  const privateSuffix = autoStripRpgBlocks ? ['(?:[a-z0-9]+[_-])+think(?:ing)?'] : [];
-  const meta = autoStripRpgBlocks ? ['UpdateVariable','JSONPatch','status_current_variable','status_bar','mainline_status','pending_threads','action_choices','options','ooc','hud','summary','StatusPlaceHolderImpl','(?:[a-z0-9]+[_-])+hud','(?:[a-z0-9]+[_-])+status','(?:[a-z0-9]+[_-])+director','(?:[a-z0-9]+[_-])+recap','(?:[a-z0-9]+[_-])+check','(?:[a-z0-9]+[_-])+plan','(?:[a-z0-9]+[_-])+note','(?:[a-z0-9]+[_-])+report','(?:[a-z0-9]+[_-])+mind','(?:[a-z0-9]+[_-])+options','(?:[a-z0-9]+[_-])+quest','(?:[a-z0-9]+[_-])+tone','(?:[a-z0-9]+[_-])+typesetting_spec','(?:[a-z0-9]+[_-])+physiology','(?:[a-z0-9]+[_-])+weather','(?:[a-z0-9]+[_-])+battle_[a-z0-9_]+','(?:[a-z0-9]+[_-])+rpg_[a-z0-9_]+','(?:[a-z0-9]+[_-])+b\\d+_hit'] : [];
-  const names = [...privateTags, ...privateSuffix, ...meta, ...tags.map(tag => tag.replaceAll('.', '\\.'))].join('|');
-  const marker = new RegExp('<(/?)(' + names + ')(?=[\\s/>])[^>]*>', 'giu');
-  let result = '', cursor = 0;
-  const stack = [];
-  const text = String(value ?? '');
-  for (const match of text.matchAll(marker)) {
-    const name = match[2].toLowerCase();
-    if (!match[1]) {
-      if (!stack.length) result += text.slice(cursor, match.index) + '\n';
-      if (!match[0].endsWith('/>')) stack.push(name);
-    } else if (stack.length) {
-      if (stack.at(-1) === name) stack.pop();
-    } else if (privateTags.includes(name) || /_think(?:ing)?$/i.test(name)) result = '';
-    cursor = match.index + match[0].length;
-  }
-  result += stack.length ? '' : text.slice(cursor);
-  if (autoStripRpgBlocks) {
-    result = result.replace(/^[ \t]*\[Opt\d+\s*[:：][^\r\n]*/gimu, '');
-    if (stripBilingual && (result.match(/\p{Script=Han}/gu)?.length ?? 0) >= 40) {
-      result = result.replace(/<(ja|en|jp|ko)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, '\n');
-    }
-  }
-  return result.trim();
-}
+import { tokenizeChinese } from './tokenizer.js';
+import { stripNonStoryRpgBlocks, withoutPrivateSpeech } from './transcript.js';
+export { stripNonStoryRpgBlocks, withoutPrivateSpeech } from './transcript.js';
 
 export const evidenceWithoutPlanning = value => stripNonStoryRpgBlocks(value);
 export const narrativeEvidence = evidenceWithoutPlanning;
-
-// Public-speech projection only. General narrative/diary readers still need
-// private thoughts. Scan before line filtering can discard standalone markers.
-// Preserve all outside bytes and insert a non-whitespace boundary, so removing
-// private text cannot join a speaker, utterance or GAL translation across it.
-export function withoutPrivateSpeech(value){
-  const text=String(value??''),ranges=[];
-  let cursor=0,depth=0,opened=0;
-  while(cursor<text.length){
-    const start=text.indexOf('<',cursor);if(start<0)break;
-    if(text.startsWith('<!--',start)){
-      const end=text.indexOf('-->',start+4);cursor=end<0?text.length:end+3;continue;
-    }
-    const head=/^<\s*(\/?)\s*([A-Za-z][A-Za-z0-9_:-]*)(?=[\s/>]|$)/u.exec(text.slice(start));
-    if(!head){cursor=start+1;continue;}
-    const privateTag=head[2].toLowerCase()==='sy_private';
-    let end=start+head[0].length,quote='';
-    // Quoted > or apparent closing tags in attributes are not delimiters.
-    for(;end<text.length;end++){
-      const c=text[end];
-      if(quote){if(c===quote)quote='';}
-      else if(c==='"'||c==="'")quote=c;
-      else if(c==='>'||c==='<')break;
-    }
-    if(text[end]!=='>'){
-      if(privateTag){ranges.push([depth?opened:head[1]?0:start,text.length]);depth=0;break;}
-      cursor=Math.max(start+1,end);continue;
-    }
-    cursor=end+1;if(!privateTag)continue;
-    if(head[1]){
-      // A closing marker without its opener makes the preceding prefix private.
-      if(!depth)ranges.push([0,cursor]);
-      else if(--depth===0)ranges.push([opened,cursor]);
-    }else if(/\/\s*>$/u.test(text.slice(start,cursor))){
-      if(!depth)ranges.push([start,cursor]);
-    }else{if(!depth)opened=start;depth++;}
-  }
-  if(depth)ranges.push([opened,text.length]);
-  if(!ranges.length)return text;
-  const merged=[];
-  for(const range of ranges.sort((a,b)=>a[0]-b[0])){
-    const last=merged.at(-1);
-    if(last&&range[0]<=last[1])last[1]=Math.max(last[1],range[1]);else merged.push([...range]);
-  }
-  let result='',end=0;
-  for(const [from,to]of merged){result+=text.slice(end,from)+'\n\uFFFC\n';end=to;}
-  return result+text.slice(end);
-}
 
 // Read-time compatibility: an explicit top-level null still means unknown.
 export function factValidity(record, field) {

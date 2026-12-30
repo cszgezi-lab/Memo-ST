@@ -253,20 +253,18 @@ export function parseFloorSpan(raw) {
  * Strip Memo-generated provenance floor/batch tags before injecting into chat.
  * Deliberately preserves natural in-story architectural floors ("三楼教室", "一楼厨房").
  */
-export function stripProvenanceFloors(text) {
+export function stripProvenanceFloors(text, verbatim = false) {
   if (typeof text !== 'string' || !text) return '';
-  if (!/\d|来源|楼层|批次|floorIndex|sourceFloors|[ \t]{2}|\n{3}/iu.test(text)) return text.trim();
-  return text
-    .replace(/[（(]\s*(?:来源[:：]?\s*)?(?:第\s*\d+(?:\s*[-–—~至]\s*\d+)?\s*楼|#\s*\d+(?:\s*[-–—~]\s*#?\d+)?|MVU\s*#\d+[^）)]*)\s*[）)]/gu, '')
-    .replace(/\[\s*(?:来源[:：]?\s*)?(?:第\s*\d+(?:\s*[-–—~至]\s*\d+)?\s*楼|#\s*\d+(?:\s*[-–—~]\s*#?\d+)?|批次\s*\d+)\s*\]/gu, '')
+  if (!/\d|来源|楼层|批次|floorIndex|sourceFloors|[ \t]{2}|\n{3}/iu.test(text)) return verbatim === true ? text : text.trim();
+  const clean = text
+    .replace(/[（(]\s*(?:来源[:：]?\s*)?(?:第?\s*\d+(?:\s*[-–—~至]\s*\d+)?\s*楼|(?:来源|楼层|floor(?:Index)?|sourceFloors)\s*[:：=]?\s*\d+(?:\s*[-–—~至]\s*\d+)?|#\s*\d+(?:\s*[-–—~]\s*#?\d+)?|MVU\s*#\d+[^）)]*)\s*[）)]/gu, '')
+    .replace(/\[\s*(?:来源[:：]?\s*)?(?:第?\s*\d+(?:\s*[-–—~至]\s*\d+)?\s*楼|(?:来源|楼层|floor(?:Index)?|sourceFloors)\s*[:：=]?\s*\d+(?:\s*[-–—~至]\s*\d+)?|#\s*\d+(?:\s*[-–—~]\s*#?\d+)?|批次\s*\d+)\s*\]/gu, '')
     .replace(/(?:^|\n)\s*(?:来源(?:楼层)?|楼层|批次|floorIndex|sourceFloors)\s*[:：][^\n]*/giu, '')
     .replace(/第\s*\d{1,4}(?:\s*[-–—~至]\s*\d{1,4})?\s*楼(?:\s*[:：])?/gu, '')
     .replace(/(?<![0-9一二三四五六七八九十零第])[1-9]\d{1,3}\s*楼(?!梯|道|顶|下|上|层|房|宇|阁|栋|号)/gu, '')
     .replace(/\b(?:floor|floorIndex)\s*[:=]\s*\d+\b/giu, '')
-    .replace(/(?<![一-鿿0-9])#\d{1,5}(?![一-鿿0-9])/gu, '')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .replace(/(?<![一-鿿0-9])#\d{1,5}(?![一-鿿0-9])/gu, '');
+  return verbatim === true ? clean : clean.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function unwrapCodeFence(rawText) {
@@ -352,6 +350,10 @@ export function sanitizeKeyDialogues(input) {
   });
 }
 
+function factScope(fact) {
+  return fact.knownBy?.length ? '（知情：' + yamlInlineList(fact.knownBy.map(stripProvenanceFloors)) + '）' : '';
+}
+
 function historicalFacts(people, { stripFloors = false } = {}) {
   const lines = [];
   for (const person of people) {
@@ -361,7 +363,7 @@ function historicalFacts(people, { stripFloors = false } = {}) {
         const subj = stripProvenanceFloors(String(person.subject ?? '')).trim();
         const label = stripProvenanceFloors(String(fact.label ?? '')).trim();
         const val = stripProvenanceFloors(String(fact.value ?? '')).trim();
-        if (subj && val) lines.push(`    - ${subj}（曾有${label || '记录'}）：${val}`);
+        if (subj && val) lines.push(`    - ${subj}（曾有${label || '记录'}）${factScope(fact)}：${val}`);
       } else {
         lines.push('    - ' + JSON.stringify([person.subject, 'as_of=' + fact.floor, fact.label, fact.value]));
       }
@@ -417,7 +419,7 @@ function appendQuotes(lines, input, indent) {
   lines.push(pad + '关键原话:');
   for (const item of values) {
     const text = typeof item === 'string' ? item : (item.speaker ? item.speaker + '：' : '') + item.text;
-    lines.push(pad + '  - ' + JSON.stringify(text));
+    lines.push(pad + '  - ' + JSON.stringify(stripProvenanceFloors(text)));
   }
 }
 
@@ -1089,7 +1091,7 @@ export function yamlField(key, value, indent = 2, { stripFloors = true } = {}) {
     if (!clean.length) return '';
     return `${pad}${key}: ${yamlInlineList(clean)}`;
   }
-  const raw = stripFloors ? stripProvenanceFloors(String(value ?? '')) : String(value ?? '').trim();
+  const raw = stripFloors ? stripProvenanceFloors(String(value ?? ''), key === '信息差' || key === '当时信息差').trim() : String(value ?? '').trim();
   if (!raw) return '';
   if (raw.includes('\n') || raw.length > 90) {
     const bodyPad = ' '.repeat(indent + 2);
@@ -1097,6 +1099,8 @@ export function yamlField(key, value, indent = 2, { stripFloors = true } = {}) {
   }
   return `${pad}${key}: ${raw}`;
 }
+
+export const RECALL_HEADER = '记忆说明: 以下只用来核对发生过的事和知情范围，写正文时按原本的文风自然往下写，不用照搬资料里的概括措辞。私密往事和关系变化看「知情」名单，没在名单里的人就当不知情；各人懂不懂某门语言、知不知道某件事也照记录走，标明「公开」的算在场或公开之事。';
 
 /**
  * Render structured Memo 3.0 YAML prompt for chat injection.
@@ -1114,7 +1118,6 @@ export function renderRecallYaml({
   directives = [],
   diyItems = [],
   characterFacts = [],
-  epistemicGuards = [],
   activeThreads = [],
   coldItems = [],
   worldSeeds = [],
@@ -1125,16 +1128,14 @@ export function renderRecallYaml({
   proseCleanEnabled = true,
 } = {}) {
   const blocks = [];
-  const metaLines = [
-    '记忆说明: 以下只用来核对发生过的事和知情范围，写正文时按原本的文风自然往下写，不用照搬资料里的概括措辞。私密往事和关系变化看「知情」名单，没在名单里的人就当不知情；各人懂不懂某门语言、知不知道某件事也照记录走，标明「公开」的算在场或公开之事。',
-  ];
+  const metaLines = [RECALL_HEADER];
   metaLines.push('人物如今的样子若和最初的角色卡有出入，按最近的经历来写。');
   if (sceneTime) metaLines.push(`当前时间参照: ${stripProvenanceFloors(sceneTime)}`);
   if (ambiguities.length) {
     metaLines.push(`同名待区分: ${ambiguities.map(a => `${a.name}（${(a.owners ?? []).join(' / ')}）`).join('；')}`);
   }
   blocks.push(metaLines.join('\n'));
-  if (directives.length) blocks.push('玩家强调:\n' + directives.map(d=>'  - '+d.subject+'：'+JSON.stringify(d.text)).join('\n'));
+  if (directives.length) blocks.push('玩家强调:\n' + directives.map(d=>'  - '+d.subject+'：'+JSON.stringify(stripProvenanceFloors(d.text))).join('\n'));
   if (characterVoices.length) blocks.push('说话习惯:\n' + characterVoices.map(v=>'  - '+v.subject+'（'+v.sceneTag+'）：'+JSON.stringify(stripProvenanceFloors(v.text))).join('\n'));
 
   if (hotMicros.length || warmMacros.length) {
@@ -1143,7 +1144,7 @@ export function renderRecallYaml({
       lines.push('  阶段脉络:');
       for (const macro of warmMacros) {
         lines.push(`    - 时间: ${stripProvenanceFloors(macro.time || '近期阶段')}`);
-        for (const [k, v] of [['地点', macro.location], ['参与人', macro.participants], ['概况', macro.summary], ['知情人', macro.knownBy?.length ? macro.knownBy : null], ['信息差', macro.infoGap]]) {
+        for (const [k, v] of [['地点', macro.location], ['参与人', macro.participants], ['概况', macro.summary], ['知情人', macro.knownBy?.length ? macro.knownBy : null], ['当时信息差', macro.infoGap]]) {
           const rendered = yamlField(k, v, 6);
           if (rendered) lines.push(rendered);
         }
@@ -1159,9 +1160,9 @@ export function renderRecallYaml({
           const steps = (micro.evolutionSteps ?? []).map(step=>String(step).replace(/^"|"$/gu,''));
           const account = [micro.title,micro.body,...steps].filter(Boolean).join('。').replace(/。{2,}/gu,'。');
           const scope = micro.knownBy?.length ? '知情：' + micro.knownBy.join('、') : '';
-          const gap = micro.infoGap ? '信息差：' + micro.infoGap : '';
-          const detail = [stamp,cast,account,scope,gap].filter(Boolean).join('；');
+          const detail = [stamp,cast,account,scope].filter(Boolean).join('；');
           lines.push('    - 前情: ' + JSON.stringify(stripProvenanceFloors(detail)));
+          if (micro.infoGap) lines.push(yamlField(micro.historical ? '当时信息差' : '信息差', micro.infoGap, 6));
           appendQuotes(lines, micro.keyDialogues, 6);
           continue;
         }
@@ -1176,7 +1177,7 @@ export function renderRecallYaml({
           ['经过', micro.body],
           ['关键原话', micro.keyDialogues],
           ['知情人', micro.knownBy?.length ? micro.knownBy : null],
-          ['信息差', micro.infoGap],
+          [micro.historical ? '当时信息差' : '信息差', micro.infoGap],
         ]) {
           if (!v || (Array.isArray(v) && !v.length)) continue;
           if (k === '关键原话') {
@@ -1196,8 +1197,7 @@ export function renderRecallYaml({
     blocks.push(lines.join('\n'));
   }
 
-  let guardBlock;
-  if (relationships.length || pairHistories.length || characterChronicles.length || diyItems.length || characterFacts.length || epistemicGuards.length) {
+  if (relationships.length || pairHistories.length || characterChronicles.length || diyItems.length || characterFacts.length) {
     const lines = ['人物与关系:'];
     if (relationships.length) {
       lines.push('  关系演变:');
@@ -1268,7 +1268,7 @@ export function renderRecallYaml({
           const cleanVal = cleanStoredFactValue(String(fact?.value ?? ''));
           if (!cleanVal || BOGUS_BLOCK_MARKER_RE.test(cleanVal)) continue;
           if (fact.historical) continue;
-          const fLine = yamlField(stripProvenanceFloors(fact.label), cleanVal, 6);
+          const fLine = yamlField(stripProvenanceFloors(fact.label) + factScope(fact), cleanVal, 6);
           if (fLine) factLines.push(fLine);
         }
         if (factLines.length) {
@@ -1282,10 +1282,6 @@ export function renderRecallYaml({
     }
     const past = historicalFacts(characterFacts, { stripFloors: true });
     if (past) lines.push(past);
-    if (epistemicGuards.length) {
-      lines.push('  在场人物未知事项:');
-      guardBlock = blocks.length;
-    }
     blocks.push(lines.join('\n'));
   }
 
@@ -1343,7 +1339,7 @@ export function renderRecallYaml({
         ['经过', item.body],
         ['关键原话', item.keyDialogues],
         ['知情人', item.knownBy?.length ? item.knownBy : null],
-        ['信息差', item.infoGap],
+        ['当时信息差', item.infoGap],
       ]) {
         if (!v || (Array.isArray(v) && !v.length)) continue;
         if (k === '关键原话') {
@@ -1376,14 +1372,14 @@ export function renderRecallYaml({
 
   if(referenceItems.length){
     const lines=['资料参考（不是已发生的事件，不代表角色知情）:'];
-    for(const x of referenceItems)lines.push('  - '+JSON.stringify({来源:x.name,摘录:x.body}));
+    for(const x of referenceItems)lines.push('  - '+JSON.stringify({来源:stripProvenanceFloors(x.name),摘录:stripProvenanceFloors(x.body)}));
     blocks.push(lines.join('\n'));
   }
   if (rawDetailSnippets.length) {
     const lines = ['往期原文片段（仅作事实核对，角色是否知情仍按上方知情名单为准）:'];
     for (const snip of rawDetailSnippets) {
-      const cleanText = stripProvenanceFloors(String(snip?.text ?? '')).trim();
-      if (!cleanText) continue;
+      const cleanText = stripProvenanceFloors(String(snip?.text ?? ''), snip?.kind === 'verbatim');
+      if (!cleanText.trim()) continue;
       const term = stripProvenanceFloors(String(snip?.term ?? '')).trim();
       lines.push(`  - ${term ? `[${term}] ` : ''}${cleanText}`);
     }
@@ -1407,17 +1403,6 @@ export function renderRecallYaml({
     blocks.push(`当前状态参照: ${stripProvenanceFloors(externalState)}`);
   }
 
-  if (epistemicGuards.length) {
-    const guards = epistemicGuards.map(g => stripProvenanceFloors(g.text));
-    const rendered = [...blocks, ...guards].join('\n').replace(/\s+/gu, ' ');
-    const seen = new Set();
-    for (const [i, g] of epistemicGuards.entries()) {
-      const proof = stripProvenanceFloors(g.clue?.proof).replace(/\s+/gu, ' ');
-      const append = proof && !seen.has(proof) && !rendered.includes(proof);
-      blocks[guardBlock] += `\n    - ${guards[i]}${append ? `（其已知表象：${proof}）` : ''}`;
-      if (append) seen.add(proof);
-    }
-  }
   const rawOutput = blocks.filter(Boolean).join('\n\n');
   return cleanMemo2RenderedBlock(rawOutput, { enabled: proseCleanEnabled !== false });
 }

@@ -1,3 +1,4 @@
+import { DEFAULT_PARALLEL_MARKERS } from './transcript.js';
 import { clone, isPlainObject, stableStringify } from './utils.js';
 import { readSummaryPresets } from './summary-presets.js';
 import {getNarrativeConfig} from './narrative-extraction.js';
@@ -109,6 +110,7 @@ const DEFINITIONS = [
   { key: 'tagRecallEnabled', label: '按相关标签补充候选', defaultValue: true, type: 'boolean', consumers: ['ProductApplication.recall'] },
   { key: 'tagCandidateLimit', label: '每个标签的候选数', defaultValue: 3, type: 'integer', min: 1, max: 20, consumers: ['ProductApplication.recall'] },
   { key: 'externalStatePaths', label: '只读外部状态路径（每行一项）', defaultValue: '', type: 'string', maxLength: 4000, consumers: ['ProductApplication.externalState'] },
+  { key: 'parallelMarkers', label: '平行线标记', defaultValue: DEFAULT_PARALLEL_MARKERS, type: 'string', maxLength: 1000, consumers: ['ProductApplication.recall'] },
   { key: 'excludedTags', label: '总结忽略的标签（逗号分隔）', defaultValue: 'think,thinking', type: 'string', maxLength: 1000, consumers: ['ProductApplication.summarize'] },
   { key: 'rerankEndpointMode', label: '重排地址模式', defaultValue: 'base', type: 'enum', values: ['base', 'exact'], consumers: ['ProductApplication.rerank'] },
   { key: 'rerankAuthMode', label: '重排认证方式', defaultValue: 'bearer', type: 'enum', values: ['none', 'bearer', 'api-key'], consumers: ['ProductApplication.rerank'] },

@@ -1,8 +1,8 @@
 import { anchorNarrative, anchorStoryTime } from './product-narrative.js';
-import { extractCleanNarrativeText } from './memo2-summary.js';
+import { visibleTranscript, finalizedVisible } from './transcript.js';
 import { materialize,track,plan,quoteIntent,continuityBeat,canStageKnow as stageKnows } from './v4-graph.js';
 import { packViews } from './v4-pack.js';
-import { rankPool,quoteBacktrack,microEvidence,lineage,liveChanges } from './v4-evidence.js';
+import { audienceKey,rankPool,quoteBacktrack,microEvidence,lineage,liveChanges } from './v4-evidence.js';
 import { clipNarrative } from './memo2-render.js';
 import { annotateProvenance, verifiedLiveThread, liveProjection } from './memo2-context.js';
 import { estimateUnits, clone } from './utils.js';
@@ -15,8 +15,8 @@ import { resolveStarredFloors, isCardStarred } from './product-starred-floors.js
 import { buildEventDirectory, indexLocalBeats, selectColdDirectoryForRecall } from './memo2-directory.js';
 import { snipeRawFloorDetails } from './memo2-raw-sniper.js';
 import { buildEntityConceptGraph, expandConceptualQuery, prepareSceneAndQueryExpansion } from './memo2-recall-graph.js';
-import { extractSceneSignals, sceneBranches } from './product-recall-packing.js';
-import { buildActiveThreads, packActiveStateLanes,projectBeat,relationshipVersions } from './memo2-recall-active.js';
+import { extractSceneSignals } from './product-recall-packing.js';
+import { buildActiveThreads, packActiveStateLanes,beatInfoGap,projectBeat,relationshipVersions } from './memo2-recall-active.js';
 
 export {buildEntityConceptGraph,expandConceptualQuery,buildActiveThreads};
 const projections = new WeakMap();
@@ -97,11 +97,24 @@ export async function recallMemoryMemo2(cards, query, settings, {
   scopeKey = 'default',
 } = {}) {
   const startedAt = globalThis.performance?.now?.() ?? Date.now();
+  const budgets=memo2Budgets(settings,includeDirectory);
+  const {directoryBudget,envelope}=budgets;
+  if (!envelope) {
+    const decisions=[], mode='memo2_yaml';
+    return {mode,query:focusQuery,text:'',timeFocusText:'',cards:[],usedUnits:0,candidateCount:0,degraded:false,decisions,
+      trace:{mode,decisions,packing:{decisions,memorySelected:0,duplicates:0},rerank:{status:'disabled',calls:0,hydrated:[]},
+        coverage:{hot:[],warm:[],cold:[],directoryInjected:[],deficit:[]},activeRejected:[],
+        v4:{retired:[],unrepresented:[],level:'L0',burst:0,quote:null,replay:{revision,selected:[]}},
+        partialClues:[],expiredGuards:0,guardFloors:[],guardSources:[],epistemicBridges:[],triggeredCast:[],
+        counts:{hot:0,warm:0,relationships:0,diy:0,threads:0,facts:0,chronicles:0,guards:0,knowledge:0,cold:0,rawSnippets:0,directory:0,directoryFoldedEras:0},
+        budget:{...budgets,burst:0,combinedUsed:0,externalUnits:0,usedUnits:0,recentUsed:0,activeUsed:0,coldUsed:0,directoryUsed:0},
+        timings:{recallMs:0,localMs:0,rerankMs:0}}};
+  }
   const excludedSet = excludeCardIds instanceof Set
     ? excludeCardIds
     : (Array.isArray(excludeCardIds) && excludeCardIds.length ? new Set(excludeCardIds) : null);
   const activeCards = (cards ?? []).filter(c =>
-    c && !c.hidden && !c.is_hidden && !(c.category==='relationshipChanges' && c.disabled) &&
+    c && !c.hidden && !c.is_hidden && !c.disabled &&
     !['retracted', 'superseded'].includes(c.lifecycleState) &&
     (!excludedSet || !excludedSet.has(c.id))
   );
@@ -158,12 +171,11 @@ export async function recallMemoryMemo2(cards, query, settings, {
     let scannedTurns = 0;
     for (let i = liveChat.length - 1; i >= Math.max(0, liveChat.length - 6) && scannedTurns < 2; i--) {
       const m = liveChat[i];
-      if (!m || m.is_hidden || m.hidden || m.is_system || m.role === 'system' || m.is_user || m.role === 'user') continue;
+      if (!finalizedVisible(m) || m.is_user || m.role === 'user') continue;
+      const mainProse = visibleTranscript(m,settings).text.trim();
+      if (!mainProse.replace(/<[^>]+>/gu,'').trim()) continue;
       scannedTurns++;
-      const [mainRaw] = sceneBranches(String(m.mes ?? m.text ?? m.content ?? ''));
-      const mainProse = extractCleanNarrativeText(mainRaw, settings);
-      if (!mainProse) continue;
-      const recovered = extractSceneSignals(mainProse, lexicon, [], cleanedFocusQuery);
+      const recovered = extractSceneSignals(mainProse, lexicon, [], cleanedFocusQuery, settings.parallelMarkers);
       for (const name of recovered.presentPeople ?? []) {
         const k = foldName(canonical(name));
         if (!k || k === playerFold || casualPeople.has(k)) continue;
@@ -175,8 +187,6 @@ export async function recallMemoryMemo2(cards, query, settings, {
     }
   }
 
-  const budgets=memo2Budgets(settings,includeDirectory);
-  const {activeStateBudget,directoryBudget,envelope}=budgets;
   const remote = new Set();
   if (triggeredCast.length) {
     const known = new Set((lexicon.entries ?? []).filter(isScenePerson).map(e=>e.name));
@@ -192,41 +202,6 @@ export async function recallMemoryMemo2(cards, query, settings, {
     return keys.some(k=>remote.has(k)) && (keys.some(k=>presentPeople.has(k))
       || triggeredPairs.some(pair=>pair.length===2 && pair.every(n=>remote.has(foldName(n)) && keys.includes(foldName(n)))));
   };
-  const render = args => {
-    if (!args.epistemicGuards?.length) return renderRecallYaml(args);
-    const separate = g=>remote.has(g.whoKey);
-    const outside = args.epistemicGuards.filter(separate);
-    let core = renderRecallYaml(outside.length ? {...args,epistemicGuards:args.epistemicGuards.filter(g=>!separate(g))} : args);
-    if (outside.length) {
-      const guards = outside.map(g=>({actor:canonical(g.whoKey),epistemicGuard:stripProvenanceFloors(g.text)}));
-      core+='\n\ntriggeredCast: '+JSON.stringify(guards);
-    }
-    return core;
-  };
-  if (liveChat?.length && (settings.narrativeExtraction || settings.excludedTags)) {
-    const source = liveChat;
-    const projected = new Map();
-    liveChat = new Proxy(source, {
-      get(chat, key) {
-        if (typeof key !== 'string' || !/^\d+$/u.test(key) || !chat[key]) return Reflect.get(chat, key);
-        if (projected.has(key)) return projected.get(key);
-        const message = chat[key];
-        const raw = String(message.mes ?? message.text ?? message.content ?? '');
-        const visible = extractCleanNarrativeText(raw, settings);
-        let cursor = 0, masked = '';
-        for (const line of visible.split('\n')) {
-          if (!line) continue;
-          const start = raw.indexOf(line, cursor);
-          if (start < 0) continue;
-          masked += ' '.repeat(start - cursor) + line;
-          cursor = start + line.length;
-        }
-        const result = {...message, text:masked, mes:masked, content:masked};
-        projected.set(key, result);
-        return result;
-      }
-    });
-  }
   const live = liveProjection(liveChat, latestSummarizedFloor, cleanPlayer);
   const folded = view.folded ??= foldThreads(view.graph.commitments);
   const openThreads = folded.filter(t => !isTerminalThreadState(t.state) && !verifiedLiveThread(t,live).closed);
@@ -244,14 +219,11 @@ export async function recallMemoryMemo2(cards, query, settings, {
 
 
   const invMs=performance.now()-startedAt;
-  const stage=track(inv,cleanedFocusQuery,liveChat,activePeople,presentPeople,casualPeople,foldName(cleanPlayer),liveChat?.length?liveChat.length-1:latestSummarizedFloor);
+  const stage=track(inv,cleanedFocusQuery,liveChat,activePeople,presentPeople,casualPeople,foldName(cleanPlayer),liveChat?.length?liveChat.length-1:latestSummarizedFloor,settings);
   for(const p of [...activePeople,...remote,...stage.explicit])eligible.add(p);
   const prevLiveMsg = liveChat?.length >= 2 ? liveChat.at(-2) : null;
-  const rawPrevTurn = prevLiveMsg && !prevLiveMsg.is_user && prevLiveMsg.role !== 'user'
-    ? String(prevLiveMsg.mes ?? prevLiveMsg.text ?? prevLiveMsg.content ?? '')
-    : '';
-  const latestSceneTurn = rawPrevTurn
-    ? extractCleanNarrativeText(rawPrevTurn.split(/【平行线[｜|]/u)[0].replace(/<((?:[a-z0-9]+_)?parallel(?:_line)?)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu, ' '), settings).slice(-900)
+  const latestSceneTurn = finalizedVisible(prevLiveMsg) && !prevLiveMsg.is_user && prevLiveMsg.role !== 'user'
+    ? visibleTranscript(prevLiveMsg,settings).text.trim().slice(-900)
     : cleanedScene.slice(-600);
   expansion.player=stage.player;
   expansion.scene=cleanedScene;
@@ -265,31 +237,26 @@ export async function recallMemoryMemo2(cards, query, settings, {
   const request=plan(inv,cleanedFocusQuery,stage,eligible,expansion,starredFloorSet);
   expansion.rareQueryTerms.push(...request.topical);
   expansion.queriedActors=stage.explicit;
-  expansion.topical=request.grounded;
-  expansion.awakeEvents=new Set(request.rows.filter(x=>x.r.has('arc') || x.r.has('scene')).map(x=>x.n.id));
   const awake=openThreads.filter(t=>request.wake.has(t.id)||request.support.has(t.id));
   const state=packActiveStateLanes({
-    activeCards,deltas,recent,openThreads:awake,folded:awake,lexicon,view,settings,customModules,castingOverrides,
+    activeCards,recent,openThreads:awake,folded:awake,lexicon,view,settings,customModules,castingOverrides,
     playerName,cleanPlayer,cleanedScene,cleanedFocusQuery,historyIntent,canonical,eligible,activePeople,presentPeople,
     casualPeople,pendingCast,remote,paired,expansion,commonTerms,latestSummarizedFloor,warmSpan,warmCutoff,hotCutoff,
-    activeStateBudget,live,liveChat,deliveredState,
+    live,liveChat,deliveredState,
   });
-  const {isContradictedLater,retainsGuard,expiredGuards,retainedIds,delivered,casualDeferredDecisions}=state;
+  const {retainedIds,delivered,casualDeferredDecisions}=state;
   const stateMs=performance.now()-startedAt-invMs;
-  const guards=state.guards;
-  const projection={chosenGuards:guards,eligible,canonical,warmCutoff,isContradictedLater,retainsGuard,expansion};
   const {ordered,trace:rr,ms}=await rankPool(inv,request,cleanedFocusQuery,settings,reranker,signal,casualPeople);
   const onlineTrace={rerank:rr};
   const atoms=[];
   const add = (key,id,full,required=false,small=null,elasticBurst=false) => {
     if (key === 'activeThreads' || key === 'warmMacros') {
-      full = anchorNarrative(full);
-      if (small) small = anchorNarrative(small);
+      full = {...anchorNarrative(full),infoGap:full.infoGap};
+      if (small) small = {...anchorNarrative(small),infoGap:small.infoGap};
     }
     atoms.push({key,id,full,small,required,elasticBurst});
   };
-  for(const g of guards)add('epistemicGuards',g.id,g,g.required,g.clue?{...g,clue:null}:null);
-  const quote=settings.rawDetailSniperEnabled===false?null:quoteBacktrack(inv,ordered,stage,cleanedFocusQuery,liveChat,settings.storyDate||sceneTime,canonical,settings.excludedTags);
+  const quote=settings.dialogueEnabled===false||settings.rawDetailSniperEnabled===false?null:quoteBacktrack(inv,ordered,stage,cleanedFocusQuery,liveChat,settings.storyDate||sceneTime,canonical,settings);
   if(quote)add('rawDetailSnippets','quote:'+quote.floor,quote,true);
   for (const recorded of state.threads) {
     const newer = liveChat && Number.isFinite(recorded.floor) && recorded.floor < liveChat.length - 2;
@@ -385,9 +352,9 @@ export async function recallMemoryMemo2(cards, query, settings, {
     const variants = relationshipVersions(relation);
     atoms.push({key:'relationships',id:relation.latestCard?.id ?? relation.pair.join('-'),full:relation,small:variants.at(-1),required:relation.relevance===2,variants});
   }
-  for(const d of state.diy)add('diyItems',d.record?.id??d.label,d,d.record?.recallMode==='always');
+  for(const d of state.diy)add('diyItems',d.record?.id??d.label,d,d.recallMode==='always');
   const sceneDelta = settings.rawDetailSniperEnabled !== false && !quote ?
-    liveChanges(liveChat, cleanedScene, latestSummarizedFloor, request.grounded, {}) : null;
+    liveChanges(liveChat, cleanedScene, latestSummarizedFloor, request.grounded, settings) : null;
   const deltaText = foldName(sceneDelta?.text || '');
   const sceneText = foldName(cleanedScene);
   const directRecall = historyIntent || quoteIntent(cleanedFocusQuery);
@@ -398,53 +365,24 @@ export async function recallMemoryMemo2(cards, query, settings, {
     rawEvidence.add(key);
     add('rawDetailSnippets', id, snippet);
   }
-  const selected=[],seen=new Set(),seenRoots=new Set(),seenTitles=new Set(),chosenByRoot=new Map(),mergedSnippets=[],priorityIds=new Set(guards.filter(g=>g.required).map(g=>g.event?.id).filter(Boolean));
-  const recentIds=new Set(recent.map(c=>c.id));
-  function scopeKnowledge(item) {
-    const card = item.card;
-    if (!item.knownBy?.length) return;
-    const narrative = [item.title,item.body,item.summary,...(item.evolutionSteps ?? [])].filter(Boolean).join(' ');
-    const privateThought = /心想|心里|心中|心底|内心|暗自|暗中|盘算|回忆|回想|忆起|忆及|想起|想到|猜测|揣测|打算|念头|动机|独白|没说出口|未说出|\b(?:privately|recalled|thought to|silently)\b/iu.test(narrative);
-    const subjective = /决定|下定决心|决心|想要|意图|计划着|看出|识破|料到|deliberated|intended|decided|担心|担忧|焦虑|羡慕|嫉妒|后悔|看穿|意识到|害怕|惦记|感到|恐惧|顾虑|揣摩|忐忑|认定|介意|忧虑|怀疑|worried|envied|feared|regretted|suspected/iu.test(narrative);
-    const personalCounter = /(?:值|点|分数?|积分|余额|经验|好感度|points?|xp|score)\s*(?:[+＋\-−]\s*\d+|增加|减少|上升|下降)/iu.test(narrative);
-    const pendingContact = /未接通|未接听|未接起|还没接|尚未接|接通前|响铃中|没有接听|unanswered|not (?:yet )?connected/iu.test([card.infoGap,narrative].join(' '));
-    const separated = /挂断|挂了电话|断线|通话结束|离开后|离场后|走后|背着|避开众人|\b(?:hung up|after leaving|disconnected)\b/iu.test(narrative);
-    const limited = /独自|私下|偷偷|瞒着|隐瞒|假装|伪装|谎称|掩饰|不知情|暗示|内心|心声|心想|自言自语|盘算|并未告诉|没有告诉|心里|对外宣称|未察觉|未发觉|不知不觉|暗忖|悄悄|心头|腹诽|心念|心下|心道|心中|默念|私聊|私信|传音|独白|以为|怀疑|推测|认为|猜想/u.test(narrative);
-    const narration = /(?:视角|叙事|旁白|转场|剧情|镜头|时间线).{0,12}(?:切换|转到|转换|跳至|要求)|(?:要求|切换|转到|改用|转为|跳到).{0,16}(?:视角|叙事|旁白|转场|剧情|镜头|时间线)|\b(?:narration|point of view|pov switch)\b/iu.test(narrative);
-    if (!privateThought && !separated && !narration && !limited && !pendingContact && !subjective && !personalCounter) return;
-    const limits = [];
-    if (narration) limits.push('叙事要求不属于角色经历或听到的话');
-    if (limited && !privateThought) limits.push('私下的事和个人判断不算大家的共识');
-    if (privateThought) limits.push('没说出口的心思和回忆只有本人知道');
-    if (subjective && !privateThought) limits.push('当事人的感受、判断和打算，没说出口就只有本人知道');
-    if (personalCounter) limits.push('个人数值的变化只有实际看到提示的人知道');
-    if (pendingContact) limits.push('接通前，通话双方都看不到也听不到对面发生的事');
-    if (separated) limits.push('离场或断线的人不知道之后的事，除非后来有人转告');
-    const id = 'scope:' + card.id;
-    const text = '「' + item.title + '」中，' + item.knownBy.join('、') + '各自只知道亲见亲闻的部分。' + limits.join('。');
-    add('epistemicGuards', id, {id, text, floor:card.last, card, scopeOnly:true, required:true}, true);
-    item.knownBy = [];
-  }
+  const selected=[],seen=new Set(),chosenByRoot=new Map(),mergedSnippets=[];
   const isPreWindow = node => node.last >= warmCutoff && node.last < liveVisibleStart;
-  const isGap = value => !!value && !/^(?:无|没有|暂无|none|null|n\/a)[。.]?$/iu.test(String(value).trim());
   function visibleEcho(node) {
     const card = node.c;
     if (!liveChat?.length || !node.floors.length || node.last < liveVisibleStart ||
         !node.floors.every(floor => floor >= liveVisibleStart && floor < liveChat.length)) return false;
     if (card.pinned || card.starred || node.floors.some(floor => starredFloorSet.has(floor)) ||
-        isGap(card.infoGap) || card.awareness?.length || priorityIds.has(card.id) || node.actions.includes('transfer') ||
-        node.actions.includes('secret') || /心想|心里|心中|暗中|暗自|盘算|打算|猜测|未说|没说|动机|私下|悄悄|独白|内心|privately|motive|silently/iu.test(node.body)) return false;
+        node.actions.includes('transfer')) return false;
     return !matches(node.body).some(term => !sceneText.includes(term));
   }
   const usedNotes = new Set();
   const choose=(x,mandatory=false)=>{
     const c=x.n.c;
-    const rootKey = inv.roots.get(x.n.id) ?? c.eventKey ?? c.id;
-    const titleKey = foldName(c.title || '');
+    const rootKey = JSON.stringify([inv.roots.get(c.id) ?? c.eventKey ?? c.id, audienceKey(c)]);
     if(seen.has(c.id) || visibleEcho(x.n))return;
     const hitTerms = matches(x.n.body).slice().sort((a,b) => b.length - a.length);
-    if (!c.pinned && (seenRoots.has(rootKey) || (titleKey && seenTitles.has(titleKey)))) {
-      const existing = chosenByRoot.get(rootKey) ?? (titleKey ? chosenByRoot.get('t:' + titleKey) : null);
+    if (!c.pinned && chosenByRoot.has(rootKey)) {
+      const existing = chosenByRoot.get(rootKey);
       if (existing && hitTerms.length) {
         const curFold = foldName(existing.full?.body || existing.full?.summary || '');
         const missing = hitTerms.filter(t => t.length >= 2 && !curFold.includes(t));
@@ -469,31 +407,27 @@ export async function recallMemoryMemo2(cards, query, settings, {
       }
       return;
     }
-    seen.add(c.id);seenRoots.add(rootKey);if(titleKey)seenTitles.add(titleKey);selected.push(x);
-    const hot=c.last>=hotCutoff,active=recentIds.has(c.id);
+    seen.add(c.id);selected.push(x);
+    const hot=c.last>=hotCutoff,active=c.last>=warmCutoff;
     const key=hot?'hotMicros':'coldItems';
-    const item = anchorNarrative(projectBeat(c,c.pinned ? 1200 : 650,{...projection, matchedTerms: hitTerms}));
+    const beat = projectBeat(c,c.pinned ? 1200 : 650,{expansion, matchedTerms: hitTerms});
+    const item = {...anchorNarrative(beat),infoGap:beat.infoGap};
     if (item.evolutionSteps) item.evolutionSteps = item.evolutionSteps.map(anchorStoryTime);
     if (liveChat && c.last < liveChat.length - 2) {
+      item.historical = true;
       if (item.status) item.status = '记录时' + item.status;
       if (!item.time) item.time = '此前，具体时间不明';
     }
     item.aftermath=anchorStoryTime(c.aftermath);item.reasons=[...x.r.keys()];item.score=x.rr??x.median;
     const preWindow = isPreWindow(x.n);
-    if (preWindow && /(?:升级|升至|晋升|升到|突破|升为|修到|达到|踏入|进阶|promoted|advanced).{0,10}(?:级|阶|境|段|level|rank)/iu.test(x.n.body) &&
-        /(?:以为|认为|猜测|推测|自称|估计|猜想|以为|推断|觉得|suppose|believe)/iu.test(x.n.body)) {
-      item.status = '当时的个人判断，当前阶段以最近确认的情况为准';
-      item.title = '当时自述：' + item.title;
-    }
     if (preWindow && Array.isArray(c.continuity)) {
       const notes = c.continuity.filter(note=>!usedNotes.has(note.text) && x.n.floors.includes(note.floor) && !sceneText.includes(foldName(note.text)) &&
         !(item.body || '').includes(note.text)).map(note=>note.text);
       for (const text of notes) usedNotes.add(text);
-      if (notes.length) item.body = (item.body || '') + ' 当时片段（心思仅本人知道，非公开事实）：' + notes.join(' … ');
+      if (notes.length) item.body = (item.body || '') + ' 当时片段：' + notes.join(' … ');
     }
-    scopeKnowledge(item);
     item.compact = preWindow && !directRecall && !c.pinned && !x.r.has('star') && !x.r.has('arc') && !x.r.has('echo') &&
-      !x.discovered && !priorityIds.has(c.id) && !matches(x.n.body).some(term=>term.length>2);
+      !x.discovered && !matches(x.n.body).some(term=>term.length>2);
     if (item.compact && item.keyDialogues?.length && !matches(x.n.body).length) {
       item.keyDialogues = item.keyDialogues.filter(line => {
         const text = line.text ?? line;
@@ -509,11 +443,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
       const summary=clipNarrative(item.body||item.title,96,clipOpts);
       add('warmMacros',c.id,{...item,summary,cardIds:[c.id]},false,{...item,summary:clipNarrative(summary,32,clipOpts),cardIds:[c.id]});
     }else add(key,c.id,item,mandatory,small);
-    const atom = atoms.at(-1);
-    if (atom) {
-      chosenByRoot.set(rootKey, atom);
-      if (titleKey) chosenByRoot.set('t:' + titleKey, atom);
-    }
+    chosenByRoot.set(rootKey, atoms.at(-1));
   };
   const foldedQuery = foldName(cleanedFocusQuery);
   const exact = ordered.filter(({n}) => {
@@ -526,15 +456,15 @@ export async function recallMemoryMemo2(cards, query, settings, {
       rawEvidence.add(deltaText);
       add('rawDetailSnippets','delta:'+sceneDelta.floor,sceneDelta);
     }
-    for (const snip of microEvidence(liveChat,cleanedFocusQuery,stage.explicit,inv,request.grounded,cleanedScene)) {
+    if(settings.dialogueEnabled!==false)for (const snip of microEvidence(liveChat,cleanedFocusQuery,stage.explicit,inv,request.grounded,cleanedScene,settings)) {
       offerSnippet('micro:'+snip.floor, snip);
     }
   }
   if(settings.rawDetailSniperEnabled!==false&&!quote&&liveChat?.length){
     for(let i=liveChat.length-2;i>Math.max(latestSummarizedFloor,liveChat.length-8);i--){
       const m=liveChat[i];
-      if(!m||m.is_hidden||m.hidden||m.is_system||m.isStreaming||m.streaming||!(m.is_user||m.role==='user'))continue;
-      const raw=String(m.mes??m.text??'').trim();
+      if(!finalizedVisible(m)||!(m.is_user||m.role==='user'))continue;
+      const raw=visibleTranscript(m,settings).text.trim();
       if(!raw||raw.length>480||/[<>]/.test(raw)||!/(?:请求|申请|能否|可否|拜托|希望|请问|劳烦|恳请|can you|could you|please)/iu.test(raw))continue;
       if(!request.topical.some(k=>foldName(raw).includes(k)))continue;
       offerSnippet('pending:'+i,{floor:i,text:raw,term:'玩家此前请求，结果以之后的答复为准',kind:'player_source'});
@@ -624,18 +554,17 @@ export async function recallMemoryMemo2(cards, query, settings, {
       const row = byId.get(node.id);
       if (!row || seen.has(node.id)) continue;
       const continuing = node.objects.some(term => term.length >= 2 && deltaText.includes(term));
-      const connected = node.actions.some(action => request.actions.includes(action)) || node.c.infoGap || priorityIds.has(node.id);
+      const connected = node.actions.some(action => request.actions.includes(action));
       if (row.r.has('scene') || (sceneActor(node) && (continuing || connected))) choose(row);
     }
   }
   for(const x of candidates.slice(0,budgets.coldRecallLimit))choose(x);
-  for(const id of priorityIds)if(byId.has(id))choose(byId.get(id));
   for(const x of lineage(inv,selected.slice())){
     const seed=byId.get(x.seed),pivot=byId.get(x.pivot),current=byId.get(x.payoff);
     if(!seed||!pivot||!current||current.n.last-seed.n.last<warmSpan||!confirmed(byId.get(x.trigger)))continue;
     const path=[...new Set([seed,pivot,current])].sort((a,b)=>a.n.last-b.n.last);
-    const owners=n=>(n.c.knownBy??[]).map(foldName).sort().join('/');
-    if(!owners(seed.n)||!path.every(b=>owners(b.n)===owners(seed.n)))continue;
+    const audience=audienceKey(seed.n.c);
+    if(!seed.n.c.knownBy?.length || !path.every(b=>audienceKey(b.n.c)===audience) || audienceKey(byId.get(x.trigger).n.c)!==audience)continue;
     const item=atoms.find(a=>a.id===x.trigger);
     if(item&&path.length===3){
       const note=path.map(b=>clipNarrative(b.n.c.title,28)).join(' -> ');
@@ -767,7 +696,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     const head = loc && !title.includes(loc) && !brief.includes(loc) ? `${title}［${loc}］` : title;
     return brief && !brief.startsWith(title) ? `${head}（${brief}）` : (brief || head);
   };
-  for (const cand of chronicleCandidates) {
+  if(settings.personaEnabled!==false)for (const cand of chronicleCandidates) {
     const { key, sceneKind, sceneTag, isParallel, roleWeight, roleLabel } = cand;
     const subject = canonical(key);
     const softCap = roleWeight >= 4 ? 360 : roleWeight === 3 ? 220 : roleWeight === 2 ? 130 : 90;
@@ -896,7 +825,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     || state.roleWeightOf(b) - state.roleWeightOf(a)
   );
   let pairDigestCount = 0;
-  for (const rp of presentNonPlayer) {
+  if(settings.personaEnabled!==false)for (const rp of presentNonPlayer) {
     if (pairDigestCount >= 2) break;
     const isReunited = request.reunion?.has(rp) === true;
     if (chronicleCovered.has(rp) && !isReunited) continue;
@@ -1046,7 +975,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     for (const seed of chosenSeeds) add('worldSeeds', 'world:' + seed.id, seed);
   }
   if(settings.rawDetailSniperEnabled!==false&&!quote){
-    if(liveChat?.length&&!quoteIntent(cleanedFocusQuery)){
+    if(settings.dialogueEnabled!==false&&liveChat?.length&&!quoteIntent(cleanedFocusQuery)){
       const topSelected = selected.slice(0, budgets.coldRecallLimit);
       const recalledYamlText = topSelected.map(x=>x.n.body).join(' ');
       const recalledCoverage = [
@@ -1054,7 +983,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
         ...mergedSnippets,
       ];
       const stagePeople = [...nonPlayerStageSet];
-      const snippets=snipeRawFloorDetails({liveChat,focusQuery:cleanedFocusQuery,recalledYamlText,recalledCoverage,stagePeople,lexicon,activePeople,casualPeople,scopeKey,narrativeExtraction:'',autoStripRpgBlocks:settings.autoStripRpgBlocks!==false,stripBilingual:settings.stripBilingual,excludedTags:String(settings.excludedTags??'').split(/[,，\s]+/).filter(Boolean)});
+      const snippets=snipeRawFloorDetails({liveChat,focusQuery:cleanedFocusQuery,recalledYamlText,recalledCoverage,stagePeople,lexicon,activePeople,casualPeople,scopeKey,parallelMarkers:settings.parallelMarkers,narrativeExtraction:settings.narrativeExtraction,autoStripRpgBlocks:settings.autoStripRpgBlocks!==false,stripBilingual:settings.stripBilingual,excludedTags:String(settings.excludedTags??'').split(/[,，\s]+/).filter(Boolean)});
       for (const snippet of snippets) offerSnippet('raw:'+snippet.floor, snippet);
     }
   }
@@ -1062,9 +991,8 @@ export async function recallMemoryMemo2(cards, query, settings, {
     for(const c of recent.slice(5,8)){
       if(!byId.has(c.id)||visibleEcho(byId.get(c.id).n)||!sceneLink(byId.get(c.id).n)||seen.has(c.id)||!c.title||!c.knownBy?.length)continue;
       const step=c.evolutionSteps?.find(s=>typeof s==='string'&&s.length>=6);
-      const item = {id:c.id, card:c, title:c.title, knownBy:c.knownBy, time:c.temporal?.occurredAt||c.storyTime||'', cardIds:[c.id]};
+      const item = {id:c.id, card:c, title:c.title, knownBy:c.knownBy, infoGap:beatInfoGap(c), time:c.temporal?.occurredAt||c.storyTime||'', cardIds:[c.id]};
       item.summary = [item.title,step].filter(Boolean).join(' · ');
-      scopeKnowledge(item);
       add('warmMacros', c.id, item);
       seen.add(c.id);
     }
@@ -1090,26 +1018,15 @@ export async function recallMemoryMemo2(cards, query, settings, {
     ambiguityIndex.set(foldName(name),{name,owners});
   }
   const ambiguities = [...ambiguityIndex.values()];
-  const renderer=a=>render({sceneTime,ambiguities,proseCleanEnabled:settings.proseCleanEnabled!==false,...a});
+  const renderer=a=>renderRecallYaml({sceneTime,ambiguities,proseCleanEnabled:settings.proseCleanEnabled!==false,...a});
   const evidenceMs=performance.now()-startedAt-invMs-stateMs;
-  const retired=new Set();
-  for(const x of atoms){
-    if(x.key==='epistemicGuards'){
-      const g=x.full;
-      if(g.isUserConfirmed || g.scopeOnly)continue;
-      const claims=g.text.split('；').filter(s=>!isContradictedLater(g.whoKey,g.floor,s.split('）：').at(-1),g.card));
-      if(!claims.length){retired.add(x);continue}
-      const text=claims.join('；');
-      x.full={...g,text};if(x.small)x.small={...x.small,text};
-    }
-  }
-  const pack=packViews(atoms.filter(a=>!retired.has(a)),renderer,envelope,2000,settings.externalText,settings.personaUnits??0);
-  const {referenceItems:chosenReferences=[],hotMicros:chosenHot=[],warmMacros:chosenWarm=[],coldItems:chosenCold=[],activeThreads:chosenThreads=[],characterFacts:chosenFacts=[],characterChronicles:chosenChronicles=[],relationships:chosenRels=[],pairHistories:chosenPairHistories=[],worldSeeds:chosenWorldSeeds=[],epistemicGuards:chosenGuards=[],diyItems:chosenDiy=[],rawDetailSnippets:chosenRawSnippets=[],coldDirectoryLines:lines=[]}=pack.groups;
+  const pack=packViews(atoms,renderer,envelope,2000,settings.externalText,settings.personaUnits??0);
+  const {referenceItems:chosenReferences=[],hotMicros:chosenHot=[],warmMacros:chosenWarm=[],coldItems:chosenCold=[],activeThreads:chosenThreads=[],characterFacts:chosenFacts=[],characterChronicles:chosenChronicles=[],relationships:chosenRels=[],pairHistories:chosenPairHistories=[],worldSeeds:chosenWorldSeeds=[],diyItems:chosenDiy=[],rawDetailSnippets:chosenRawSnippets=[],coldDirectoryLines:lines=[]}=pack.groups;
   const yamlText=pack.text,usedUnits=estimateUnits(yamlText);
   const rowsOf=rows=>rows.map(x=>({id:x.id,first:x.card.first,last:x.card.last}));
   const coverage={hot:rowsOf(chosenHot),warm:rowsOf(chosenWarm),cold:rowsOf(chosenCold),directoryInjected:lines,deficit:pack.missing.map(id=>({id}))};
   const injected=new Set(pack.picked.map(x=>x.id));
-  const v4={retired:[...retired].map(x=>x.id),phases:{invMs,stateMs,evidenceMs,packMs:performance.now()-startedAt-invMs-stateMs-evidenceMs},wake:[...request.wake],unrepresented:pack.missing,level:pack.level,burst:pack.burst,solverMs:pack.solverMs,
+  const v4={retired:[],phases:{invMs,stateMs,evidenceMs,packMs:performance.now()-startedAt-invMs-stateMs-evidenceMs},wake:[...request.wake],unrepresented:pack.missing,level:pack.level,burst:pack.burst,solverMs:pack.solverMs,
     nodeCount:inv.nodes.size,keys:inv.post.size,actions:request.actions,intents:request.intents,stage:{explicit:[...stage.explicit],soft:stage.soft,ambiguous:stage.ambiguous,scores:stage.scores},
     pairTimeline:request.timeline,pairHistories:chosenPairHistories.map(p=>({pair:p.pair,count:p.milestones.length,isReunion:p.isReunion})),
     voices:(pack.groups.characterVoices??[]).map(v=>v.subject),
@@ -1122,7 +1039,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
     replay:{revision,anchor:latestSummarizedFloor,through:(liveChat?.length??0)-1,selected:[...injected]}};
   const u=pack.units,activeRejected=pack.missing;
   const recentUsed=(u.hotMicros??0)+(u.warmMacros??0),coldUsed=(u.coldItems??0)+(u.referenceItems??0)+(u.worldSeeds??0);
-  const activeUsed=['directives','characterVoices','activeThreads','characterFacts','characterChronicles','epistemicGuards','relationships','pairHistories','diyItems'].reduce((v,k)=>v+(u[k]??0),0);
+  const activeUsed=['directives','characterVoices','activeThreads','characterFacts','characterChronicles','relationships','pairHistories','diyItems'].reduce((v,k)=>v+(u[k]??0),0);
   const packedCards = [
     ...chosenReferences.map(x=>x.card),
     ...chosenHot.map(x => x.card),
@@ -1188,11 +1105,8 @@ export async function recallMemoryMemo2(cards, query, settings, {
       historicalFacts: chosenFacts.flatMap(row=>row.facts.filter(f=>f.historical).map(f=>({key:f.key,floor:f.floor}))),
       overflowRefs: [...chosenHot,...chosenCold].flatMap(i=>i.overflowRefs ?? []),
       retainedIds:[...retainedIds],
-      partialClues: chosenGuards.filter(g=>g.clue).map(g=>({guard:g.id,who:g.whoKey,kind:g.clue.kind,id:g.clue.id})),
-      expiredGuards,
-      guardFloors: chosenGuards.map(g => g.floor),
-      guardSources: chosenGuards.map(g => ({id:g.id, restricted:g.uncertain, status:g.card.status, floor:g.floor, length:g.text.length, queryHit:g.queryHit, target:g.target})),
-      cast:[...eligible],bridges:[...request.wake],threadSources:v4.lineage,reunionEligible:[...stage.explicit],reunionAnchors:v4.lineage,epistemicBridges:chosenGuards.map(g=>({id:g.id,who:g.whoKey,target:g.target})),
+      partialClues:[],expiredGuards:0,guardFloors:[],guardSources:[],
+      cast:[...eligible],bridges:[...request.wake],threadSources:v4.lineage,reunionEligible:[...stage.explicit],reunionAnchors:v4.lineage,epistemicBridges:[],
       directTerms: expansion.direct,
       casualPeople: [...casualPeople],
       counts: {
@@ -1203,7 +1117,7 @@ export async function recallMemoryMemo2(cards, query, settings, {
         threads: chosenThreads.length,
         facts: chosenFacts.length,
         chronicles: chosenChronicles.length,
-        guards: chosenGuards.length,
+        guards: 0,
         knowledge: chosenReferences.length,
         cold: chosenCold.length,
         rawSnippets: chosenRawSnippets.length,
