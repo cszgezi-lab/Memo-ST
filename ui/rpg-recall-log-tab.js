@@ -61,10 +61,11 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
     const budget = Number(st.retrievalBudgetUnits) || 10000;
     const worldMode = st.worldEvolutionMode || 'opportunistic';
     const actual = s.actual;
-    const injLogs = s.injectionLog ?? [];
+    const rawInj = Array.isArray(s.injectionLog) ? s.injectionLog : (s.injectionLog?.entries ?? []);
+    const injLogs = [...rawInj].reverse();
     const dictCount = (s.dictionary?.entries ?? []).filter(e => !e.deleted).length;
 
-    const sig = `${injOn}|${rerankOn}|${rerankReady}|${budget}|${worldMode}|${actual?.usedUnits ?? ''}|${actual?.cards?.length ?? 0}|${s.preview?.usedUnits ?? ''}|${s.preview?.text?.length ?? 0}|${injLogs.length}|${dictCount}|${st.aliases ?? ''}|${ui.showYaml}|${JSON.stringify(ui.folds)}|${ui.openInjIdx}|${JSON.stringify(ui.dictEdit)}`;
+    const sig = `${injOn}|${rerankOn}|${rerankReady}|${budget}|${worldMode}|${actual?.usedUnits ?? ''}|${actual?.cards?.length ?? 0}|${s.preview?.usedUnits ?? ''}|${s.preview?.text?.length ?? 0}|${injLogs.length}|${injLogs[0]?.id ?? injLogs[0]?.at ?? ''}|${dictCount}|${st.aliases ?? ''}|${ui.showYaml}|${JSON.stringify(ui.folds)}|${ui.openInjIdx}|${JSON.stringify(ui.dictEdit)}`;
     if (!force && sig === lastSig) return;
     lastSig = sig;
 
@@ -74,7 +75,14 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
     const trace = actual?.trace ?? {};
     const v4 = trace.v4 ?? {};
     const recallMs = Number.isFinite(trace?.timings?.recallMs) ? `${Math.round(trace.timings.recallMs)} ms` : '—';
-    const rerankMs = Number.isFinite(trace?.timings?.rerankMs) ? ` / 重排 ${Math.round(trace.timings.rerankMs)} ms` : '';
+    const rerankStatus = trace?.rerank?.status || '';
+    const rerankCount = Array.isArray(trace?.rerank?.scores) ? trace.rerank.scores.length : null;
+    const rerankMs = Number.isFinite(trace?.timings?.rerankMs) ? `${Math.round(trace.timings.rerankMs)} ms` : '';
+    const rerankNote = rerankStatus === 'fallback'
+      ? ' / 重排已回退本地'
+      : rerankStatus === 'passed'
+        ? ` / 重排${rerankCount !== null ? ` ${rerankCount} 条` : ''}${rerankMs ? ` ${rerankMs}` : ''}`
+        : (rerankMs ? ` / 重排 ${rerankMs}` : '');
     const cardCount = actual?.cards?.length ?? 0;
 
     const badges = [];
@@ -103,17 +111,21 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
       <div class="tile-grid">
         ${injLogs.length ? injLogs.slice(0, 18).map((l, idx) => {
           const isOpen = ui.openInjIdx === idx;
-          const cnt = l.count ?? l.cards?.length ?? 0;
-          const u = formatUnits(l.usedUnits ?? l.units ?? 0);
-          const ms = Number.isFinite(l.recallMs) ? `${Math.round(l.recallMs)} ms` : '';
+          const cnt = l.selectedCount ?? l.count ?? l.selected?.length ?? l.cards?.length ?? 0;
+          const u = l.chars ? `${l.chars} 字` : formatUnits(l.usedUnits ?? l.units ?? l.budgetUnits ?? 0);
+          const msVal = l.elapsedMs ?? l.recallMs ?? l.timings?.totalMs;
+          const ms = Number.isFinite(msVal) ? `${Math.round(msVal)} ms` : '';
+          const tStr = l.at ? new Date(l.at).toTimeString().slice(0, 5) : `#${injLogs.length - idx}`;
+          const stCls = l.status === 'failed' ? 'err' : l.degraded ? 'warn' : (l.status === 'prepared' ? 'done' : '');
+          const detailText = [l.query ? `查询：${l.query}` : '', l.text ? `注入：${l.text}` : (l.summary || '')].filter(Boolean).join('\n') || '已记录本轮注入';
           return `
-            <div class="tile-card ${isOpen ? 'open' : ''}" data-open-inj="${idx}">
+            <div class="tile-card ${stCls} ${isOpen ? 'open' : ''}" data-open-inj="${idx}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                <span class="tile-title">${esc(l.floor ? `${l.floor} 楼` : `#${injLogs.length - idx}`)}</span>
-                <span class="clue-tag ice">${esc(u)}</span>
+                <span class="tile-title">${esc(tStr)}</span>
+                <span class="clue-tag ${l.degraded ? 'amber' : 'ice'}">${esc(l.degraded ? '降级' : u)}</span>
               </div>
               <span class="tile-sub">${cnt} 条${ms ? ` / ${ms}` : ''}</span>
-              ${isOpen ? `<div class="link-detail" style="margin-top:5px;padding-top:6px">${esc(clipText(l.query || l.summary || l.text || '已注入本轮记忆', 240))}</div>` : ''}
+              ${isOpen ? `<div class="link-detail" style="margin-top:5px;padding-top:6px;white-space:pre-wrap">${esc(clipText(detailText, 360))}</div>` : ''}
             </div>`;
         }).join('') : '<div style="grid-column:1/-1;padding:12px;text-align:center;font-size:11.5px;color:#7e98b4">暂无注入记录</div>'}
       </div>`;
@@ -141,11 +153,14 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
       </div>
 
       <div class="bubble-card" style="margin-bottom:8px">
-        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:5px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
           <strong style="margin:0">召回预算</strong>
-          <span style="font-size:11.5px;color:#9be7f8;font-weight:600" data-budget-lbl>${budget.toLocaleString()} (+2k 弹性)</span>
+          <span style="font-size:11px;color:#9be7f8;font-weight:600" data-budget-lbl>${budget > 0 ? `${budget.toLocaleString()} (+2k 弹性)` : '0（已关闭历史注入）'}</span>
         </div>
-        <input class="rpg-range" type="range" min="4000" max="24000" step="1000" value="${budget}" data-budget-slider />
+        <div class="budget-input-row">
+          <input class="rpg-range" type="range" min="0" max="30000" step="1000" value="${Math.min(30000, Math.max(0, budget))}" data-budget-slider />
+          <input class="budget-num" type="number" min="0" max="60000" step="500" value="${budget}" data-budget-num aria-label="召回预算数值" />
+        </div>
       </div>
 
       <div class="bubble-card" style="margin-bottom:12px">
@@ -165,7 +180,7 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
       <div class="bubble-card" style="margin-bottom:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:#cde4f8;gap:6px;flex-wrap:wrap">
           <span><b>${cardCount}</b> 条　<b>${used.toLocaleString()}</b> / ${budget.toLocaleString()}${burst > 0 ? ` <span style="color:#f8d784">(+${burst} 弹性)</span>` : ''}</span>
-          <span style="color:#8edcf0">${esc(recallMs + rerankMs)}</span>
+          <span style="color:${rerankStatus === 'fallback' ? '#f8d784' : '#8edcf0'}">${esc(recallMs + rerankNote)}</span>
         </div>
         <div class="load-bar">
           <div style="width:${Math.round(pct * 0.42)}%;background:#7ad8ef"></div>
@@ -177,7 +192,7 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
       </div>
 
       <div class="entry-list">
-        ${foldCardHTML({ key: 'probe', num: '试', title: '试召回 / 注入日志', open: Boolean(ui.folds.probe), body: probeBody })}
+        ${foldCardHTML({ key: 'probe', num: '试', title: '试召回 / 注入日志', meta: injLogs.length ? `${injLogs.length} 条` : '', open: Boolean(ui.folds.probe), body: probeBody })}
         ${foldCardHTML({ key: 'dict', num: '词', title: '别名词典', meta: `${dictCount} 词条`, open: Boolean(ui.folds.dict), body: dictBody })}
       </div>`;
   }
@@ -187,11 +202,13 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
     if (slider) {
       const val = Number(slider.value);
       const lbl = root.querySelector('[data-budget-lbl]');
-      if (lbl) lbl.textContent = `${val.toLocaleString()} (+2k 弹性)`;
+      const numEl = root.querySelector('[data-budget-num]');
+      if (lbl) lbl.textContent = val > 0 ? `${val.toLocaleString()} (+2k 弹性)` : '0（已关闭历史注入）';
+      if (numEl) numEl.value = String(val);
       clearTimeout(budgetTimer);
       budgetTimer = setTimeout(() => {
-        void run(() => app.saveSettings({ retrievalBudgetUnits: val }), { name: 'save-settings' });
-      }, 280);
+        void run(async () => { await app.saveSettings({ retrievalBudgetUnits: val }); toast(`召回预算已设为 ${val.toLocaleString()}`); }, { name: 'save-settings' });
+      }, 320);
       return;
     }
     const probe = event.target.closest?.('[data-probe-input]');
@@ -209,7 +226,20 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
     if (slider) {
       clearTimeout(budgetTimer);
       const val = Number(slider.value);
-      void run(() => app.saveSettings({ retrievalBudgetUnits: val }), { name: 'save-settings' });
+      void run(async () => { await app.saveSettings({ retrievalBudgetUnits: val }); toast(`召回预算已设为 ${val.toLocaleString()}`); }, { name: 'save-settings' });
+      return;
+    }
+    const numEl = event.target.closest?.('[data-budget-num]');
+    if (numEl) {
+      clearTimeout(budgetTimer);
+      const raw = parseInt(numEl.value, 10);
+      const val = Number.isNaN(raw) ? 10000 : Math.min(60000, Math.max(0, raw));
+      numEl.value = String(val);
+      const sl = root.querySelector('[data-budget-slider]');
+      if (sl) sl.value = String(Math.min(30000, val));
+      const lbl = root.querySelector('[data-budget-lbl]');
+      if (lbl) lbl.textContent = val > 0 ? `${val.toLocaleString()} (+2k 弹性)` : '0（已关闭历史注入）';
+      void run(async () => { await app.saveSettings({ retrievalBudgetUnits: val }); toast(`召回预算已设为 ${val.toLocaleString()}`); }, { name: 'save-settings' });
     }
   });
 
@@ -221,23 +251,28 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
     if (t.dataset.recToggle) {
       const key = t.dataset.recToggle;
       const next = key === 'injectionEnabled' ? !(s.settings?.injectionEnabled !== false) : !s.settings?.rerankEnabled;
-      void run(() => app.saveSettings({ [key]: next }), { name: 'save-settings', button: t });
+      const label = key === 'injectionEnabled' ? (next ? '已开启记忆召回注入' : '已关闭记忆召回注入') : (next ? '已开启重排' : '已关闭重排');
+      void run(async () => { await app.saveSettings({ [key]: next }); toast(label); }, { name: 'save-settings', button: t });
       return;
     }
     if (t.dataset.worldMode) {
-      void run(() => app.saveSettings({ worldEvolutionMode: t.dataset.worldMode }), { name: 'save-settings', button: t });
+      const m = t.dataset.worldMode;
+      const label = ({ off: '已关闭场外演化', opportunistic: '场外演化已切为顺势', proactive: '场外演化已切为积极' })[m] || '已更新';
+      void run(async () => { await app.saveSettings({ worldEvolutionMode: m }); toast(label); }, { name: 'save-settings', button: t });
       return;
     }
     if (t.hasAttribute('data-toggle-yaml')) {
       ui.showYaml = !ui.showYaml;
+      if (ui.showYaml && !s.actual?.text) toast('当前暂无已注入文本，发送一轮对话后即可查看');
       paint(s, true);
       return;
     }
     if (t.hasAttribute('data-export-recent-recall')) {
+      toast('正在准备导出近 20 次召回…');
       void run(async () => {
         const data = await app.exportRecentRecall();
-        await download(data, '拾忆-最近20次召回.json');
-      }, { name: 'export-recall', button: t });
+        await download(data, 'Memo-最近20次召回.json');
+      }, { name: 'export-recall', button: t, busyText: '导出中…' });
       return;
     }
     if (t.dataset.foldToggle) {
@@ -248,13 +283,22 @@ export function mountRpgRecallTab({ root, app, run, toast, download, host }) {
     }
     if (t.hasAttribute('data-run-probe')) {
       const online = Boolean(s.settings?.rerankEnabled);
-      void run(() => app.preview(ui.probeText, { online }), { name: 'preview', button: t });
+      toast(online ? '正在试召回（含重排）…' : '正在本地试召回…');
+      void run(async () => {
+        await app.preview(ui.probeText, { online });
+        const after = readViewState(app);
+        const pv = after.preview;
+        paint(after, true);
+        const cnt = pv?.cards?.length ?? 0;
+        const units = pv?.usedUnits ?? 0;
+        toast(cnt ? `试召回完成：命中 ${cnt} 条 / ${units} 单位` : '试召回完成：未命中相关记忆');
+      }, { name: 'preview', button: t, busyText: '召回中…' });
       return;
     }
     if (t.hasAttribute('data-inj-export')) {
       void run(async () => {
         const data = await app.exportInjectionLog();
-        await download(data, '拾忆-注入日志.json');
+        await download(data, 'Memo-注入日志.json');
       }, { name: 'export-inj', button: t });
       return;
     }
@@ -361,21 +405,26 @@ export function mountRpgLogTab({ root, app, run, toast, download, host }) {
     if (!root) return;
     if (!loadedOnce) { loadedOnce = true; loadPage(); }
     const log = s.runtimeLog ?? {};
-    const allItems = log.items ?? log.entries ?? [];
+    const rawEntries = log.items ?? log.entries ?? [];
+    // Newest entries first (matching runtime-log newest-at-end storage)
+    const allItems = [...rawEntries].reverse();
+    const issueCount = allItems.filter(e => ['error', 'warning'].includes(e.level)).length;
     const items = ui.filter === 'issues'
       ? allItems.filter(e => ['error', 'warning'].includes(e.level))
       : allItems;
-    const total = log.total ?? items.length;
+    const total = items.length;
     const pages = Math.max(1, Math.ceil(total / ui.pageSize));
-    const sig = `${items.length}|${total}|${ui.filter}|${ui.page}|${ui.openIdx}|${Boolean(ui.copyBoxText)}|${items[0]?.id ?? items[0]?.at ?? ''}`;
+    if (ui.page > pages) ui.page = pages;
+    const pageSlice = items.slice((ui.page - 1) * ui.pageSize, ui.page * ui.pageSize);
+    const sig = `${allItems.length}|${total}|${ui.filter}|${ui.page}|${ui.openIdx}|${Boolean(ui.copyBoxText)}|${allItems[0]?.id ?? allItems[0]?.at ?? ''}|${pageSlice[0]?.id ?? ''}`;
     if (!force && sig === lastSig) return;
     lastSig = sig;
 
     root.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap">
         <div class="sub-pills">
-          <button type="button" class="s-pill ${ui.filter === 'all' ? 'active' : ''}" data-log-flt="all">全部</button>
-          <button type="button" class="s-pill ${ui.filter === 'issues' ? 'active' : ''}" data-log-flt="issues">异常</button>
+          <button type="button" class="s-pill ${ui.filter === 'all' ? 'active' : ''}" data-log-flt="all">全部 (${allItems.length})</button>
+          <button type="button" class="s-pill ${ui.filter === 'issues' ? 'active' : ''}" data-log-flt="issues">异常 (${issueCount})</button>
         </div>
         <div style="display:flex;gap:5px">
           <button type="button" class="tiny-btn" data-log-copy40>复制 40 条</button>
@@ -389,7 +438,7 @@ export function mountRpgLogTab({ root, app, run, toast, download, host }) {
           <div class="inline-foot" style="margin-top:6px"><div class="inline-foot-l"></div><div class="inline-foot-r"><button type="button" class="inline-link-btn" data-log-close-copy>收起</button></div></div>
         </div>` : ''}
       <div class="tile-grid">
-        ${items.length ? items.slice(0, ui.pageSize).map((e, idx) => {
+        ${pageSlice.length ? pageSlice.map((e, idx) => {
           const isErr = e.level === 'error';
           const isWarn = e.level === 'warning';
           const isBatch = e.phase === 'batch';
@@ -413,19 +462,10 @@ export function mountRpgLogTab({ root, app, run, toast, download, host }) {
       </div>
       <div class="pager-bar">
         <button type="button" class="rpg-btn sm" data-log-page="-1" ${ui.page <= 1 ? 'disabled' : ''}>上一页</button>
-        <span style="font-size:11px;color:#8fa3bc">${ui.page} / ${pages}</span>
+        <span style="font-size:11px;color:#8fa3bc">${ui.page} / ${pages} 页（共 ${total} 条）</span>
         <button type="button" class="rpg-btn sm" data-log-page="1" ${ui.page >= pages ? 'disabled' : ''}>下一页</button>
       </div>`;
   }
-
-  root.addEventListener('change', event => {
-    const slider = event.target.closest?.('[data-budget-slider]');
-    if (slider) {
-      clearTimeout(budgetTimer);
-      const val = Number(slider.value);
-      void run(() => app.saveSettings({ retrievalBudgetUnits: val }), { name: 'save-settings' });
-    }
-  });
 
   root.addEventListener('click', event => {
     const t = event.target.closest?.('button, [data-open-log]');
@@ -459,19 +499,20 @@ export function mountRpgLogTab({ root, app, run, toast, download, host }) {
     if (t.hasAttribute('data-log-copy40')) {
       void run(async () => {
         const s = readViewState(app);
-        const items = (s.runtimeLog?.items ?? s.runtimeLog?.entries ?? []).slice(0, 40);
+        const raw = s.runtimeLog?.items ?? s.runtimeLog?.entries ?? [];
+        const items = [...raw].reverse().slice(0, 40);
         const text = items.map(e => `[${e.at ? new Date(e.at).toLocaleTimeString() : ''}] ${runtimeLogSummary(e)}`).join('\n') || '暂无日志';
         ui.copyBoxText = text;
         paint(s, true);
-        try { await host.navigator?.clipboard?.writeText(text); toast('已复制最近 40 条日志'); }
-        catch { toast('已展开最近 40 条日志，可直接复制'); }
+        try { await host.navigator?.clipboard?.writeText(text); toast(`已复制最新 ${items.length} 条日志`); }
+        catch { toast(`已展开最新 ${items.length} 条日志，可直接复制`); }
       }, { name: 'copy-log', button: t });
       return;
     }
     if (t.hasAttribute('data-log-export')) {
       void run(async () => {
         const data = await app.exportRuntimeLog();
-        await download(data, '拾忆-运行日志.json');
+        await download(data, 'Memo-运行日志.json');
       }, { name: 'export-log', button: t });
       return;
     }

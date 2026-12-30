@@ -943,7 +943,7 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
     if (target.dataset.linkSave) {
       const id = target.dataset.linkSave;
       const val = (root.querySelector('[data-link-ed-body]')?.value || '').trim();
-      if (!val) return;
+      if (!val) { toast('内容不能为空', true); return; }
       void run(async () => {
         const card = (readViewState(app).cards || []).find(c => c.id === id);
         await app.editRecord(id, val, card ? { expected: sha256(card) } : {});
@@ -974,7 +974,7 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
 
     if (target.hasAttribute('data-confirm-merge') && group) {
       const targetGroup = cachedGroups.find(x => x.key === ui.mergeTargetKey);
-      if (!targetGroup || targetGroup.key === group.key) return;
+      if (!targetGroup || targetGroup.key === group.key) { toast('请先选择要归入的目标人物', true); return; }
       void run(async () => {
         if (await host.confirm?.(`把“${group.name}”归入“${targetGroup.name}”？旧名将保留为别称。`) !== true) return;
         await app.mergePerson(group.name, targetGroup.name);

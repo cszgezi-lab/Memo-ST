@@ -7,7 +7,18 @@ import { resolveProviderEndpoint } from '../src/provider.js';
 import { credentialOrigin } from '../src/product-credentials.js';
 import { failureText } from '../src/product-feedback.js';
 import { clone } from '../src/utils.js';
-import { esc, foldCardHTML, clipText } from './rpg-ui-helpers.js';
+import { esc, foldCardHTML, clipText, promptDialog } from './rpg-ui-helpers.js';
+
+const QUICK_TAG_CHIPS = ['thinking', 'status', 'options', 'UpdateVariable', 'check_report'];
+const TOGGLE_LABELS = {
+  autoStripRpgBlocks: ['已开启自动过滤非正文块', '已关闭自动过滤非正文块'],
+  stripBilingual: ['已开启过滤重复双语', '已关闭过滤重复双语'],
+  starButtonEnabled: ['已显示楼层打星按钮', '已隐藏楼层打星按钮'],
+  personaEnabled: ['已开启人物属性与声口注入', '已关闭人物属性与声口注入'],
+  rawDetailSniperEnabled: ['已开启往期原文补漏', '已关闭往期原文补漏'],
+  directoryInjectionEnabled: ['已开启远期速查目录注入', '已关闭远期速查目录注入'],
+  proseCleanEnabled: ['已开启记忆去八股', '已关闭记忆去八股'],
+};
 
 function resolvedTargetPreview(kind, st, d) {
   const prefix = kind === 'summary' ? 'provider' : 'rerank';
@@ -63,6 +74,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     selectedApiPreset: '',
     tagEdit: null, // { isNew, id, kind, tags, expression }
     tagPreviewFloor: '',
+    tagPreviewText: '',
     tagPreviewOut: '',
     archiveFileObj: null,
     archivePlan: null,
@@ -71,6 +83,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     presetSelected: '',
     presetPreviewText: '',
     compatOpen: false,
+    savedFlags: { rules: false, compat: false },
   };
 
   let lastSig = '';
@@ -102,10 +115,13 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     const keyStatusText = originChanged ? '地址已变，请重填 Key' : (s.credentialPresent?.[k] ? '已保存' : '未填');
     const keyStatusColor = originChanged ? '#f3c870' : (s.credentialPresent?.[k] ? '#98eec6' : '#8ea5be');
     const targetPreview = resolvedTargetPreview(k, st, d);
+    const hasUnsaved = Object.entries(d).some(([field, v]) => field === '_key'
+      ? Boolean(String(v || '').trim())
+      : String(v ?? '').trim() !== String(st[field] ?? '').trim());
     const testRes = ui.apiTestResult[k];
     const testBanner = testRes ? `
-      <div class="bubble-card" style="margin-top:8px;border-color:${testRes.ok ? 'rgba(126,226,184,.48)' : 'rgba(242,156,168,.55)'};background:${testRes.ok ? 'rgba(30,72,62,.36)' : 'rgba(92,28,42,.38)'}">
-        <p style="font-size:11.5px;color:${testRes.ok ? '#a8f2d4' : '#ffb8c4'};line-height:1.5">${esc(testRes.text)}</p>
+      <div class="bubble-card" style="margin-top:8px;border-color:${testRes.ok ? 'rgba(126,226,184,.52)' : 'rgba(242,156,168,.55)'};background:${testRes.ok ? 'rgba(26,74,64,.42)' : 'rgba(92,28,42,.38)'}">
+        <p style="font-size:11.5px;color:${testRes.ok ? '#b2f7dc' : '#ffb8c4'};line-height:1.5">${esc(testRes.text)}</p>
       </div>` : '';
 
     const connFold = `
@@ -133,9 +149,12 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
       </div>`;
 
     return `
-      <div class="sub-pills" style="margin-bottom:11px">
-        <button type="button" class="s-pill ${isSummary ? 'active' : ''}" data-api-tab="summary">总结 API</button>
-        <button type="button" class="s-pill ${!isSummary ? 'active' : ''}" data-api-tab="rerank">重排 API</button>
+      <div class="sub-pills" style="margin-bottom:11px;justify-content:space-between;align-items:center">
+        <div class="sub-pills">
+          <button type="button" class="s-pill ${isSummary ? 'active' : ''}" data-api-tab="summary">总结 API</button>
+          <button type="button" class="s-pill ${!isSummary ? 'active' : ''}" data-api-tab="rerank">重排 API</button>
+        </div>
+        <span class="inline-dirty-tag" data-api-dirty ${hasUnsaved ? '' : 'hidden'}>未保存</span>
       </div>
       ${isSummary ? `
         <div class="field-grid-2">
@@ -212,6 +231,9 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
           <button type="button" class="new-type-pill ${ed.kind === 'include' ? 'active' : ''}" data-tag-kind="include">提取</button>
         </div>
         <input class="inline-title" data-tag-names value="${esc(ed.tags || '')}" placeholder="输入标签名（多个用逗号或空格分隔）" />
+        <div class="sub-pills" style="margin-bottom:6px">
+          ${QUICK_TAG_CHIPS.map(tag => `<button type="button" class="tiny-btn" data-tag-chip="${esc(tag)}">${esc(tag)}</button>`).join('')}
+        </div>
         <div style="font-size:10.5px;color:#7fa2c2;margin-bottom:4px">自动生成正则（可直接手改）</div>
         <textarea class="inline-body code" data-tag-expr rows="2" placeholder="输入标签后自动生成正则">${esc(ed.expression || '')}</textarea>
         <div class="inline-foot">
@@ -234,12 +256,15 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
           <button type="button" class="sw ${st.stripBilingual !== false ? '' : 'off'}" data-set-toggle="stripBilingual"></button>
         </div>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap">
         <button type="button" class="rpg-btn sm primary" data-tag-add>新增标签</button>
         <div style="display:flex;align-items:center;gap:6px">
-          <input class="rpg-input" type="number" min="0" style="width:76px;padding:5px 8px" data-tag-prev-floor value="${esc(ui.tagPreviewFloor)}" placeholder="楼层" />
-          <button type="button" class="rpg-btn sm" data-tag-prev-run>预览</button>
+          <input class="rpg-input" type="number" min="0" style="width:76px;padding:5px 8px" data-tag-prev-floor value="${esc(ui.tagPreviewFloor)}" placeholder="楼层号" />
+          <button type="button" class="rpg-btn sm" data-tag-prev-run>预览过滤</button>
         </div>
+      </div>
+      <div class="field-row" style="margin-bottom:8px">
+        <textarea class="rpg-textarea" rows="2" data-tag-prev-text placeholder="也可直接粘贴一段正文点「预览过滤」测试效果">${esc(ui.tagPreviewText)}</textarea>
       </div>
       ${ui.tagPreviewOut ? `<pre class="yaml-box" style="margin:0 0 10px">${esc(ui.tagPreviewOut)}</pre>` : ''}
       <div class="entry-list">
@@ -318,9 +343,10 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     return `
       <div class="sw-row"><strong>楼层打星按钮</strong><button type="button" class="sw ${st.starButtonEnabled !== false ? '' : 'off'}" data-set-toggle="starButtonEnabled"></button></div>
       <div class="field-row"><label>记录偏好</label><textarea class="rpg-textarea" data-set-recording-rules rows="2" placeholder="长期记录偏好">${esc(st.recordingRules || '')}</textarea></div>
-      <div class="action-strip" style="margin-top:4px">
+      <div class="action-strip" style="margin-top:4px;align-items:center">
         <button type="button" class="rpg-btn sm ${ui.presetOpen ? 'active' : ''}" data-preset-toggle>总结预设库</button>
         <button type="button" class="rpg-btn sm primary" data-save-recording-rules>保存</button>
+        ${ui.savedFlags.rules ? `<span class="inline-saved-tag">✓ 已保存</span>` : ''}
       </div>
       ${ui.presetOpen ? `
         <div class="wb-drawer">
@@ -355,6 +381,11 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
         ${ui.compatOpen ? `
           <div class="mini-fold-body">
             <div class="sw-row"><strong>人物属性与声口注入</strong><button type="button" class="sw ${st.personaEnabled !== false ? '' : 'off'}" data-set-toggle="personaEnabled"></button></div>
+            <div class="sw-pair" style="margin-bottom:8px">
+              <div class="sw-row"><strong style="font-size:11.5px">往期原文补漏</strong><button type="button" class="sw ${st.rawDetailSniperEnabled !== false ? '' : 'off'}" data-set-toggle="rawDetailSniperEnabled"></button></div>
+              <div class="sw-row"><strong style="font-size:11.5px">远期速查目录</strong><button type="button" class="sw ${st.directoryInjectionEnabled !== false ? '' : 'off'}" data-set-toggle="directoryInjectionEnabled"></button></div>
+            </div>
+            <div class="sw-row"><strong>记忆去八股</strong><button type="button" class="sw ${st.proseCleanEnabled !== false ? '' : 'off'}" data-set-toggle="proseCleanEnabled"></button></div>
             <div class="field-row">
               <label>注入位置</label>
               <select class="rpg-select" data-compat-f="injectionPosition">
@@ -366,10 +397,18 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
               <div class="field-row"><label>回复上限</label><input class="rpg-input" type="number" data-compat-f="outputBudgetUnits" value="${esc(st.outputBudgetUnits ?? 65536)}" /></div>
             </div>
             <div class="field-grid-2">
-              <div class="field-row" style="margin-bottom:0"><label>剧情日期参照</label><input class="rpg-input" data-compat-f="storyDate" value="${esc(st.storyDate || '')}" placeholder="留空自动" /></div>
-              <div class="field-row" style="margin-bottom:0"><label>MVU 变量路径</label><input class="rpg-input" data-compat-f="externalStatePaths" value="${esc(st.externalStatePaths || '')}" placeholder="留空" /></div>
+              <div class="field-row"><label>RPM 限速（0 不限）</label><input class="rpg-input" type="number" min="0" data-compat-f="chatRequestsPerMinute" value="${esc(st.chatRequestsPerMinute ?? 0)}" /></div>
+              <div class="field-row"><label>重排超时（毫秒）</label><input class="rpg-input" type="number" min="500" data-compat-f="rerankTimeoutMs" value="${esc(st.rerankTimeoutMs ?? 4000)}" /></div>
             </div>
-            <div class="action-strip"><button type="button" class="rpg-btn sm primary" data-compat-save>保存高级设置</button></div>
+            <div class="field-grid-2">
+              <div class="field-row"><label>总结超时（毫秒）</label><input class="rpg-input" type="number" min="5000" data-compat-f="summaryDeadlineMs" value="${esc(st.summaryDeadlineMs ?? 600000)}" /></div>
+              <div class="field-row"><label>剧情日期参照</label><input class="rpg-input" data-compat-f="storyDate" value="${esc(st.storyDate || '')}" placeholder="留空自动" /></div>
+            </div>
+            <div class="field-row" style="margin-bottom:0"><label>MVU 变量路径</label><input class="rpg-input" data-compat-f="externalStatePaths" value="${esc(st.externalStatePaths || '')}" placeholder="留空（普通卡不需要填）" /></div>
+            <div class="action-strip" style="align-items:center">
+              <button type="button" class="rpg-btn sm primary" data-compat-save>保存高级设置</button>
+              ${ui.savedFlags.compat ? `<span class="inline-saved-tag">✓ 已保存</span>` : ''}
+            </div>
           </div>` : ''}
       </div>`;
   }
@@ -380,7 +419,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     const st = s.settings ?? {};
     const rulesCount = rulesFromConfig(safeNarrativeConfig(st.narrativeExtraction)).length;
     const trashCount = ((s.batches ?? []).filter(b => b.status === 'deleted').length) + ((s.deletedRecords ?? []).length);
-    const sig = `${JSON.stringify(ui.folds)}|${ui.apiCard}|${JSON.stringify(ui.apiConnOpen)}|${JSON.stringify(ui.apiTestResult[ui.apiCard])}|${ui.modelsList[ui.apiCard].length}|${ui.presetsApi.length}|${ui.selectedApiPreset}|${JSON.stringify(ui.tagEdit)}|${Boolean(ui.tagPreviewOut)}|${ui.archiveStatus}|${ui.presetOpen}|${ui.presetSelected}|${Boolean(ui.presetPreviewText)}|${ui.compatOpen}|${st.providerModel}|${st.rerankModel}|${st.summaryRequestMode}|${st.autoStripRpgBlocks}|${st.stripBilingual}|${st.starButtonEnabled}|${st.personaEnabled}|${rulesCount}|${trashCount}|${s.credentialPresent?.summary}|${s.credentialPresent?.rerank}`;
+    const sig = `${JSON.stringify(ui.folds)}|${ui.apiCard}|${JSON.stringify(ui.apiConnOpen)}|${JSON.stringify(ui.apiTestResult[ui.apiCard])}|${JSON.stringify(ui.apiDraft[ui.apiCard])}|${ui.modelsList[ui.apiCard].length}|${ui.presetsApi.length}|${ui.selectedApiPreset}|${JSON.stringify(ui.tagEdit)}|${Boolean(ui.tagPreviewOut)}|${ui.archiveStatus}|${ui.presetOpen}|${ui.presetSelected}|${Boolean(ui.presetPreviewText)}|${ui.compatOpen}|${JSON.stringify(ui.savedFlags)}|${st.providerModel}|${st.rerankModel}|${st.summaryRequestMode}|${st.autoStripRpgBlocks}|${st.stripBilingual}|${st.starButtonEnabled}|${st.personaEnabled}|${st.rawDetailSniperEnabled}|${st.directoryInjectionEnabled}|${st.proseCleanEnabled}|${rulesCount}|${trashCount}|${s.credentialPresent?.summary}|${s.credentialPresent?.rerank}`;
     if (!force && sig === lastSig) return;
     lastSig = sig;
 
@@ -414,6 +453,8 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
       const k = ui.apiCard;
       ui.apiDraft[k][apiF.dataset.apiF] = apiF.value;
       ui.apiTestResult[k] = null;
+      const dirtyEl = root.querySelector('[data-api-dirty]');
+      if (dirtyEl) dirtyEl.hidden = false;
       const draftKey = (ui.apiDraft[k]._key || '').trim();
       if (draftKey && (apiF.dataset.apiF === 'providerEndpoint' || apiF.dataset.apiF === 'rerankEndpoint')) {
         try { app.setKey(k, draftKey, apiF.value.trim()); } catch {}
@@ -425,6 +466,8 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
       const k = apiK.dataset.apiKey;
       ui.apiDraft[k]._key = apiK.value;
       ui.apiTestResult[k] = null;
+      const dirtyEl = root.querySelector('[data-api-dirty]');
+      if (dirtyEl) dirtyEl.hidden = false;
       const ep = collectApiFields(k)[k === 'summary' ? 'providerEndpoint' : 'rerankEndpoint'] || readViewState(app).settings?.[k === 'summary' ? 'providerEndpoint' : 'rerankEndpoint'] || '';
       try { app.setKey(k, apiK.value.trim(), ep); } catch {}
       return;
@@ -444,7 +487,11 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     const tagExpr = event.target.closest?.('[data-tag-expr]');
     if (tagExpr && ui.tagEdit) { ui.tagEdit.expression = tagExpr.value; return; }
     const pf = event.target.closest?.('[data-tag-prev-floor]');
-    if (pf) { ui.tagPreviewFloor = pf.value; }
+    if (pf) { ui.tagPreviewFloor = pf.value; return; }
+    const pt = event.target.closest?.('[data-tag-prev-text]');
+    if (pt) { ui.tagPreviewText = pt.value; return; }
+    if (event.target.closest?.('[data-set-recording-rules]')) { ui.savedFlags.rules = false; return; }
+    if (event.target.closest?.('[data-compat-f]')) { ui.savedFlags.compat = false; }
   });
 
   root.addEventListener('change', event => {
@@ -478,6 +525,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
           ? '没有可继承的相同前缀'
           : `可继承 0–${plan.matchedThrough} 楼共 ${plan.summaryBatches} 批（0 次模型调用）`;
         paint(readViewState(app), true);
+        toast(ui.archiveStatus, plan.matchedThrough < 0);
       }, { name: 'archive-preview' });
       return;
     }
@@ -516,7 +564,11 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     if (t.dataset.apiConnToggle) { const k = t.dataset.apiConnToggle; ui.apiConnOpen[k] = !ui.apiConnOpen[k]; paint(s, true); return; }
 
     if (t.dataset.reqMode) {
-      void run(() => app.saveSettings({ summaryRequestMode: t.dataset.reqMode, summaryStreaming: t.dataset.reqMode === 'chat-stream' }), { name: 'save-settings', button: t });
+      const m = t.dataset.reqMode;
+      void run(async () => {
+        await app.saveSettings({ summaryRequestMode: m, summaryStreaming: m === 'chat-stream' });
+        toast(m === 'chat-stream' ? '已切为流式接收' : '已切为非流式');
+      }, { name: 'save-settings', button: t });
       return;
     }
 
@@ -528,9 +580,9 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
         if (keyVal) app.setKey(kind, keyVal, patch[kind === 'summary' ? 'providerEndpoint' : 'rerankEndpoint']);
         await app.saveApi(kind, patch, { keyValue: keyVal });
         ui.apiDraft[kind] = {};
-        ui.apiTestResult[kind] = null;
+        ui.apiTestResult[kind] = { ok: true, text: kind === 'rerank' ? '重排 API 设置已保存，即时生效' : '总结 API 设置已保存，即时生效' };
         paint(readViewState(app), true);
-        toast('API 设置已保存');
+        toast(kind === 'rerank' ? '重排 API 设置已保存' : '总结 API 设置已保存');
       }, { name: `save-api-${kind}`, button: t });
       return;
     }
@@ -540,6 +592,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
       const patch = collectApiFields(kind);
       const keyVal = ((root.querySelector(`[data-api-key="${kind}"]`)?.value ?? ui.apiDraft[kind]._key) || '').trim();
       const targetUrl = resolvedTargetPreview(kind, readViewState(app).settings ?? {}, { ...ui.apiDraft[kind], ...patch });
+      toast(kind === 'rerank' ? '正在测试重排连接…' : '正在测试总结连接…');
       void run(async () => {
         if (keyVal) app.setKey(kind, keyVal, patch[kind === 'summary' ? 'providerEndpoint' : 'rerankEndpoint']);
         try {
@@ -553,7 +606,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
           paint(readViewState(app), true);
           throw err;
         }
-      }, { name: `test-${kind}`, button: t });
+      }, { name: `test-${kind}`, button: t, busyText: '测试中…' });
       return;
     }
 
@@ -561,13 +614,14 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
       const kind = t.dataset.apiModels;
       const patch = collectApiFields(kind);
       const keyVal = ((root.querySelector(`[data-api-key="${kind}"]`)?.value ?? ui.apiDraft[kind]._key) || '').trim();
+      toast('正在拉取模型列表…');
       void run(async () => {
         if (keyVal) app.setKey(kind, keyVal, patch[kind === 'summary' ? 'providerEndpoint' : 'rerankEndpoint']);
         const models = await app.listModels(kind, { patch });
         ui.modelsList[kind] = Array.isArray(models) ? models : [];
         toast(ui.modelsList[kind].length ? `已获取 ${ui.modelsList[kind].length} 个模型` : '服务返回空列表');
         paint(readViewState(app), true);
-      }, { name: `models-${kind}`, button: t });
+      }, { name: `models-${kind}`, button: t, busyText: '拉取中…' });
       return;
     }
 
@@ -601,24 +655,25 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
       return;
     }
 
-    if (t.hasAttribute('data-api-preset-load') && ui.selectedApiPreset) {
+    if (t.hasAttribute('data-api-preset-load')) {
+      if (!ui.selectedApiPreset) { toast('请先选择一个连接预设', true); return; }
       void run(async () => {
         await app.loadSummaryApiPreset(ui.selectedApiPreset);
         ui.apiDraft.summary = {};
         toast('已读取连接预设');
-      }, { name: 'load-api-preset', button: t });
+      }, { name: 'load-api-preset', button: t, busyText: '读取中…' });
       return;
     }
 
     if (t.hasAttribute('data-api-preset-save')) {
       void run(async () => {
-        const name = await host.prompt?.('连接预设名称', ui.selectedApiPreset || '常用总结接口');
+        const name = await promptDialog({ documentRef: root.ownerDocument, host, title: '保存连接预设', defaultValue: ui.selectedApiPreset || '常用总结接口', placeholder: '输入预设名称' });
         if (!name?.trim()) return;
         const st = readViewState(app).settings ?? {};
         const keyVal = (root.querySelector('[data-api-key="summary"]')?.value || '').trim();
         await app.saveSummaryApiPreset(name.trim(), { ...collectApiFields('summary'), summaryRequestMode: st.summaryRequestMode || 'chat-stream' }, keyVal ? { keyValue: keyVal } : {});
         await refreshApiPresets();
-        toast('已保存连接预设');
+        toast(`已保存预设：${name.trim()}`);
       }, { name: 'save-api-preset', button: t });
       return;
     }
@@ -626,7 +681,9 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     if (t.dataset.setToggle) {
       const key = t.dataset.setToggle;
       const cur = s.settings?.[key] !== false;
-      void run(() => app.saveSettings({ [key]: !cur }), { name: 'save-settings', button: t });
+      const next = !cur;
+      const msg = TOGGLE_LABELS[key]?.[next ? 0 : 1] || '设置已更新';
+      void run(async () => { await app.saveSettings({ [key]: next }); toast(msg); }, { name: 'save-settings', button: t });
       return;
     }
 
@@ -660,6 +717,16 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
       return;
     }
 
+    if (t.dataset.tagChip && ui.tagEdit) {
+      const chip = t.dataset.tagChip;
+      const cur = parseXmlTagNames(ui.tagEdit.tags || '').tags;
+      const merged = cur.includes(chip) ? cur : [...cur, chip];
+      ui.tagEdit.tags = merged.join(', ');
+      ui.tagEdit.expression = buildXmlTagRegex(merged, { kind: ui.tagEdit.kind || 'exclude' });
+      paint(s, true);
+      return;
+    }
+
     if (t.dataset.tagKind && ui.tagEdit) {
       ui.tagEdit.kind = t.dataset.tagKind;
       const { tags } = parseXmlTagNames(ui.tagEdit.tags || '');
@@ -688,14 +755,19 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
     }
 
     if (t.hasAttribute('data-tag-prev-run')) {
+      const sample = (ui.tagPreviewText || '').trim();
       const fl = Number(ui.tagPreviewFloor);
-      if (ui.tagPreviewFloor === '' || !Number.isInteger(fl) || fl < 0) { toast('请输入有效楼层号', true); return; }
+      if (!sample && (ui.tagPreviewFloor === '' || !Number.isInteger(fl) || fl < 0)) { toast('请输入楼层号或粘贴一段正文', true); return; }
       void run(async () => {
-        const src = await app.readNarrativeSource({ floor: fl });
-        const res = await app.previewNarrativeExtraction({ text: src?.text ?? (typeof src === 'string' ? src : ''), config: readViewState(app).settings?.narrativeExtraction });
+        const rawText = sample || await (async () => {
+          const src = await app.readNarrativeSource({ floor: fl });
+          return src?.text ?? (typeof src === 'string' ? src : '');
+        })();
+        const res = await app.previewNarrativeExtraction({ text: rawText, config: readViewState(app).settings?.narrativeExtraction });
         ui.tagPreviewOut = clipText(res?.text ?? res?.output ?? '过滤后无正文', 600);
         paint(readViewState(app), true);
-      }, { name: 'extraction', button: t });
+        toast('已完成过滤预览');
+      }, { name: 'extraction', button: t, busyText: '预览中…' });
       return;
     }
 
@@ -719,28 +791,39 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
       return;
     }
 
-    if (t.hasAttribute('data-bk-settings')) { void run(() => download(app.exportSettings(), '拾忆-配置.json'), { name: 'export', button: t }); return; }
-    if (t.hasAttribute('data-bk-chat')) { void run(async () => download(await app.exportBackup(), '拾忆-聊天备份.json'), { name: 'export', button: t }); return; }
+    if (t.hasAttribute('data-bk-settings')) { void run(() => download(app.exportSettings(), 'Memo-配置.json'), { name: 'export', button: t }); return; }
+    if (t.hasAttribute('data-bk-chat')) { void run(async () => download(await app.exportBackup(), 'Memo-聊天备份.json'), { name: 'export', button: t }); return; }
     if (t.hasAttribute('data-bk-diag')) { void run(async () => download(await app.exportProjectDiagnostics(), 'Memo-排障包.json'), { name: 'export', button: t }); return; }
-    if (t.dataset.restoreBatch) { void run(() => app.restoreBatch(t.dataset.restoreBatch), { name: 'batch-management', button: t }); return; }
-    if (t.dataset.restoreRec) { void run(() => app.restoreRecord(t.dataset.restoreRec), { name: 'restore', button: t }); return; }
+    if (t.dataset.restoreBatch) { void run(async () => { await app.restoreBatch(t.dataset.restoreBatch); toast('已恢复批次'); }, { name: 'batch-management', button: t }); return; }
+    if (t.dataset.restoreRec) { void run(async () => { await app.restoreRecord(t.dataset.restoreRec); toast('已恢复记录'); }, { name: 'restore', button: t }); return; }
 
     if (t.hasAttribute('data-preset-toggle')) { ui.presetOpen = !ui.presetOpen; paint(s, true); return; }
     if (t.hasAttribute('data-compat-toggle')) { ui.compatOpen = !ui.compatOpen; paint(s, true); return; }
 
     if (t.hasAttribute('data-save-recording-rules')) {
       const rules = (root.querySelector('[data-set-recording-rules]')?.value || '').trim();
-      void run(async () => { await app.saveSettings({ recordingRules: rules }); toast('记录偏好已保存'); }, { name: 'save-settings', button: t });
+      void run(async () => {
+        await app.saveSettings({ recordingRules: rules });
+        ui.savedFlags.rules = true;
+        paint(readViewState(app), true);
+        toast('记录偏好已保存');
+      }, { name: 'save-settings', button: t });
       return;
     }
 
     if (t.hasAttribute('data-compat-save')) {
       const patch = {};
+      const numKeys = ['inputBudgetUnits', 'outputBudgetUnits', 'chatRequestsPerMinute', 'rerankTimeoutMs', 'summaryDeadlineMs'];
       for (const el of root.querySelectorAll('[data-compat-f]')) {
         const k = el.dataset.compatF;
-        patch[k] = ['inputBudgetUnits', 'outputBudgetUnits'].includes(k) ? Number(el.value) : el.value.trim();
+        patch[k] = numKeys.includes(k) ? Number(el.value) : el.value.trim();
       }
-      void run(async () => { await app.saveSettings(patch); toast('高级设置已保存'); }, { name: 'save-settings', button: t });
+      void run(async () => {
+        await app.saveSettings(patch);
+        ui.savedFlags.compat = true;
+        paint(readViewState(app), true);
+        toast('高级设置已保存');
+      }, { name: 'save-settings', button: t });
       return;
     }
 
@@ -759,12 +842,12 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
       }
       void run(async () => {
         if (act === 'export') {
-          await download({ version: 1, activeId: cur.id, items: [validateSummaryPreset(cur)] }, '拾忆-总结预设.json');
+          await download({ version: 1, activeId: cur.id, items: [validateSummaryPreset(cur)] }, 'Memo-总结预设.json');
           return;
         }
         const next = clone(lib);
         if (act === 'new') {
-          const newName = await host.prompt?.('输入新预设名称', `自定义预设 ${next.items.length + 1}`);
+          const newName = await promptDialog({ documentRef: root.ownerDocument, host, title: '新建总结预设', defaultValue: `自定义预设 ${next.items.length + 1}`, placeholder: '输入预设名称' });
           if (!newName?.trim()) return;
           const item = { ...defaultSummaryPreset(), id: `preset-${Date.now()}`, name: newName.trim() };
           next.items.push(item);
@@ -776,7 +859,7 @@ export function mountRpgSettingsTab({ root, app, run, toast, download, host }) {
           next.activeId = copyItem.id;
           ui.presetSelected = copyItem.id;
         } else if (act === 'rename') {
-          const nextName = await host.prompt?.('输入新预设名称', cur.name);
+          const nextName = await promptDialog({ documentRef: root.ownerDocument, host, title: '重命名总结预设', defaultValue: cur.name, placeholder: '输入新名称' });
           if (!nextName?.trim()) return;
           next.items = next.items.map(p => p.id === cur.id ? { ...cur, name: nextName.trim() } : p);
         } else if (act === 'reset') {

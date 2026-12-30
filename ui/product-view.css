@@ -1,4 +1,4 @@
-/* Memo 3.0.15 Dark-Silver Glass RPG UI */
+/* Memo 3.0.18 Dark-Silver Glass RPG UI */
 
 /* ===== Floating Layer & Host Surfaces ===== */
 #memo-floating-layer{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;pointer-events:none;z-index:2147483000;overflow:visible;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;color:#eef4fc}
@@ -451,9 +451,27 @@
 #memo-product-shell .foot-dot{width:7px;height:7px;border-radius:50%;background:var(--ice);box-shadow:0 0 9px var(--ice);flex-shrink:0}
 #memo-product-shell .foot-cta{border:1px solid rgba(242,156,168,.50);background:rgba(210,72,96,.24);color:#ffd2da;padding:4px 12px;border-radius:8px;font:600 11px/1.2 inherit;cursor:pointer;flex-shrink:0}
 
-#memo-product-shell .rpg-toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%) translateY(10px);z-index:99;padding:6px 14px;border-radius:999px;font-size:11.5px;font-weight:600;background:rgba(14,24,38,.96);border:1px solid rgba(142,230,248,.52);color:#e8f8ff;box-shadow:0 10px 28px rgba(0,0,0,.55);opacity:0;pointer-events:none;transition:all .18s ease;max-width:90%;text-align:center}
-#memo-product-shell .rpg-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-#memo-product-shell .rpg-toast.err{border-color:rgba(242,156,168,.65);color:#ffd0d8}
+#memo-product-shell .rpg-toast{position:absolute;left:50%;top:96px;transform:translateX(-50%) translateY(-8px) scale(.96);z-index:120;padding:8px 16px;border-radius:999px;font-size:12.5px;font-weight:700;letter-spacing:.02em;background:linear-gradient(155deg,rgba(20,66,72,.97),rgba(13,34,48,.98));border:1.5px solid rgba(126,226,184,.78);color:#ebfff6;box-shadow:0 12px 32px rgba(0,0,0,.64),0 0 18px rgba(126,226,184,.30);opacity:0;pointer-events:none;transition:opacity .16s ease,transform .18s ease;max-width:90%;text-align:center}
+#memo-product-shell .rpg-toast.show{opacity:1;transform:translateX(-50%) translateY(0) scale(1)}
+#memo-product-shell .rpg-toast.err{background:linear-gradient(155deg,rgba(78,22,36,.97),rgba(44,14,24,.98));border-color:rgba(242,156,168,.84);color:#ffe4e9;box-shadow:0 12px 32px rgba(0,0,0,.64),0 0 18px rgba(242,156,168,.32)}
+#memo-product-shell .inline-saved-tag{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:#98eec6;padding:2px 8px;border-radius:999px;background:rgba(126,226,184,.14);border:1px solid rgba(126,226,184,.38)}
+#memo-product-shell .inline-dirty-tag{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:600;color:#fae09c;padding:1px 7px;border-radius:999px;background:rgba(243,200,112,.14);border:1px solid rgba(243,200,112,.42)}
+#memo-product-shell .wb-sub-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11px;color:#8da5bf;margin-bottom:9px}
+#memo-product-shell .wb-attention{margin:0 0 9px;padding:7px 10px;border-radius:8px;font-size:11.5px;line-height:1.48;color:#fae09c;background:rgba(243,200,112,.11);border:1px solid rgba(243,200,112,.34)}
+#memo-product-shell .budget-input-row{display:flex;align-items:center;gap:8px}
+#memo-product-shell .budget-num{width:78px;flex-shrink:0;padding:4px 7px;border-radius:7px;border:1px solid rgba(208,226,248,.22);background:rgba(10,16,26,.65);color:#eef7ff;font:600 12px/1.2 ui-monospace,SFMono-Regular,Consolas,monospace;text-align:right;outline:none}
+#memo-product-shell .budget-num:focus{border-color:rgba(142,230,248,.58)}
+
+@container memo-codex (max-width: 440px){
+  #memo-product-shell .dial-grid-3,#memo-product-shell .dial-grid-2{grid-template-columns:1fr;gap:7px}
+  #memo-product-shell .dial-tile{flex-direction:row;justify-content:space-between;align-items:center;padding:8px 11px;gap:10px}
+  #memo-product-shell .dial-lbl{font-size:12px;color:#b8cee4}
+  #memo-product-shell .dial-ctrl{width:128px;flex-shrink:0;gap:6px}
+  #memo-product-shell .dial-step{width:28px;height:28px;font-size:15px}
+  #memo-product-shell .dial-num{font-size:15px}
+  #memo-product-shell .batch-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #memo-product-shell .field-grid-2{grid-template-columns:1fr}
+}
 
 /* Responsive Wide Layout inside Floating Window (>= 680px) */
 @container memo-codex (min-width: 680px){

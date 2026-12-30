@@ -413,7 +413,7 @@ export function mountRpgMemoryTab({ root, app, run, toast, host }) {
       event.stopPropagation();
       const id = target.dataset.dirPin;
       const next = target.dataset.curPin !== '1';
-      void run(() => app.saveDirectoryOverride(id, { pinned: next }), { name: 'directory-save', button: target });
+      void run(async () => { await app.saveDirectoryOverride(id, { pinned: next }); toast(next ? '已置顶' : '已取消置顶'); }, { name: 'directory-save', button: target });
       return;
     }
 
@@ -421,13 +421,13 @@ export function mountRpgMemoryTab({ root, app, run, toast, host }) {
       event.stopPropagation();
       const id = target.dataset.dirHide;
       const next = target.dataset.curHide !== '1';
-      void run(() => app.saveDirectoryOverride(id, { hidden: next }), { name: 'directory-save', button: target });
+      void run(async () => { await app.saveDirectoryOverride(id, { hidden: next }); toast(next ? '已隐藏速查条目' : '已恢复速查条目'); }, { name: 'directory-save', button: target });
       return;
     }
 
     if (target.dataset.dirReset) {
       event.stopPropagation();
-      void run(() => app.saveDirectoryOverride(target.dataset.dirReset, { reset: true }), { name: 'directory-save', button: target });
+      void run(async () => { await app.saveDirectoryOverride(target.dataset.dirReset, { reset: true }); toast('已恢复默认摘要'); }, { name: 'directory-save', button: target });
       return;
     }
 

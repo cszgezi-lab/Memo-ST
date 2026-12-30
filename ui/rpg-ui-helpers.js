@@ -133,3 +133,47 @@ export function pagerHTML({ page, totalPages, totalItems, scope }) {
       <button type="button" class="rpg-btn sm" data-pager-scope="${esc(scope)}" data-pager-dir="1" ${page >= totalPages ? 'disabled' : ''}>下一页</button>
     </div>`;
 }
+
+export function promptDialog({ documentRef, host, title, defaultValue = '', placeholder = '' }) {
+  if (!documentRef?.createElement || !documentRef?.body) {
+    return Promise.resolve(typeof host?.prompt === 'function' ? host.prompt(title, defaultValue) : null);
+  }
+  return new Promise(resolve => {
+    const prev = documentRef.activeElement;
+    const dialog = documentRef.createElement('dialog');
+    dialog.className = 'memo-confirm';
+    dialog.setAttribute('aria-label', title || '输入内容');
+    dialog.innerHTML = `
+      <p style="margin-bottom:10px;font-weight:600;color:#eef7ff">${esc(title || '请输入')}</p>
+      <input type="text" data-prompt-input value="${esc(defaultValue)}" placeholder="${esc(placeholder)}" style="width:100%;margin-bottom:14px;padding:8px 10px;border-radius:8px;border:1px solid rgba(142,230,248,.42);background:rgba(10,16,26,.78);color:#eef7ff;font:inherit;font-size:13px;outline:none" />
+      <div>
+        <button type="button" data-prompt-cancel>取消</button>
+        <button type="button" data-prompt-ok>确定</button>
+      </div>`;
+    const input = dialog.querySelector('[data-prompt-input]');
+    let settled = false;
+    const finish = val => {
+      if (settled) return;
+      settled = true;
+      dialog.remove();
+      if (prev?.isConnected) prev.focus?.({ preventScroll: true });
+      resolve(val);
+    };
+    dialog.querySelector('[data-prompt-cancel]').addEventListener('click', () => finish(null));
+    dialog.querySelector('[data-prompt-ok]').addEventListener('click', () => finish(input.value));
+    input.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); finish(input.value); }
+      if (ev.key === 'Escape') { ev.preventDefault(); finish(null); }
+    });
+    dialog.addEventListener('cancel', ev => { ev.preventDefault(); finish(null); });
+    try {
+      documentRef.body.appendChild(dialog);
+      dialog.showModal();
+      input.focus();
+      input.select();
+    } catch {
+      dialog.remove();
+      resolve(typeof host?.prompt === 'function' ? host.prompt(title, defaultValue) : null);
+    }
+  });
+}

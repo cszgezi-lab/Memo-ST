@@ -6,6 +6,7 @@ import { PRODUCT_VERSION } from '../src/product-release.js';
 import { mountFloatingProduct } from '../src/product-floating.js';
 import { failureText } from '../src/product-feedback.js';
 import { DIAGNOSTIC_ACTIONS } from '../src/diagnostics.js';
+import { taskMonitorText } from '../src/product-task-monitor.js';
 import { mountFloorStarButtons } from './product-floor-stars.js';
 import { esc, formatUnits } from './rpg-ui-helpers.js';
 import { mountRpgPeopleTab } from './rpg-people-tab.js';
@@ -15,7 +16,7 @@ import { mountRpgRecallTab, mountRpgLogTab } from './rpg-recall-log-tab.js';
 import { mountRpgSettingsTab } from './rpg-settings-tab.js';
 
 const ID = 'memo-product-shell';
-const DISPLAY_NAME = '拾忆';
+const DISPLAY_NAME = 'Memo';
 const VALID_PAGES = ['people', 'home', 'memory', 'recall', 'log', 'modules'];
 
 export function productShellHTML() {
@@ -24,7 +25,7 @@ export function productShellHTML() {
     <div class="codex-scrim" aria-hidden="true"></div>
     <header class="c-head">
       <div class="c-brand">
-        <div class="star-crest"><span>忆</span></div>
+        <div class="star-crest"><span>M</span></div>
         <div style="min-width:0">
           <div class="c-title-row">
             <span class="c-title">${esc(DISPLAY_NAME)}</span>
@@ -82,15 +83,19 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
   let currentPage = 'people';
   let destroyed = false;
   let toastTimer = null;
+  let toastSeq = 0;
 
   function toast(msg, isError = false) {
     const el = $('[data-rpg-toast]');
     if (!el || !msg) return;
-    el.textContent = String(msg);
+    toastSeq++;
+    const raw = String(msg).trim();
+    const prefix = isError ? (/^[!！⚠]/.test(raw) ? '' : '! ') : (/^[✓✔]/.test(raw) ? '' : '✓ ');
+    el.textContent = prefix + raw;
     el.classList.toggle('err', Boolean(isError));
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), isError ? 3200 : 2100);
+    toastTimer = setTimeout(() => el.classList.remove('show'), isError ? 3800 : 2600);
   }
 
   async function download(data, name, { preferBrowser = EDITION === 'tt' ? 'picker' : 'browser' } = {}) {
@@ -109,15 +114,24 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
     }
   }
 
-  async function run(fn, { name = '', action = name, button: control } = {}) {
+  async function run(fn, { name = '', action = name, button: control, busyText = '' } = {}) {
+    const isBtn = Boolean(control && !control.classList?.contains('sw'));
+    const origText = isBtn && busyText ? control.textContent : null;
     if (control) {
       control.setAttribute?.('aria-busy', 'true');
       control.disabled = true;
+      if (origText !== null) control.textContent = busyText;
     }
+    const beforeToast = toastSeq;
+    const beforeMsg = readViewState(app)?.message;
     try {
       const res = await fn();
       painting.request();
-      if (res?.message && res?.level === 'error') toast(res.message, true);
+      if (toastSeq === beforeToast) {
+        const afterMsg = readViewState(app)?.message;
+        if (res?.message) toast(res.message, res.level === 'error');
+        else if (afterMsg && afterMsg !== beforeMsg) toast(afterMsg, false);
+      }
       return res;
     } catch (error) {
       void app?.reportError?.(error, { stage: 'ui', ...(Object.hasOwn(DIAGNOSTIC_ACTIONS, action) ? { action } : {}) });
@@ -128,6 +142,7 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
       if (control) {
         control.removeAttribute?.('aria-busy');
         control.disabled = false;
+        if (origText !== null && control.isConnected) control.textContent = origText;
       }
       syncTasks();
     }
@@ -156,7 +171,7 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
   app ??= createProductApplication({ host, controller, ...controllerOptions, onInvalidate: syncTasks });
 
   const peopleView = mountRpgPeopleTab({ root: $('[data-rpg-view="people"]'), app, run, toast, host: uiHost });
-  const homeView = mountRpgHomeTab({ root: $('[data-rpg-home-root]'), app, run, toast, host: uiHost });
+  const homeView = mountRpgHomeTab({ root: $('[data-rpg-home-root]'), app, run, toast, host: uiHost, rawHost: host });
   const memoryView = mountRpgMemoryTab({ root: $('[data-rpg-view="memory"]'), app, run, toast, host: uiHost });
   const recallView = mountRpgRecallTab({ root: $('[data-rpg-recall-root]'), app, run, toast, download, host: uiHost });
   const logView = mountRpgLogTab({ root: $('[data-rpg-log-root]'), app, run, toast, download, host: uiHost });
@@ -165,16 +180,16 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
   function paintHeaderAndFooter(s) {
     const scopeEl = $('[data-rpg-scope]');
     if (scopeEl) {
-      let lastIdx = Number.isInteger(s.automatic?.lastIndex) && s.automatic.lastIndex >= 0 ? s.automatic.lastIndex : null;
+      let liveIdx = null;
+      try {
+        const ctx = host?.SillyTavern?.getContext?.() ?? host?.getContext?.();
+        if (Array.isArray(ctx?.chat) && ctx.chat.length > 0) liveIdx = ctx.chat.length - 1;
+      } catch {}
+      let lastIdx = liveIdx;
+      if (lastIdx === null && Number.isInteger(s.automatic?.lastIndex) && s.automatic.lastIndex >= 0) lastIdx = s.automatic.lastIndex;
       if (lastIdx === null) {
         const srcCnt = Number(s.core?.sourceCount ?? s.core?.messageCount ?? 0);
         if (Number.isInteger(srcCnt) && srcCnt > 0) lastIdx = srcCnt - 1;
-        else {
-          try {
-            const ctx = host?.SillyTavern?.getContext?.() ?? host?.getContext?.();
-            if (Array.isArray(ctx?.chat) && ctx.chat.length > 0) lastIdx = ctx.chat.length - 1;
-          } catch {}
-        }
       }
       const title = s.core?.chatName || s.core?.characterName || (s.chatReady ? '当前对话' : '尚未打开聊天');
       scopeEl.textContent = s.chatReady && lastIdx !== null ? `${title} 第 ${lastIdx} 楼` : title;
@@ -194,7 +209,8 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
       foot.hidden = !running;
       if (running) {
         const liveTxt = $('[data-rpg-live-text]');
-        if (liveTxt) liveTxt.textContent = s.taskMonitor?.title || s.message || '正在处理记忆…';
+        const monTxt = taskMonitorText(s.taskMonitor ?? {}).current;
+        if (liveTxt) liveTxt.textContent = monTxt || s.message || '正在处理记忆…';
       }
     }
   }
@@ -237,6 +253,7 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
     if (raw === 'rerank-api') settingsView.openApi('rerank');
     if (raw === 'manual') homeView.openDrawer('manual');
     if (raw === 'batches') homeView.openDrawer('batches');
+    if (next === 'home') homeView.refreshFloors?.();
     if (next === 'log') logView.refresh();
     paint(readViewState(app));
     return next;
@@ -248,7 +265,8 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
     const jump = event.target.closest?.('[data-rpg-jump]');
     if (jump) { setPage(jump.dataset.rpgJump); return; }
     if (event.target.closest?.('[data-rpg-live-stop]')) {
-      void run(() => app.stop(), { name: 'stop' });
+      toast('正在停止当前任务…');
+      void run(async () => { await app.stop(); toast('已停止当前任务'); }, { name: 'stop', busyText: '停止中…', button: event.target.closest('[data-rpg-live-stop]') });
     }
   });
 
@@ -275,6 +293,7 @@ export function initProductShell({ documentRef = globalThis.document, host = glo
     onTaskDetails: () => { setPage('home'); homeView.openDrawer('batches'); },
     onOpen: () => {
       paint(readViewState(app));
+      homeView.refreshFloors?.();
       void app.followCurrentChat?.({ returnState: false }).catch(e => toast(`读取记忆失败：${failureText(e)}`, true));
     },
     onClose: () => { frames.cancel(); syncTasks(); },
