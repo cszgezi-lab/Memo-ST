@@ -102,7 +102,7 @@ function readViewState(){
       taskMonitor:()=>taskMonitor(viewAutomaticPlan()),
       playerName:()=>hostPlayerName(),
       // Compare source identities before the people view consumes/clones large fields.
-      peopleRevision:()=>{const settings=appScope.core.settings,dp=appScope.state.roster;return JSON.stringify([cardRevision,appScope.viewIdentity(dp?.people),appScope.viewIdentity(dp?.castingOverrides),appScope.viewIdentity(dp?.directiveOverrides),appScope.viewIdentity(activeDictionary()),settings.aliases,hostPlayerName()]);},
+      peopleRevision:()=>{const settings=appScope.core.settings,dp=appScope.state.roster;return JSON.stringify([cardRevision,appScope.viewIdentity(dp?.people),appScope.viewIdentity(dp?.castingOverrides),appScope.viewIdentity(dp?.directiveOverrides),appScope.viewIdentity(appScope.knowledgeCache),settings.knowledgeEnabled,settings.dictionaryEnabled,settings.aliases,hostPlayerName()]);},
       merges:()=>appScope.workspace?.isCurrent()&&!appScope.state.stale?(appScope.state.merges??[]):[],
       injectionLog:()=>appScope.workspace?.isCurrent()?appScope.injectionLog?.state:null,
       dictionary:()=>activeDictionary(),

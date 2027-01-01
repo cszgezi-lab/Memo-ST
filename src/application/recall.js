@@ -48,7 +48,8 @@ function sensePrompt(blocks,root,source,dictionary,scene,people,player) {
 
 function captureRecallSnapshot(){
     if(appScope.currentMemoryMutation())return null;
-    return {records:appScope.state.records,memoryCards:appScope.state.cards,cards:[...appScope.state.cards,...(appScope.core.settings.knowledgeEnabled?appScope.knowledgeCache.filter(card=>!appScope.state.hidden.includes(card.id)):[])],settings:appScope.core.settings,dictionary:appScope.activeDictionary(),starredFloors:appScope.state.starredFloors??[],directoryOverrides:appScope.state.directoryOverrides??{},revision:appScope.recallRevision,safetyRevision:appScope.recallSafetyRevision};
+    const cachedDict=appScope.dictionaryRevision===appScope.recallRevision?appScope.dictionaryCache:null;
+    return {records:appScope.state.records,memoryCards:appScope.state.cards,cards:[...appScope.state.cards,...(appScope.core.settings.knowledgeEnabled?appScope.knowledgeCache.filter(card=>!appScope.state.hidden.includes(card.id)):[])],settings:appScope.core.settings,dictionary:cachedDict,starredFloors:appScope.state.starredFloors??[],directoryOverrides:appScope.state.directoryOverrides??{},revision:appScope.recallRevision,safetyRevision:appScope.recallSafetyRevision};
   }
 
 function recallChanged({ clear = false, publicationOnly=false } = {}) {

@@ -464,6 +464,7 @@ async function editRecord(id,text,metadata={}){
         if(typeof metadata[name]!=='string'||!metadata[name].trim()||metadata[name].length>160)throw new Error('人物和属性名称需要 1–160 字');
         for(const key of aliases)patch[key]=metadata[name].trim();
       }
+      if(Object.hasOwn(metadata,'field')&&Object.hasOwn(record,'fieldKey'))patch.fieldKey=metadata.field.trim();
       if(metadata.field&&metadata.field!==(record.field??record.key))patch.fieldLabel=null;
       if(metadata.valueFormat==='json'){
         let value;try{value=JSON.parse(text);}catch{throw new Error('属性内容不是有效的 JSON，请检查格式');}

@@ -192,28 +192,44 @@ export function characterProfiles(cards=[]) {
 // Latest value of each field is standing context. An earlier row leaves that
 // card only when a strictly later source floor, or the same floor with a later
 // validFrom, identifies a successor. Same-moment disagreements stay together.
+// Authoritative user edits stay in the same channel as observed records so
+// editing the latest record updates it in place instead of splitting behind
+// older observed rows.
 export function currentAttributeRecords(records,{subject}={}){
   const groups=new Map();
   for(const rawRecord of records){
     if(rawRecord?.category!=='entityFactChanges'||!factSubject(rawRecord)||!factKey(rawRecord))continue;
     if(BOGUS_PIPE_VAL_RE.test(String(factValue(rawRecord)??'').trim()))continue;
     const record=healFactRecordForDisplay(rawRecord);
+    const epistemicChannel=(record.epistemicStatus==null||record.epistemicStatus==='user_asserted')?'observed':record.epistemicStatus;
     const key=stableStringify([subject??factSubject(record),attributeField(record),cashUnit(record),
       record.account??null,record.scope??null,record.context??null,record.customModuleId??null,record.fieldId??null,
-      record.epistemicStatus??null]);
+      epistemicChannel]);
     const rows=groups.get(key)??[];rows.push(record);groups.set(key,rows);
   }
   const current=[],older=[];
   const rank=record=>{
     const floors=sourceFloors(record);
-    return {floor:floors.length?Math.max(...floors):-1,from:typeof record.validFrom==='string'?record.validFrom:'',step:record.numericProjection?record.numericStep??0:0};
+    const tick=Number.isSafeInteger(record?.observed_tick)&&record.observed_tick>=0?record.observed_tick:-1;
+    const floor=floors.length?Math.max(...floors):tick;
+    const editedMs=typeof record?.editedAt==='string'?(Date.parse(record.editedAt)||0):0;
+    const userAuthored=(record?.epistemicStatus==='user_asserted'||record?.user_authored)?1:0;
+    return {floor,from:typeof record.validFrom==='string'?record.validFrom:'',step:record.numericProjection?record.numericStep??0:0,editedMs,userAuthored};
+  };
+  const compareRank=(a,b)=>{
+    const x=rank(a),y=rank(b);
+    return y.floor-x.floor||y.from.localeCompare(x.from)||y.step-x.step||y.editedMs-x.editedMs||y.userAuthored-x.userAuthored;
   };
   for(const rows of groups.values()){
-    const ordered=[...rows].sort((a,b)=>{const x=rank(a),y=rank(b);return y.floor-x.floor||y.from.localeCompare(x.from)||y.step-x.step;});
+    const ordered=[...rows].sort(compareRank);
     const top=rank(ordered[0]),known=top.floor>=0||top.from!=='';
     const kept=known?ordered.filter(record=>{const item=rank(record);return item.floor===top.floor&&item.from===top.from&&item.step===top.step;}):ordered;
     const keep=new Set(kept);
     for(const record of ordered)(keep.has(record)?current:older).push(record);
+  }
+  if(groups.size>1){
+    current.sort(compareRank);
+    older.sort(compareRank);
   }
   return {current,older};
 }

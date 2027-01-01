@@ -136,20 +136,34 @@ export function peopleGroups(snapshot = {}) {
     owners.get(key).add(p.key);
   }
   const groups = new Map();
+  const groupSeen = new Map();
+  const groupCache = new Map();
   const groupFor = name => {
+    const cached = groupCache.get(name);
+    if (cached) return cached;
     const resolved = identity.resolve(name), folded = nameKey(name);
     const ambiguous = !resolved && (owners.get(folded)?.size ?? 0) > 1;
     const key = resolved?.key ?? `unresolved:${folded}`;
-    if (!groups.has(key)) groups.set(key, {
-      key, name: resolved?.name ?? name, ambiguous,
-      aliases: [...(resolved?.visibleAliases ?? [])].filter(a => identity.resolve(a)?.key === resolved.key),
-      profiles: [], diaries: [], dialogues: [], facts: [], records: [],
-      relationships: [], commitments: [], personaChanges: [],
-    });
-    return groups.get(key);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key, name: resolved?.name ?? name, ambiguous,
+        aliases: [...(resolved?.visibleAliases ?? [])].filter(a => identity.resolve(a)?.key === resolved.key),
+        profiles: [], diaries: [], dialogues: [], facts: [], records: [],
+        relationships: [], commitments: [], personaChanges: [],
+      });
+      groupSeen.set(key, {});
+    }
+    const g = groups.get(key);
+    groupCache.set(name, g);
+    return g;
   };
   const attach = (names, field, row) => {
-    for (const group of new Set(names.map(groupFor))) if (!group[field].includes(row)) group[field].push(row);
+    for (const group of new Set(names.map(groupFor))) {
+      const bag = groupSeen.get(group.key);
+      let seen = bag[field];
+      if (!seen) { seen = new Set(); bag[field] = seen; }
+      if (!seen.has(row)) { seen.add(row); group[field].push(row); }
+    }
   };
   for (const p of profiles) attach(namesOf(p.name), 'profiles', p);
   for (const card of cards) {
@@ -176,6 +190,11 @@ export function peopleGroups(snapshot = {}) {
     castingOverrides: snapshot.roster?.castingOverrides ?? {},
     playerName: snapshot.playerName ?? '',
   });
+  const indexWordsByKey = new Map();
+  for (const e of (dictionary.entries ?? [])) {
+    const k = nameKey(e.name);
+    if (k && !indexWordsByKey.has(k)) indexWordsByKey.set(k, e.indexWords ?? []);
+  }
   return [...groups.values()].map(group => {
     const attributeFields=attributeFieldGroups(group.facts,group.name);
     const gKey=nameKey(group.name);
@@ -197,12 +216,12 @@ export function peopleGroups(snapshot = {}) {
     autoRole,
     roleWeight: characterMemoryWeight(casting),
     userDirectives,
-    indexWords:(dictionary.entries??[]).find(e=>nameKey(e.name)===gKey)?.indexWords??[],
+    indexWords:indexWordsByKey.get(gKey)??[],
     profileSources: group.profiles,
     attributeFields, fieldCount: attributeFields.length,
     relationships: newestFirst(group.relationships),
     relationshipThreads: relThreads,
-    commitments: newestFirst(markMemoryStates(group.commitments,{dictionary})),
+    commitments: group.commitments.length ? newestFirst(markMemoryStates(group.commitments,{dictionary})) : [],
     personaChanges: newestFirst(group.personaChanges),
     latestFloor,
     };

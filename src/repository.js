@@ -547,7 +547,11 @@ export class MemoryRepository {
   async updateControls(scope, patch, { check:callerCheck=()=>{},signal,waitMs=0,returnView=false }={}) {
     const frozen=normalizeScope(scope);
     return runStorageOperation(check=>withScopeLock(this.store,frozen,async()=>{
-      check();const previous=await this._loadScope(frozen,{check}),keys=this._keys(frozen);
+      check();
+      const previous=returnView
+        ? await this._loadScope(frozen,{check})
+        : await this._readScopeHeader(frozen,check);
+      const keys=this._keys(frozen);
       check();
       const controls=clone(previous.manifest?.controls??{});
       for(const key of ['operations','deletedRecords','edits','renames','automation'])controls[key]={...controls[key],...clone(patch[key]??{})};

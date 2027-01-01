@@ -1,7 +1,7 @@
 import { readViewState } from '../src/product-view-scheduling.js';
 import { peopleGroups, isMinorPasserby, comparePeopleGroups } from './product-people-view.js';
 import { createPersonAvatarStore } from './product-person-avatars.js';
-import { factKey, factValue } from '../src/product-person-profiles.js';
+import { factKey, factValue, attributeFieldGroups } from '../src/product-person-profiles.js';
 import { personaCasting, characterMemoryWeight } from '../src/persona-casting.js';
 import { consolidateEvolvingEvents, foldThreads, extractKnownBy, extractInfoGap, threadStateLabel } from '../src/memo2-schema.js';
 import { narrativeText, recordTitle, sourceFloors } from '../src/product-narrative.js';
@@ -42,6 +42,37 @@ function pickFieldRecord(fg) {
   return Array.isArray(fg.current) ? (fg.current[0] ?? null) : (fg.current ?? null);
 }
 
+function allFieldRecords(fg) {
+  if (!fg) return [];
+  const raw = [
+    ...(Array.isArray(fg.current) ? fg.current : (fg.current ? [fg.current] : [])),
+    ...(Array.isArray(fg.older) ? fg.older : []),
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const r of raw) {
+    if (!r || (r.id && seen.has(r.id))) continue;
+    if (r.id) seen.add(r.id);
+    out.push(r);
+  }
+  return out;
+}
+
+function attrFloorLabel(rec) {
+  if (!rec) return '';
+  const fl = sourceFloors(rec).filter(Number.isInteger);
+  if (fl.length) {
+    const min = Math.min(...fl), max = Math.max(...fl);
+    return min === max ? `第 ${max} 楼` : `第 ${min}–${max} 楼`;
+  }
+  if (rec.user_authored || rec.epistemicStatus === 'user_asserted') {
+    return Number.isSafeInteger(rec.observed_tick) && rec.observed_tick > 0
+      ? `手动补充（约 ${rec.observed_tick} 楼）`
+      : '手动补充';
+  }
+  return '未注明楼层';
+}
+
 function latestFactByKey(group, key) {
   const fg = (group.attributeFields || []).find(f => String(f.field || '').trim() === key);
   const fromGroup = pickFieldRecord(fg);
@@ -66,6 +97,7 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
   };
 
   let lastDataSig = '';
+  let lastRenderedSig = '';
   let lastScope = '';
   let cachedGroups = [];
   let cachedEvents = [];
@@ -423,6 +455,7 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
 
   function renderDossier(s) {
     const el = $('[data-rpg-dossier]');
+    const prevScrollTop = el ? el.scrollTop : 0;
     const ed = ui.editing;
     const scope = s.core?.scope;
 
@@ -455,7 +488,7 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
     const vcText = vcRecord ? cleanAttrValue(factValue(vcRecord)) : '';
 
     const attrs = (group.attributeFields || [])
-      .map(fg => ({ field: cleanText(fg.field || ''), record: pickFieldRecord(fg) }))
+      .map(fg => ({ field: cleanText(fg.field || ''), record: pickFieldRecord(fg), all: allFieldRecords(fg) }))
       .filter(a => a.record && !JUNK_ATTR_FIELDS.has(a.field))
       .map(a => ({ ...a, val: cleanAttrValue(factValue(a.record)) }))
       .filter(a => a.val);
@@ -506,12 +539,57 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
         </div>
       </div>`;
 
-    const attrEditor = (a, isNew) => `
-      <div class="bubble-card is-editing">
-        <input class="inline-title" data-ed-title value="${esc(a?.field || '')}" placeholder="属性名（如：重要持有物、能力、常驻地点）" />
-        <textarea class="inline-body" data-ed-body rows="3" placeholder="输入内容">${esc(a?.val || '')}</textarea>
-        ${footBarHTML(isNew)}
-      </div>`;
+    const attrEditor = (a, isNew) => {
+      const all = a?.all || [];
+      const activeRec = isNew ? null : (all.find(r => r.id === ed?.id) || a?.record || ed?.record || null);
+      const isLatest = isNew || !a?.record || activeRec?.id === a.record.id;
+      const titleInit = ed?.draftTitle !== undefined ? ed.draftTitle : (isNew ? '' : (cleanText(factKey(activeRec || {})) || a?.field || ''));
+      const bodyInit = ed?.draftBody !== undefined ? ed.draftBody : (isNew ? '' : cleanAttrValue(factValue(activeRec || {})));
+      const activeEdited = Boolean(activeRec && (activeRec.epistemicStatus === 'user_asserted' || activeRec.user_authored));
+      const metaBar = !isNew && activeRec ? `
+        <div class="attr-ed-meta">
+          <span>${isLatest ? '当前最新' : '历史记录'} · ${esc(attrFloorLabel(activeRec))}</span>
+          ${activeEdited ? `<span class="clue-tag ice">已手改</span>` : ''}
+          ${!isLatest && a?.record ? `<button type="button" class="head-act" data-ed-switch-attr="${esc(a.record.id)}">切回最新</button>` : ''}
+        </div>` : '';
+      const historyBox = !isNew && all.length > 1 ? `
+        <div class="attr-hist-box">
+          <button type="button" class="attr-hist-toggle" data-ed-toggle-attr-hist>
+            <span>历史记录（共 ${all.length} 条，按楼层从新到旧）</span>
+            <span>${ed?.showHistory ? '收起' : '展开'}</span>
+          </button>
+          ${ed?.showHistory ? `
+            <div class="attr-hist-list rpg-scroll">
+              ${all.map((rec, idx) => {
+                const isCur = rec.id === activeRec?.id;
+                const recEdited = rec.epistemicStatus === 'user_asserted' || rec.user_authored;
+                const recVal = cleanAttrValue(factValue(rec));
+                return `
+                  <div class="attr-hist-row ${isCur ? 'active' : ''}">
+                    <div class="attr-hist-meta">
+                      <span class="attr-hist-floor">${esc(attrFloorLabel(rec))}</span>
+                      ${idx === 0 ? `<span class="clue-tag mint">当前</span>` : ''}
+                      ${recEdited ? `<span class="clue-tag ice">已手改</span>` : ''}
+                      ${isCur ? `<span class="clue-tag amber">编辑中</span>` : ''}
+                      <span class="attr-hist-acts">
+                        ${isCur ? '' : `<button type="button" class="head-act" data-ed-switch-attr="${esc(rec.id)}">编辑</button>`}
+                        <button type="button" class="inline-link-btn del" data-ed-del-hist-attr="${esc(rec.id)}">删除</button>
+                      </span>
+                    </div>
+                    <p class="attr-hist-val">${esc(recVal)}</p>
+                  </div>`;
+              }).join('')}
+            </div>` : ''}
+        </div>` : '';
+      return `
+        <div class="bubble-card is-editing">
+          ${metaBar}
+          <input class="inline-title" data-ed-title value="${esc(titleInit)}" placeholder="属性名（如：重要持有物、能力、常驻地点）" />
+          <textarea class="inline-body" data-ed-body rows="3" placeholder="输入内容">${esc(bodyInit)}</textarea>
+          ${footBarHTML(isNew)}
+          ${historyBox}
+        </div>`;
+    };
 
     const chronicleBody = ed?.scope === 'chronicle' ? `
       <div class="bubble-card is-editing" style="margin-bottom:6px">
@@ -563,9 +641,12 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
       <div class="line-head"><span>属性</span><div class="line-rule"></div><button type="button" class="head-act" data-open-edit="attr" data-is-new="1">新增</button></div>
       <div class="bubble-pair">
         ${ed?.scope === 'attr' && ed.isNew ? attrEditor(null, true) : ''}
-        ${attrs.length ? attrs.map(a => ed?.scope === 'attr' && ed.id === a.record.id ? attrEditor(a, false) : `
-          <div class="bubble-card clickable" data-open-edit="attr" data-rec-id="${esc(a.record.id)}">
-            <strong>${esc(a.field)}</strong>
+        ${attrs.length ? attrs.map(a => ed?.scope === 'attr' && !ed.isNew && a.all.some(r => r.id === ed.id) ? attrEditor(a, false) : `
+          <div class="bubble-card clickable" data-open-edit="attr" data-rec-id="${esc(a.record.id)}" data-attr-field="${esc(a.field)}">
+            <div class="attr-card-head">
+              <strong>${esc(a.field)}</strong>
+              ${a.all.length > 1 ? `<span class="attr-count-tag">${a.all.length} 条</span>` : ''}
+            </div>
             <p class="attr-clamp">${esc(a.val)}</p>
           </div>`).join('') : `<div class="bubble-card" style="grid-column:1/-1"><p style="color:#748ea9">暂无属性记录</p></div>`}
       </div>
@@ -633,14 +714,49 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
             </div>
           </div>
         </div>` : ''}`;
+    if (el) el.scrollTop = prevScrollTop;
+  }
+
+  function computeDataSig(s) {
+    return `${JSON.stringify(s.core?.scope ?? null)}|${s.cardRevision ?? 0}|${s.peopleRevision ?? 0}|${s.dictRevision ?? 0}|${s.starRevision ?? 0}|${avatarStore.revision}`;
+  }
+
+  function patchSelectedGroupFacts(s, { updatedId = null, deletedId = null } = {}) {
+    const group = cachedGroups.find(g => g.key === ui.selectedKey);
+    if (!group) return false;
+    if (updatedId) {
+      const fresh = (s.cards || []).find(c => c.id === updatedId);
+      if (!fresh) return false;
+      const replaceIn = list => {
+        if (!Array.isArray(list)) return;
+        const idx = list.findIndex(r => r.id === updatedId);
+        if (idx >= 0) list[idx] = fresh;
+        else list.push(fresh);
+      };
+      replaceIn(group.facts);
+      replaceIn(group.records);
+    }
+    if (deletedId) {
+      if (Array.isArray(group.facts)) group.facts = group.facts.filter(r => r.id !== deletedId);
+      if (Array.isArray(group.records)) group.records = group.records.filter(r => r.id !== deletedId);
+    }
+    group.attributeFields = attributeFieldGroups(group.facts, group.name);
+    group.fieldCount = group.attributeFields.length;
+    const sig = computeDataSig(s);
+    lastDataSig = sig;
+    lastRenderedSig = sig;
+    return true;
   }
 
   function paint(s, force = false) {
-    const dataSig = `${JSON.stringify(s.core?.scope ?? null)}|${s.cardRevision ?? 0}|${s.peopleRevision ?? 0}|${s.dictRevision ?? 0}|${s.starRevision ?? 0}|${avatarStore.revision}`;
+    const dataSig = computeDataSig(s);
     if (force || dataSig !== lastDataSig) {
       lastDataSig = dataSig;
       rebuildProjections(s);
+    } else if (lastRenderedSig === dataSig) {
+      return;
     }
+    lastRenderedSig = dataSig;
     renderRoster(s);
     renderDossier(s);
   }
@@ -764,7 +880,7 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
         ui.editing = { scope: 'directive', isNew: true };
       } else if (sc === 'attr') {
         const rec = isNew ? null : (group.facts || []).find(r => r.id === id);
-        ui.editing = { scope: 'attr', isNew: !rec, id, record: rec };
+        ui.editing = { scope: 'attr', isNew: !rec, id, record: rec, field: target.dataset.attrField || '', showHistory: false };
       } else if (sc === 'relation') {
         const rec = isNew ? null : (group.relationships || []).find(r => r.id === id);
         ui.editing = { scope: 'relation', isNew: !rec, id, record: rec, relLabel: rec ? shortRelTag(rec.stage || rec.description) : '伙伴' };
@@ -803,6 +919,72 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
       return;
     }
 
+    if (target.hasAttribute('data-ed-toggle-attr-hist') && ui.editing?.scope === 'attr') {
+      const titleEl = root.querySelector('[data-ed-title]');
+      const bodyEl = root.querySelector('[data-ed-body]');
+      if (titleEl) ui.editing.draftTitle = titleEl.value;
+      if (bodyEl) ui.editing.draftBody = bodyEl.value;
+      ui.editing.showHistory = !ui.editing.showHistory;
+      renderDossier(s);
+      return;
+    }
+
+    if (target.dataset.edSwitchAttr && ui.editing?.scope === 'attr' && group) {
+      const nextId = target.dataset.edSwitchAttr;
+      const rec = (group.facts || []).find(r => r.id === nextId);
+      if (rec) {
+        ui.editing = {
+          ...ui.editing,
+          isNew: false,
+          id: rec.id,
+          record: rec,
+          draftTitle: undefined,
+          draftBody: undefined,
+        };
+        renderDossier(s);
+        root.querySelector('.is-editing textarea')?.focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    if (target.dataset.edDelHistAttr && ui.editing?.scope === 'attr' && group) {
+      const delId = target.dataset.edDelHistAttr;
+      const fieldName = ui.editing.field || cleanText(factKey(ui.editing.record || {}));
+      const editingDeleted = ui.editing.id === delId;
+      const titleEl = root.querySelector('[data-ed-title]');
+      const bodyEl = root.querySelector('[data-ed-body]');
+      if (!editingDeleted) {
+        if (titleEl) ui.editing.draftTitle = titleEl.value;
+        if (bodyEl) ui.editing.draftBody = bodyEl.value;
+      }
+      void run(async () => {
+        await app.deleteRecords([delId]);
+        const nextState = readViewState(app);
+        if (!patchSelectedGroupFacts(nextState, { deletedId: delId })) {
+          const nextSig = computeDataSig(nextState);
+          lastDataSig = nextSig;
+          lastRenderedSig = nextSig;
+          rebuildProjections(nextState);
+        }
+        const nextGroup = cachedGroups.find(g => g.key === ui.selectedKey);
+        const nextFg = (nextGroup?.attributeFields || []).find(f => cleanText(f.field || '') === fieldName);
+        const remaining = allFieldRecords(nextFg);
+        if (!remaining.length) {
+          ui.editing = null;
+        } else if (editingDeleted) {
+          const nextRec = remaining[0];
+          ui.editing = { scope: 'attr', isNew: false, id: nextRec.id, record: nextRec, field: fieldName, showHistory: remaining.length > 1 };
+        } else {
+          const curRec = remaining.find(r => r.id === ui.editing.id) || remaining[0];
+          ui.editing = { ...ui.editing, id: curRec.id, record: curRec, showHistory: remaining.length > 1 && Boolean(ui.editing.showHistory) };
+        }
+        renderRoster(nextState);
+        renderDossier(nextState);
+        toast('已删除该条记录');
+      }, { name: 'deleteRecord', button: target });
+      return;
+    }
+
     if (target.hasAttribute('data-rpg-avatar-upload')) {
       $('[data-rpg-avatar-file]')?.click();
       return;
@@ -832,7 +1014,13 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
           await app.deleteRecords([ed.record.id]);
         }
         ui.editing = null;
-        paint(readViewState(app), true);
+        const nextState = readViewState(app);
+        if (ed.scope === 'attr' && ed.record?.id && patchSelectedGroupFacts(nextState, { deletedId: ed.record.id })) {
+          renderRoster(nextState);
+          renderDossier(nextState);
+        } else {
+          paint(nextState, true);
+        }
         toast('已删除');
       }, { name: 'deleteRecord', button: target });
       return;
@@ -867,18 +1055,44 @@ export function mountRpgPeopleTab({ root, app, run, toast, host }) {
           await app.setPersonDirectives(group.name, bodyVal ? bodyVal.split(/\r?\n/u) : []);
         } else if (ed.scope === 'chronicle' || ed.scope === 'voice') {
           const field = ed.scope === 'chronicle' ? '经历脉络' : '说话习惯';
+          let savedId = ed.record?.id || null;
           if (ed.record) {
             await app.editRecord(ed.record.id, bodyVal, { expected: sha256(ed.record), entity: group.name, field });
           } else if (bodyVal) {
-            await app.remember(bodyVal, group.name, { category: 'entityFactChanges', subject: group.name, field });
+            const res = await app.remember(bodyVal, group.name, { category: 'entityFactChanges', subject: group.name, field });
+            savedId = res?.id || null;
           }
+          ui.editing = null;
+          const nextState = readViewState(app);
+          if (savedId && patchSelectedGroupFacts(nextState, { updatedId: savedId })) {
+            renderDossier(nextState);
+          } else {
+            paint(nextState, true);
+          }
+          toast('已保存');
+          return;
         } else if (ed.scope === 'attr') {
           if (!titleVal || !bodyVal) throw new Error('请填写属性名称和内容');
+          const fieldFg = (group.attributeFields || []).find(f => allFieldRecords(f).some(r => r.id === ed.record?.id));
+          const latestRec = pickFieldRecord(fieldFg);
+          const editingHistorical = Boolean(ed.record && latestRec && ed.record.id !== latestRec.id);
+          let savedId = ed.record?.id || null;
           if (ed.record) {
             await app.editRecord(ed.record.id, bodyVal, { expected: sha256(ed.record), entity: group.name, field: titleVal });
           } else {
-            await app.remember(bodyVal, group.name, { category: 'entityFactChanges', subject: group.name, field: titleVal });
+            const res = await app.remember(bodyVal, group.name, { category: 'entityFactChanges', subject: group.name, field: titleVal });
+            savedId = res?.id || null;
           }
+          ui.editing = null;
+          const nextState = readViewState(app);
+          if (savedId && patchSelectedGroupFacts(nextState, { updatedId: savedId })) {
+            renderRoster(nextState);
+            renderDossier(nextState);
+          } else {
+            paint(nextState, true);
+          }
+          toast(editingHistorical ? '已保存历史记录（卡片仍优先显示最新楼层）' : '已保存');
+          return;
         } else if (ed.scope === 'relation') {
           if (!titleVal || !bodyVal) throw new Error('请填写对象和关系说明');
           const stageVal = ed.relLabel && !bodyVal.includes(ed.relLabel) ? `${ed.relLabel}：${bodyVal}` : bodyVal;
